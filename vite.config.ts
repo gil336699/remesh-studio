@@ -10,5 +10,7 @@ export default defineConfig({
     environment: 'node',
     // Only the app's tests; scratch scripts in local/ (gitignored) stay out.
     include: ['src/**/*.test.ts'],
+    // Engine tests run real remeshes; CI machines take about twice as long as a laptop.
+    testTimeout: 30_000,
   },
 })

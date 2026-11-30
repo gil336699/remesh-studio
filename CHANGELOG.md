@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1 2026-11-30
+
+- The engine tests get 30 s each, so they pass on GitHub's slower machines too. Nothing in the app changed.
+
 ## 0.3.0 2026-11-30
 
 Open STEP files, and run your steps again when the CAD file changes.

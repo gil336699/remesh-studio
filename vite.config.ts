@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import react from '@vitejs/plugin-react'
 import type { Plugin } from 'vite'
 import { defineConfig } from 'vitest/config'
@@ -7,6 +7,24 @@ import { defineConfig } from 'vitest/config'
 // Writes THIRD-PARTY-NOTICES.txt into the build: notices-header.txt (the engine and the STEP reader), then pmp-library's
 // licence, then the name, version and full licence text of every npm package whose code is in the bundle, so the MIT
 // and other notices ship with every copy of the site.
+const mitText = (holder: string) => `MIT License
+
+Copyright (c) ${holder}
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit
+persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+`
+
 function notices(): Plugin {
   return {
     name: 'third-party-notices',
@@ -27,9 +45,13 @@ function notices(): Plugin {
       // Workers are bundled on their own; their packages are among these, since the page imports the same ones.
       const parts = [readFileSync('notices-header.txt', 'utf8'), '\n----- pmp-library -----\n\n' + readFileSync('src/engine/LICENSE-pmp-library.txt', 'utf8')]
       for (const dir of [...dirs].sort()) {
-        const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { name: string; version: string; license?: string }
+        const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { name: string; version: string; license?: string; author?: string | { name: string } }
         const file = ['LICENSE', 'LICENSE.md', 'LICENSE.txt', 'license', 'LICENCE'].map(f => join(dir, f)).find(f => existsSync(f))
-        parts.push(`\n----- ${pkg.name} ${pkg.version} (${pkg.license ?? 'see its package'}) -----\n\n${file ? readFileSync(file, 'utf8') : `No licence file; see ${dirname(join(dir, 'package.json'))}.`}`)
+        // A package without a licence file (such as @react-three/fiber) gets the text its package names, with its author.
+        const author = typeof pkg.author === 'string' ? pkg.author.replace(/\s*[(<].*$/, '') : pkg.author?.name
+        if (!file && pkg.license !== 'MIT') this.error(`${pkg.name} has no licence file and isn't MIT: add its notice to notices-header.txt.`)
+        const text = file ? readFileSync(file, 'utf8') : mitText(`${author ?? pkg.name} and the ${pkg.name} contributors`)
+        parts.push(`\n----- ${pkg.name} ${pkg.version} (${pkg.license ?? 'see its package'}) -----\n\n${text}`)
       }
       this.emitFile({ type: 'asset', fileName: 'THIRD-PARTY-NOTICES.txt', source: parts.join('\n') })
     },

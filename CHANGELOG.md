@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.2 2026-11-30
+
+- The third-party notices include the MIT licence of @react-three/fiber, which ships without a licence file; 0.4.1 listed it with the build machine's folder instead.
+
 ## 0.4.1 2026-11-30
 
 Fixes from three QA rounds (functionality, developer, UI/UX) and a content-expert fact check.

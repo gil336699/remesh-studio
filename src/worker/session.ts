@@ -4,7 +4,7 @@
 // that can find the same faces again in a changed file (see mesh/recipe.ts).
 import { cadShape, cleanWithCad, findCadFace, trianglesOf } from '../mesh/cad'
 import type { CleanReport } from '../mesh/clean'
-import { brush, centroid, deleteFaces, faceNeighbours, flatArea, grow, invert, keptPoints, selectionArea, shrink, topFlatArea } from '../mesh/edit'
+import { brush, centroid, deleteFaces, faceNeighbours, flatArea, grow, invert, keptPoints, selectionArea, shrink, splitKeptEdges, topFlatArea } from '../mesh/edit'
 import { meshHash } from '../mesh/hash'
 import { backDistance, FaceGrid, faceNormal, wallCheck } from '../mesh/quality'
 import type { Pick, Recipe, Source, Step } from '../mesh/recipe'
@@ -169,8 +169,15 @@ export class Session {
 
   async remesh(settings: RemeshSettings, onProgress?: (pass: number, passes: number) => void): Promise<RemeshOutcome> {
     const m = this.need()
-    const out = await remesh(m, settings, keptPoints(m, this.keep), onProgress)
-    const check = wallCheck(m, out.mesh, settings.size)
+    // Kept faces keep their surface exactly; their edges longer than the size are split first (see splitKeptEdges).
+    const prep = splitKeptEdges(m, this.keep, settings.size)
+    const locked = keptPoints(prep.mesh, prep.keep)
+    const out = await remesh(prep.mesh, settings, locked, onProgress)
+    // A triangle whose three corners are all kept points is the original surface, not something the remesh made, so
+    // the check leaves it out (CAD needles' noisy normals would flag it as facing away).
+    const I = out.mesh.indices, src = out.sources
+    const keptCorner = (v: number) => !!locked && src[v] >= 0 && locked[src[v]] === 1
+    const check = wallCheck(m, out.mesh, settings.size, locked ? f => keptCorner(I[3 * f]) && keptCorner(I[3 * f + 1]) && keptCorner(I[3 * f + 2]) : undefined)
     const back = backDistance(m, out.mesh)
     this.result = out.mesh
     this.resultFlagged = new Set(check.flagged)

@@ -127,3 +127,69 @@ export function openEdgeCount(m: Mesh) {
   for (const c of count.values()) if (c === 1) open++
   return open
 }
+
+// Keep as it is, on CAD faces with long edges: before the remesh, every edge longer than the size that touches a kept
+// face's point is split at its midpoint, longest first, and so are the faces on both sides of it, until none is
+// longer. (The engine locks every edge with a kept point, so a long one would stay long.) Edges of kept needles, with
+// a corner under NEEDLE_DEG on either side, are left alone. The kept
+// surface stays exactly where it was (each new point lies on the edge it splits), only its triangles get smaller, and
+// the remesh then meets short kept edges beside it instead of long ones it can't follow. New faces inherit their
+// parent's keep mark and CAD face. The splits stop at maxSplits.
+// Faces with a corner sharper than this are left unsplit.
+export const NEEDLE_DEG = 10
+
+export function splitKeptEdges(m: Mesh, keep: Uint8Array, size: number, maxSplits = 1_000_000): { mesh: Mesh; keep: Uint8Array; splits: number } {
+  if (!keep.some(k => k) || !(size > 0)) return { mesh: m, keep, splits: 0 }
+  const P = Array.from(m.positions), F = Array.from(m.indices), K = Array.from(keep), C = m.cad ? Array.from(m.cad) : null
+  const key = (a: number, b: number) => (a < b ? `${a},${b}` : `${b},${a}`)
+  const faces = new Map<string, number[]>()
+  const link = (f: number) => { for (let k = 0; k < 3; k++) { const e = key(F[3 * f + k], F[3 * f + (k + 1) % 3]); const l = faces.get(e); if (l) l.push(f); else faces.set(e, [f]) } }
+  const unlink = (f: number) => { for (let k = 0; k < 3; k++) { const e = key(F[3 * f + k], F[3 * f + (k + 1) % 3]); const l = faces.get(e)!; l.splice(l.indexOf(f), 1); if (!l.length) faces.delete(e) } }
+  for (let f = 0; f < F.length / 3; f++) link(f)
+  const length = (a: number, b: number) => Math.hypot(P[3 * a] - P[3 * b], P[3 * a + 1] - P[3 * b + 1], P[3 * a + 2] - P[3 * b + 2])
+  const smallestAngle = (f: number) => {
+    const [a, b, c] = [F[3 * f], F[3 * f + 1], F[3 * f + 2]], la = length(b, c), lb = length(c, a), lc = length(a, b)
+    const cos = (x: number, y: number, z: number) => Math.max(-1, Math.min(1, (x * x + y * y - z * z) / (2 * x * y || 1)))
+    return Math.min(Math.acos(cos(lb, lc, la)), Math.acos(cos(la, lc, lb)), Math.acos(cos(la, lb, lc))) * 180 / Math.PI
+  }
+  let splits = 0
+  for (let pass = 0; pass < 64 && splits < maxSplits; pass++) {
+    // Points of kept faces. The engine locks every edge that touches one, so those edges are split too.
+    const kept = new Uint8Array(P.length / 3)
+    for (let f = 0; f < F.length / 3; f++) if (K[f]) for (let k = 0; k < 3; k++) kept[F[3 * f + k]] = 1
+    const long: [number, number, number][] = []
+    for (const [e, list] of faces) {
+      if (list.length > 2) continue
+      const [x, y] = e.split(',').map(Number)
+      if (!kept[x] && !kept[y]) continue
+      // A CAD needle split along its length only makes more needles, and an edge from the midpoint to its far corner
+      // almost no length, so a needle's edges stay as they are, kept or not.
+      if (list.some(f => smallestAngle(f) < NEEDLE_DEG)) continue
+      const l = length(x, y)
+      if (l > size) long.push([l, x, y])
+    }
+    if (!long.length) break
+    long.sort((x, y) => y[0] - x[0])
+    for (const [, a, b] of long) {
+      const list = faces.get(key(a, b))
+      if (!list || list.length > 2 || splits >= maxSplits) continue
+      const mid = P.length / 3
+      P.push((P[3 * a] + P[3 * b]) / 2, (P[3 * a + 1] + P[3 * b + 1]) / 2, (P[3 * a + 2] + P[3 * b + 2]) / 2)
+      for (const f of [...list]) {
+        // The face's corners in order, starting with the edge's first corner: u, v on the edge, w opposite.
+        let k = 0
+        while (!((F[3 * f + k] === a && F[3 * f + (k + 1) % 3] === b) || (F[3 * f + k] === b && F[3 * f + (k + 1) % 3] === a))) k++
+        const u = F[3 * f + k], v = F[3 * f + (k + 1) % 3], w = F[3 * f + (k + 2) % 3]
+        unlink(f)
+        F[3 * f] = u; F[3 * f + 1] = mid; F[3 * f + 2] = w
+        const g = F.length / 3
+        F.push(mid, v, w); K.push(K[f]); if (C) C.push(C[f])
+        link(f); link(g)
+      }
+      splits++
+    }
+  }
+  const mesh: Mesh = { positions: Float64Array.from(P), indices: Uint32Array.from(F) }
+  if (C) mesh.cad = Int32Array.from(C)
+  return { mesh, keep: Uint8Array.from(K), splits }
+}

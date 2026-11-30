@@ -143,12 +143,14 @@ export type WallCheck = { flagged: number[]; facingAway: number; far: number; ma
 
 export function farLimit(size: number) { return Math.max(0.3, 0.05 * size) }
 
-export function wallCheck(original: Mesh, remeshed: Mesh, size: number): WallCheck {
+// skip, if given, names triangles not to check: those kept as they are, which are the original surface.
+export function wallCheck(original: Mesh, remeshed: Mesh, size: number, skip?: (face: number) => boolean): WallCheck {
   const grid = new FaceGrid(original)
   const P = remeshed.positions, F = remeshed.indices, limit = farLimit(size)
   const flagged: number[] = []
   let facingAway = 0, far = 0, maxGap = 0
   for (let f = 0; f < F.length / 3; f++) {
+    if (skip?.(f)) continue
     const c: V3 = [0, 1, 2].map(k => (P[3 * F[3 * f] + k] + P[3 * F[3 * f + 1] + k] + P[3 * F[3 * f + 2] + k]) / 3) as V3
     const { face, distance } = grid.nearest(c)
     maxGap = Math.max(maxGap, distance)

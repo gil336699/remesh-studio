@@ -7,7 +7,7 @@ import { rimLoops } from '../mesh/clean'
 import type { Mesh } from '../mesh/types'
 import { Session } from './session'
 import { openSquareSheet } from '../mesh/samples'
-import { centroid } from '../mesh/edit'
+import { centroid, splitKeptEdges } from '../mesh/edit'
 
 const SETTINGS = { size: 4, sharpAngle: 30, keepSharp: true, keepRims: true }
 const source = (name: string) => ({ name, kind: 'step' as const, bytes: 0, hash: name, units: 'mm' as const })
@@ -130,5 +130,34 @@ describe('edits', () => {
     s.selection = sel
     expect(s.edit('delete')).toMatch(/^Deleted/)
     expect(s.model!.indices.length / 3).toBe(nf - sel.reduce((a, b) => a + b, 0))
+  })
+})
+
+describe('keep as it is beside long CAD faces', () => {
+  it('remeshes the walls beside a kept CAD bottom to the size, and keeps the bottom exactly flat (fails without splitting kept edges)', async () => {
+    const s = await session('prism-a')
+    const m = s.model!, nf = m.indices.length / 3
+    const bottom = [...Array(nf).keys()].find(f => [0, 1, 2].every(c => Math.abs(m.positions[3 * m.indices[3 * f + c] + 2]) < 1e-9))!
+    s.select('flat', { face: bottom }); s.edit('keep')
+    const { out } = await s.remesh({ ...SETTINGS, size: 1.7 })
+    const P = out.mesh.positions, I = out.mesh.indices
+    let longest = 0
+    for (let f = 0; f < I.length; f += 3) for (let k = 0; k < 3; k++) {
+      const a = I[f + k], b = I[f + (k + 1) % 3]
+      longest = Math.max(longest, Math.hypot(P[3 * a] - P[3 * b], P[3 * a + 1] - P[3 * b + 1], P[3 * a + 2] - P[3 * b + 2]))
+    }
+    expect(longest).toBeLessThan(1.7 * 1.25)   // 0.4.2 left 44.7 mm wall edges
+    for (let v = 0; v < P.length / 3; v++) if (Math.abs(P[3 * v + 2]) < 0.01) expect(P[3 * v + 2]).toBe(0)
+  })
+
+  it('leaves a kept CAD needle unsplit, since splitting it only makes more needles', () => {
+    // A 40 mm needle 0.2 mm wide, kept, beside a well-shaped face.
+    const m = { positions: Float64Array.from([0, 0, 0, 40, 0, 0, 20, 0.2, 0, 20, -20, 0]), indices: Uint32Array.from([0, 1, 2, 1, 0, 3]) }
+    const out = splitKeptEdges(m, Uint8Array.from([1, 0]), 4)
+    // The needle is still one triangle on its own three corners; only the other face's edges were split.
+    const faces = [...Array(out.mesh.indices.length / 3).keys()].map(f => [...out.mesh.indices.slice(3 * f, 3 * f + 3)].sort().join(','))
+    expect(faces).toContain('0,1,2')
+    expect(out.keep.reduce((a, b) => a + b, 0)).toBe(1)
+    expect(out.splits).toBeGreaterThan(0)
   })
 })

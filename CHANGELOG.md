@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.0 2026-11-30
+
+Keep as it is works beside long CAD faces.
+
+- **Kept faces no longer stop the faces around them from being remeshed.** Before a remesh, every edge longer than the Triangle size that touches a kept face is split along itself, with the faces on both sides. The kept surface stays exactly where it was; only its triangles get smaller, so the triangles beside it can be even. On a 40 × 30 × 20 mm STEP prism with its top kept, at 1.7 mm: 10,038 triangles, every edge 0.6–1.9 mm, 0 % thin. Before, 2,240 triangles with wall edges up to 45 mm, since the engine locks every edge that touches a kept point and each wall edge reached a kept corner.
+- On Gil's flower pot, keeping the faces under the flagged triangles now halves the flags, 199 to 89 (175 before).
+- CAD needles, triangles with a corner under 10°, are left unsplit: splitting one along its length only makes more needles, which on the pot made five times the flags.
+- The check no longer flags triangles that are all kept: they are the original surface, and CAD needles' noisy normals made some look turned away.
+- A remesh with kept faces takes longer, since the engine follows the finer kept surface: 4.3 s on the prism, 7.3 s on the pot.
+- A closed model with no wall under 10 mm says so, instead of "One sheet".
+
 ## 0.4.2 2026-11-30
 
 - The third-party notices include the MIT licence of @react-three/fiber, which ships without a licence file; 0.4.1 listed it with the build machine's folder instead.

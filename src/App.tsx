@@ -480,7 +480,7 @@ export default function App() {
               data-tip="Delete the highest flat area that faces up, such as a closed pot's top, in one click." onClick={() => void edit('openTop')}>Open the top</button>
           </div>
           <div className="button-row">
-            <button type="button" disabled={!selection.count || !!busy} data-tip={selection.count ? 'The selected faces stay exactly as they are when you remesh.' : 'Select faces first.'} onClick={() => void edit('keep')}>Keep as it is</button>
+            <button type="button" disabled={!selection.count || !!busy} data-tip={selection.count ? 'The selected faces keep their surface exactly when you remesh. Edges longer than the Triangle size are split along themselves, so the triangles around them can be even.' : 'Select faces first.'} onClick={() => void edit('keep')}>Keep as it is</button>
             <button type="button" disabled={!selection.count || !!busy} data-tip={selection.count ? 'The selected faces are no longer kept: the next remesh rebuilds them too.' : 'Select faces first.'} onClick={() => void edit('unkeep')}>Stop keeping</button>
           </div>
           <div className="button-row">
@@ -534,7 +534,7 @@ export default function App() {
           <h2>Check</h2>
           {model && <p className="hint">{model.wall
             ? `Thinnest wall ${fmt(model.wall.thickness, 2)} mm${model.wall.thickness < settings.size ? ', thinner than the triangles: the engine keeps points on their own side, and the check below shows anything left.' : '.'}`
-            : 'One sheet: no wall to cross.'}</p>}
+            : model.measure.closed ? 'No wall thinner than 10 mm.' : 'No two faces closer than 10 mm, as on a single sheet: no wall to cross.'}</p>}
           <p className="hint">{result ? (flaggedCount
             ? `${fmt(flaggedCount)} ${flaggedCount === 1 ? 'triangle' : 'triangles'} flagged, dark red in Quality: they reach across a thin wall, or are bigger than a fine detail under them.`
             : `Nothing flagged: no triangle reaches across a wall, and every centre is within ${mm(result.check.limit)} of the original.`)

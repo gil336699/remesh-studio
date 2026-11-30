@@ -17,6 +17,8 @@ import { SHARP_DEFAULT, SHARP_RANGE, type RemeshSettings } from './mesh/remesh'
 import type { Mesh } from './mesh/types'
 import type { Edited, Opened, Ran, Remeshed, Reply, Request, RequestBody, Section, Selection, SelectOp, StepRead, ViewMesh, Wall } from './worker/messages'
 import { version } from '../package.json'
+import { deleteRecord, putRecord } from './lib/handoff'
+import { GROWTH_URL, makeRecord, watchGrowth } from './lib/send'
 
 const QUICK_START_KEY = 'remesh-studio:quick-start-dismissed'
 const GROWTH_SLOW = 30_000
@@ -119,6 +121,11 @@ export default function App() {
   const [quickStart, setQuickStart] = useState(() => localStorage.getItem(QUICK_START_KEY) !== '1')
   const fileInput = useRef<HTMLInputElement>(null)
   const recipeInput = useRef<HTMLInputElement>(null)
+  const growth = useRef<ReturnType<typeof watchGrowth> | null>(null)
+  useEffect(() => {
+    growth.current = watchGrowth(m => setStatus(`Growth Studio opened ${m.name}: ${fmt(m.triangles)} triangles.`))
+    return () => growth.current?.close()
+  }, [])
   const brushing = useRef(false)
   const stage = useRef<HTMLDivElement>(null)
 
@@ -285,6 +292,24 @@ export default function App() {
     finally { setBusy(null) }
   }
 
+  // Send to Growth Studio, on the same site. With a Growth Studio tab open, it gets the mesh and asks there before
+  // replacing unsaved work; with none, a new tab opens at once (inside the click, as Safari requires) and reads it.
+  const sendToGrowth = () => {
+    if (!model) return
+    const mesh = result?.result ?? model.original, m = result?.measure ?? model.measure
+    const record = makeRecord(mesh, { name: model.name, appVersion: version, splitLength: result?.size ?? null, sharpAngle: settings.sharpAngle, closed: m.closed, rims: m.rims })
+    const open = growth.current?.seen() ?? false
+    const tab = open ? null : window.open(`${GROWTH_URL}?from=remesh-studio&id=${record.id}`, '_blank')
+    if (!open && !tab) { setStatus('The browser blocked the new tab. Allow pop-ups for this site, or use Export OBJ and open it in Growth Studio.'); return }
+    putRecord(record).then(() => {
+      if (open) growth.current?.post({ type: 'sent', id: record.id })
+      setStatus(`Sent ${record.name} to Growth Studio${open ? ', in the tab already open' : ', in a new tab'}: ${fmt(record.indices.length / 3)} triangles${record.splitLength ? `, split length ${fmt(record.splitLength, 1)} mm` : ''}.`)
+    }).catch((e: Error) => {
+      void deleteRecord(record.id).catch(() => {})
+      setStatus(`Couldn’t send it. ${e.message} Use Export OBJ instead.`)
+    })
+  }
+
   const onPick = (p: Pick) => {
     if (!editing || tool === 'orbit') return
     if (tool === 'flat' || tool === 'cad') { if (p.kind === 'down') void select(tool, { face: p.face, add: !p.alt }) }
@@ -404,7 +429,7 @@ export default function App() {
       <Tabs<Tab> label="Steps" idBase="steps" value={tab} onChange={t => { setTab(t); if (t !== 'edit') setTool('orbit') }} tabs={[
         { id: 'edit', label: 'Edit', title: 'Select faces, then delete them or keep them as they are.' },
         { id: 'remesh', label: 'Remesh', title: 'Rebuild the triangles evenly.' },
-        { id: 'send', label: 'Send', title: 'Export STL or OBJ for Growth Studio, a slicer or CAD.' }]} />
+        { id: 'send', label: 'Send', title: 'Send to Growth Studio, or export STL or OBJ for a slicer or CAD.' }]} />
       <TabPanel idBase="steps" id="edit" value={tab}>
         <section>
           <h2>Select</h2>
@@ -506,7 +531,12 @@ export default function App() {
             <button type="button" disabled={!model || !!busy} data-tip="Binary STL: opens in Growth Studio, slicers and CAD." onClick={() => void exportAs('stl')}>Export STL</button>
             <button type="button" disabled={!model || !!busy} data-tip="OBJ with a first line naming its split length, which Growth Studio will read from 0.19.0." onClick={() => void exportAs('obj')}>Export OBJ</button>
           </div>
-          <p className="hint">Sending straight to Growth Studio comes in version 0.4.0. Until then, export STL and use Upload STL there.</p>
+        </section>
+        <section>
+          <h2>Growth Studio</h2>
+          <p className="hint">{result ? `Sends the remesh with its split length, ${fmt(result.size, 1)} mm, so Growth Studio leaves its triangles as they are.` : 'Sends the model as it is; remesh it first to send even triangles Growth Studio leaves as they are.'}</p>
+          <button type="button" className="wide primary" disabled={!model || !!busy} data-tip={model ? 'Open the mesh in Growth Studio, in the tab already open or a new one. Growth Studio asks before replacing unsaved work.' : 'Open a model first.'} onClick={sendToGrowth}>Send to Growth Studio</button>
+          <p className="hint">Needs Growth Studio 0.19.0 or later, on the same site. Export OBJ works anywhere.</p>
         </section>
       </TabPanel>
     </aside>
@@ -538,7 +568,7 @@ export default function App() {
       </div>
       {quickStart && <section className="quick-start glass" aria-labelledby="quick-start-title">
         <h2 id="quick-start-title">Quick start</h2>
-        <ol><li><b>Open</b> an STL, OBJ or STEP, or use the sample.</li><li><b>Remesh</b> at a Triangle size in mm. Sharp edges and rims stay.</li><li><b>Export</b> STL or OBJ, and open it in Growth Studio.</li></ol>
+        <ol><li><b>Open</b> an STL, OBJ or STEP, or use the sample.</li><li><b>Remesh</b> at a Triangle size in mm. Sharp edges and rims stay.</li><li><b>Send</b> it to Growth Studio, or export STL or OBJ.</li></ol>
         <button type="button" className="primary" onClick={() => { localStorage.setItem(QUICK_START_KEY, '1'); setQuickStart(false) }}>Got it</button>
       </section>}
       {section.on && section.cut && <SectionInset original={section.cut.original} result={showingModel ? null : section.cut.result}

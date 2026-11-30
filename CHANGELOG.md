@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0 2026-11-30
+
+Send meshes straight to Growth Studio.
+
+- **Send to Growth Studio**, in the Send tab, opens the mesh in Growth Studio 0.19.0 without a file: in a Growth Studio tab already open, which asks before replacing its unsaved work, or in a new tab. Before, you exported an STL and uploaded it there. Tested in Chrome and Safari 27.
+- A remeshed mesh goes with its split length. Growth Studio then sets Remesh edge length to it on an open surface, and leaves its flat areas as they are: the sample vase at 4 mm opens with all 6,104 triangles, 1 edge split and 2 flipped.
+- The OBJ export's first line, which names the split length, now opens the same way in Growth Studio's Upload STL or OBJ.
+
 ## 0.3.1 2026-11-30
 
 - The engine tests get 30 s each, so they pass on GitHub's slower machines too. Nothing in the app changed.

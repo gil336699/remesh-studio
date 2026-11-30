@@ -47,7 +47,9 @@ On tablets the 3D view sits on top with the panels below; on phones everything i
 4. **Remesh** at a **Triangle size** in mm, keeping **Sharp edges** (bending more than 30° by default) and **Rims in place**.
 5. **Check** the result: thin triangles show light orange in Quality, flagged triangles dark red, and the right panel gives the numbers. The Check card gives the model's thinnest wall. **Select flagged** picks the model's faces under the flagged triangles, one ring wider, to keep or delete.
 6. **Save the recipe** (⌘S) as a `.remesh.json` file. When the CAD file changes, open the new version and choose **Run recipe**: the same steps run again from the file as opened. Picks are stored as rules, so they are found again in a changed file: a CAD face by its shape (its centre within 2 % of the model's size and its area within 5 %), a flat area by a point on it and its direction, Open the top by the rule itself. A brush pick is stored as faces and works only on the same file; on a changed file the run stops there and says "pick again", you brush it by hand, and **Run the rest** carries on. Undo goes back to before the run.
-7. **Send**: **Export STL** or **Export OBJ**, at real size, and open it in Growth Studio with Upload STL.
+7. **Send**. **Send to Growth Studio** opens the mesh in [Growth Studio](https://gil336699.github.io/growth-studio/) 0.19.0 or later without a file: in a Growth Studio tab already open, which asks first if it has unsaved work, or in a new tab. A remeshed mesh goes with its split length, so Growth Studio sets Remesh edge length to it on an open surface and doesn't rebuild its flat areas: the sample vase at 4 mm opens with 6,104 triangles, and Growth Studio splits 1 edge and flips 2. **Export STL** or **Export OBJ** writes it at real size; the OBJ's first line names the split length, so Growth Studio opens it the same way through Upload STL or OBJ.
+
+Sending needs both apps on the same site (gil336699.github.io): the mesh waits in the browser's storage (IndexedDB) until Growth Studio reads it and deletes it, and records older than a day are removed. If the browser blocks the new tab, the status says so; export OBJ instead.
 
 The app asks before opening another model would discard a remesh you haven't exported.
 
@@ -108,7 +110,8 @@ Measured in the Code tab's browser (Chromium) on an M1 Max, 30 November 2026:
 - The STEP reader is 7.6 MB, loaded the first time a STEP file is opened; after that the browser keeps it.
 - A model with details smaller than the triangles, such as the compost box's small CAD faces, keeps many flagged and thin triangles. A smaller Triangle size, or Graded later, does better.
 - Voronoi cells and sending straight to Growth Studio come in later versions, as set out in the v1 plan.
-- Growth Studio 0.18.1 opens STL only, and rebuilds exactly flat areas of 8 or more faces with its own grid, which redoes a remeshed flat bottom. Growth Studio 0.19.0 is planned to read Remesh Studio's OBJ and leave such areas alone.
+- Growth Studio before 0.19.0 opens STL only, and rebuilds exactly flat areas of 8 or more faces with its own grid, which redoes a remeshed flat bottom.
+- A closed shape grows in Growth Studio with Brain folds, whose Fold size sets its own split length; the split length sent is not used there.
 - Open files are limited to 200 MB. Large models take seconds: time grows with the number of new triangles.
 
 ## Development
@@ -123,6 +126,7 @@ npm run wasm   # rebuilds src/engine/remesh.wasm; needs Emscripten
 - `src/App.tsx`: the workspace and its state.
 - `src/components/`: the 3D view, histogram, tabs, tooltip layer and dialogs.
 - `src/mesh/`: the engine, free of React: reading files (`read.ts`, `step.ts`), Clean (`clean.ts`, with Growth Studio's `meshCheck.ts`), CAD faces (`cad.ts`), editing (`edit.ts`), recipes (`recipe.ts`), the remesh binding (`remesh.ts`), numbers and checks (`quality.ts`), exports (`export.ts`) and the sample shapes (`samples.ts`).
+- `src/lib/`: the handoff to Growth Studio (`handoff.ts`, the same file as in Growth Studio, and `send.ts`).
 - `src/worker/`: the mesh worker, its state (`session.ts`, tested without a worker) and messages, and the STEP worker.
 - `test-fixtures/`: STEP test models written by `make_prism_step.py`.
 - `scripts/copy-vendor.mjs`: copies occt-import-js into `public/vendor/` before `dev` and `build`.

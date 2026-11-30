@@ -1,45 +1,50 @@
 import { Line, OrbitControls } from '@react-three/drei'
-import { Canvas, useFrame, useThree } from '@react-three/fiber'
+import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber'
 import { type ComponentRef, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
-import { BufferAttribute, BufferGeometry, Color, type DirectionalLight, NeutralToneMapping } from 'three'
+import { BufferAttribute, BufferGeometry, Color, type DirectionalLight, NeutralToneMapping, Plane, Quaternion, Vector3 } from 'three'
 import type { ViewMesh } from '../worker/messages'
+import type { Frame } from './frame'
 
 export type ViewMode = 'shaded' | 'triangles' | 'quality'
+export type Pick = { face: number; point: [number, number, number]; kind: 'down' | 'move' | 'up'; alt: boolean }
 
 // Colours inside the 3D view. Rims are drawn thicker than sharp edges, and flags darker than thin triangles, so each
-// pair also differs without colour (found in the drawing set's grayscale check).
+// pair also differs without colour (found in the drawing set's grayscale check). Selected faces are blue, kept purple.
 const CLAY = new Color('#e4e0da'), THIN = new Color('#ff9500'), FLAG = new Color('#c4271d')
+const SELECTED = new Color('#3d8bff'), KEPT = new Color('#9b7be0')
 const SHARP = '#0055c4', RIM = '#137038'
 const RENDERER = { toneMapping: NeutralToneMapping, antialias: true }
+// Section cuts use per-material clipping planes, which the renderer has to allow.
+const allowClipping = ({ gl }: { gl: { localClippingEnabled: boolean } }) => { gl.localClippingEnabled = true }
+
+// The camera of the main view, copied each frame by the Compare view behind the split, so both show the same angle.
+const shared = { position: new Vector3(1.55, 1.15, 2.3), quaternion: new Quaternion() }
+
+type ModelProps = { view: ViewMesh; frame: Frame; mode: ViewMode; marks?: Uint8Array | null; clipX?: number | null; onPick?: (p: Pick) => void }
 
 // The model drawn at unit size about its centre, Z up turned to the view's Y up, as Growth Studio does.
-function Model({ view, mode, showLines }: { view: ViewMesh; mode: ViewMode; showLines: boolean }) {
-  const { center, scale } = useMemo(() => {
-    const P = view.positions, lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]
-    for (let i = 0; i < P.length; i++) { lo[i % 3] = Math.min(lo[i % 3], P[i]); hi[i % 3] = Math.max(hi[i % 3], P[i]) }
-    const c = lo.map((l, i) => (l + hi[i]) / 2)
-    let r = 0
-    for (let i = 0; i < P.length; i += 3) r = Math.max(r, Math.hypot(P[i] - c[0], P[i + 1] - c[1], P[i + 2] - c[2]))
-    return { center: c, scale: 1 / (r || 1) }
-  }, [view])
-  // Each triangle gets its own corners, so it can be shaded flat and coloured on its own in Quality.
+function Model({ view, frame, mode, marks, clipX, onPick }: ModelProps) {
+  const { center, scale } = frame
+  // Each triangle gets its own corners, so it can be shaded flat and coloured on its own.
   const geometry = useMemo(() => {
-    const { positions: P, indices: F, flags } = view
-    const pos = new Float32Array(F.length * 3), col = new Float32Array(F.length * 3)
-    for (let f = 0; f < F.length / 3; f++) {
-      const c = mode === 'quality' && flags[f] === 2 ? FLAG : mode === 'quality' && flags[f] === 1 ? THIN : CLAY
-      for (let k = 0; k < 3; k++) {
-        const v = F[3 * f + k], o = (3 * f + k) * 3
-        pos[o] = P[3 * v]; pos[o + 1] = P[3 * v + 1]; pos[o + 2] = P[3 * v + 2]
-        col[o] = c.r; col[o + 1] = c.g; col[o + 2] = c.b
-      }
-    }
+    const { positions: P, indices: F } = view
+    const pos = new Float32Array(F.length * 3)
+    for (let i = 0; i < F.length; i++) { pos[3 * i] = P[3 * F[i]]; pos[3 * i + 1] = P[3 * F[i] + 1]; pos[3 * i + 2] = P[3 * F[i] + 2] }
     const g = new BufferGeometry()
     g.setAttribute('position', new BufferAttribute(pos, 3))
-    g.setAttribute('color', new BufferAttribute(col, 3))
+    g.setAttribute('color', new BufferAttribute(new Float32Array(F.length * 3), 3))
     g.computeVertexNormals()
     return g
-  }, [view, mode])
+  }, [view])
+  useLayoutEffect(() => {
+    const col = geometry.getAttribute('color') as BufferAttribute, flags = view.flags
+    for (let f = 0; f < flags.length; f++) {
+      const m = marks?.[f] ?? 0
+      const c = m & 1 ? SELECTED : m & 2 ? KEPT : mode === 'quality' && flags[f] === 2 ? FLAG : mode === 'quality' && flags[f] === 1 ? THIN : CLAY
+      for (let k = 0; k < 3; k++) col.setXYZ(3 * f + k, c.r, c.g, c.b)
+    }
+    col.needsUpdate = true
+  }, [geometry, view, mode, marks])
   useEffect(() => () => geometry.dispose(), [geometry])
   const pairs = (a: Float32Array) => {
     const out: [number, number, number][] = []
@@ -48,17 +53,25 @@ function Model({ view, mode, showLines }: { view: ViewMesh; mode: ViewMode; show
   }
   const sharp = useMemo(() => pairs(view.sharp), [view])
   const rims = useMemo(() => pairs(view.rims), [view])
+  // A section cuts away everything with x greater than the cut, in the model's own millimetres.
+  const planes = useMemo(() => (clipX == null ? [] : [new Plane(new Vector3(-1, 0, 0), (clipX - center[0]) * scale)]), [clipX, center, scale])
+  const pick = (kind: Pick['kind']) => (e: ThreeEvent<PointerEvent>) => {
+    if (!onPick || e.faceIndex == null) return
+    e.stopPropagation()
+    const p = e.eventObject.worldToLocal(e.point.clone())
+    onPick({ face: e.faceIndex, point: [p.x, p.y, p.z], kind, alt: e.altKey })
+  }
   return <group rotation={[-Math.PI / 2, 0, 0]} scale={scale}>
     <group position={[-center[0], -center[1], -center[2]]}>
-      <mesh geometry={geometry}>
-        <meshStandardMaterial key={mode} vertexColors flatShading roughness={0.72} metalness={0} side={2}
-          polygonOffset polygonOffsetFactor={1} polygonOffsetUnits={1} />
+      <mesh geometry={geometry} onPointerDown={pick('down')} onPointerMove={e => { if (e.buttons) pick('move')(e) }} onPointerUp={pick('up')}>
+        <meshStandardMaterial key={`${mode}-${planes.length}`} vertexColors flatShading roughness={0.72} metalness={0} side={2}
+          clippingPlanes={planes} polygonOffset polygonOffsetFactor={1} polygonOffsetUnits={1} />
       </mesh>
-      {mode !== 'shaded' && <mesh geometry={geometry}>
-        <meshBasicMaterial color="#1d2633" wireframe transparent opacity={0.32} />
+      {mode !== 'shaded' && <mesh geometry={geometry} raycast={() => null}>
+        <meshBasicMaterial key={planes.length} color="#1d2633" wireframe transparent opacity={0.32} clippingPlanes={planes} />
       </mesh>}
-      {showLines && sharp.length > 0 && <Line points={sharp} segments color={SHARP} lineWidth={1.6} />}
-      {showLines && rims.length > 0 && <Line points={rims} segments color={RIM} lineWidth={3.6} />}
+      {sharp.length > 0 && clipX == null && <Line points={sharp} segments color={SHARP} lineWidth={1.6} raycast={() => null} />}
+      {rims.length > 0 && clipX == null && <Line points={rims} segments color={RIM} lineWidth={3.6} raycast={() => null} />}
     </group>
   </group>
 }
@@ -84,16 +97,37 @@ function Framer({ frameKey }: { frameKey: number }) {
     controls?.target.set(0, 0, 0)
     controls?.update()
   }, [frameKey, camera, controls, back])
+  useFrame(({ camera: c }) => { shared.position.copy(c.position); shared.quaternion.copy(c.quaternion) })
   return null
 }
 
-export function Viewport({ view, mode, showLines, frameKey }: { view: ViewMesh | null; mode: ViewMode; showLines: boolean; frameKey: number }) {
-  return <Canvas className="stage-canvas" camera={{ position: [1.55, 1.15, 2.3], fov: 40 }} gl={RENDERER} dpr={[1, 2]}
+function Follower() {
+  useFrame(({ camera }) => { camera.position.copy(shared.position); camera.quaternion.copy(shared.quaternion) })
+  return null
+}
+
+export function Viewport(props: {
+  view: ViewMesh | null; frame: Frame | null; mode: ViewMode; frameKey: number; orbit: boolean
+  marks?: Uint8Array | null; clipX?: number | null; onPick?: (p: Pick) => void
+}) {
+  return <Canvas className="stage-canvas" camera={{ position: [1.55, 1.15, 2.3], fov: 40 }} gl={RENDERER} dpr={[1, 2]} onCreated={allowClipping}
     role="img" aria-label="3D view of the model. Drag to orbit, scroll to zoom.">
     <hemisphereLight args={['#ffffff', '#8b95a3', 1.25]} />
     <Lamp />
-    {view && <Model view={view} mode={mode} showLines={showLines} />}
-    <OrbitControls makeDefault enableDamping={false} />
-    <Framer frameKey={frameKey} />
+    {props.view && props.frame && <Model view={props.view} frame={props.frame} mode={props.mode} marks={props.marks} clipX={props.clipX} onPick={props.onPick} />}
+    <OrbitControls makeDefault enableDamping={false} enabled={props.orbit} />
+    <Framer frameKey={props.frameKey} />
   </Canvas>
+}
+
+// Compare: the model as opened, drawn behind the split with the main view's camera. It takes no input.
+export function CompareLayer({ view, frame, mode, split }: { view: ViewMesh; frame: Frame; mode: ViewMode; split: number }) {
+  return <div className="compare-layer" style={{ clipPath: `inset(0 ${100 - split}% 0 0)` }} aria-hidden="true">
+    <Canvas camera={{ position: [1.55, 1.15, 2.3], fov: 40 }} gl={RENDERER} dpr={[1, 2]}>
+      <hemisphereLight args={['#ffffff', '#8b95a3', 1.25]} />
+      <Lamp />
+      <Model view={view} frame={frame} mode={mode} />
+      <Follower />
+    </Canvas>
+  </div>
 }

@@ -101,6 +101,24 @@ export class FaceGrid {
       }
     }
   }
+  // The nearest face that passes a test, searching no farther than maxDistance. face is -1 when none is found.
+  nearestWhere(p: V3, test: (face: number) => boolean, maxDistance: number): { face: number; distance: number } {
+    const c = p.map(x => Math.floor(x / this.cell))
+    const reach = Math.max(1, Math.ceil(maxDistance / this.cell))
+    let best = Infinity, face = -1
+    const seen = new Set<number>()
+    for (let i = c[0] - reach; i <= c[0] + reach; i++) for (let j = c[1] - reach; j <= c[1] + reach; j++) for (let k = c[2] - reach; k <= c[2] + reach; k++) {
+      for (const f of this.map.get(`${i},${j},${k}`) ?? []) {
+        if (seen.has(f)) continue
+        seen.add(f)
+        if (!test(f)) continue
+        const d = pointTriangle(p, this.m, f)
+        if (d < best && d <= maxDistance) { best = d; face = f }
+      }
+    }
+    return { face, distance: best }
+  }
+
   nearest(p: V3): { face: number; distance: number } {
     const c = p.map(x => Math.floor(x / this.cell))
     let best = Infinity, face = -1
@@ -180,4 +198,49 @@ function pointTriangle(p: V3, m: Mesh, f: number): number {
   if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) { const w = (d4 - d3) / ((d4 - d3) + (d5 - d6)); return dist([B[0] + w * (C[0] - B[0]), B[1] + w * (C[1] - B[1]), B[2] + w * (C[2] - B[2])]) }
   const den = 1 / (va + vb + vc), v = vb * den, w = vc * den
   return dist([A[0] + ab[0] * v + ac[0] * w, A[1] + ab[1] * v + ac[1] * w, A[2] + ab[2] * v + ac[2] * w])
+}
+
+// The thinnest wall: from a sample of points, the distance to the nearest face turned the other way, within
+// WALL_SEARCH mm. A single open sheet has no such face, and gives null.
+export const WALL_SEARCH = 10
+export function thinnestWall(m: Mesh, samples = 4000): { thickness: number; at: V3 } | null {
+  const P = m.positions, F = m.indices, n = P.length / 3
+  const normals = new Float64Array(n * 3)
+  for (let f = 0; f < F.length / 3; f++) {
+    const fn = cross(sub(P, F[3 * f + 1], F[3 * f]), sub(P, F[3 * f + 2], F[3 * f]))
+    for (let c = 0; c < 3; c++) for (let k = 0; k < 3; k++) normals[3 * F[3 * f + c] + k] += fn[k]
+  }
+  const grid = new FaceGrid(m, Math.max(1, WALL_SEARCH / 4))
+  const step = Math.max(1, Math.floor(n / samples))
+  let best: { thickness: number; at: V3 } | null = null
+  for (let v = 0; v < n; v += step) {
+    const nv: V3 = [normals[3 * v], normals[3 * v + 1], normals[3 * v + 2]]
+    const l = len(nv)
+    if (!l) continue
+    const p: V3 = [P[3 * v], P[3 * v + 1], P[3 * v + 2]]
+    const hit = grid.nearestWhere(p, f => {
+      const fn = faceNormal(m, f)
+      return (fn[0] * nv[0] + fn[1] * nv[1] + fn[2] * nv[2]) / l < -0.5
+    }, WALL_SEARCH)
+    if (hit.face >= 0 && hit.distance > 1e-6 && (!best || hit.distance < best.thickness)) best = { thickness: hit.distance, at: p }
+  }
+  return best
+}
+
+// A vertical cut through the model at x = offset (mm): the segments where its faces cross that plane, as (y, z).
+export function sectionX(m: Mesh, offset: number, flagged?: Set<number>): Float32Array {
+  const P = m.positions, F = m.indices, out: number[] = []
+  for (let f = 0; f < F.length / 3; f++) {
+    const hits: number[] = []
+    for (let k = 0; k < 3; k++) {
+      const a = F[3 * f + k], b = F[3 * f + (k + 1) % 3]
+      const da = P[3 * a] - offset, db = P[3 * b] - offset
+      if ((da < 0) !== (db < 0)) {
+        const t = da / (da - db)
+        hits.push(P[3 * a + 1] + t * (P[3 * b + 1] - P[3 * a + 1]), P[3 * a + 2] + t * (P[3 * b + 2] - P[3 * a + 2]))
+      }
+    }
+    if (hits.length === 4) out.push(...hits, flagged?.has(f) ? 1 : 0)
+  }
+  return Float32Array.from(out)
 }

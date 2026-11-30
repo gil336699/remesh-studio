@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.0 2026-11-30
+
+Edit before you remesh, and look closer at the result.
+
+- **Edit tab.** Pick faces with **Brush** or **Flat area**, then **Grow**, **Shrink**, **Invert** or **Clear** the selection. **Delete** removes them; **Open the top** removes the highest flat area facing up in one click, which opens a closed CAD pot: on Gil's flower pot it took 196 faces, 9.03 cm², and left the two rims. Before, the only way to open a model was in CAD.
+- **Keep as it is** marks faces the remesh leaves exactly as they were, in purple; **Remesh it** unmarks them. **Undo** and **Redo** go back up to 50 edits.
+- **Select flagged** in the Check card picks the model's faces under the flagged triangles, ready to keep or delete. The card also gives the model's **thinnest wall** (1.00 mm on the pot).
+- **Compare** splits the view: as opened on the left, remeshed on the right, one camera, a divider to drag.
+- **Section** cuts the model across at a point you choose and draws the cut at real size, with flagged spots in red and a 10 mm bar.
+- **Fixed a hang**: keeping faces beside long CAD triangles made the remesh add points without end. The engine now locks the new edges it makes to kept points, and stops any remesh that grows far past what an even mesh needs, with a message.
+- New shortcuts: O, B, F, T, Delete, [ and ], ⌘Z and ⇧⌘Z.
+
 ## 0.1.0 2026-11-30
 
 The first version: open, clean, remesh and export.

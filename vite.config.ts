@@ -8,5 +8,7 @@ export default defineConfig({
   plugins: [react()],
   test: {
     environment: 'node',
+    // Only the app's tests; scratch scripts in local/ (gitignored) stay out.
+    include: ['src/**/*.test.ts'],
   },
 })

@@ -13,7 +13,11 @@ export type ViewMesh = {
 export type Request =
   | { id: number; type: 'open'; name: string; buffer: ArrayBuffer; gap: number; sharpAngle: number }
   | { id: number; type: 'sample'; gap: number; sharpAngle: number }
-  | { id: number; type: 'restore'; original: Mesh; result: Mesh | null; sharpAngle: number }
+  | { id: number; type: 'restore'; original: Mesh; result: Mesh | null; keep: Uint8Array; sharpAngle: number; size: number }
+  | { id: number; type: 'select'; op: SelectOp; point?: [number, number, number]; radius?: number; add?: boolean; face?: number }
+  | { id: number; type: 'edit'; op: 'delete' | 'keep' | 'unkeep' | 'openTop' }
+  | { id: number; type: 'undo' | 'redo' }
+  | { id: number; type: 'section'; offset: number }
   | { id: number; type: 'remesh'; settings: RemeshSettings }
   | { id: number; type: 'export'; format: 'stl' | 'obj'; name: string; version: string }
 
@@ -21,7 +25,16 @@ export type Request =
 type WithoutId<T> = T extends unknown ? Omit<T, 'id'> : never
 export type RequestBody = WithoutId<Request>
 
-export type Opened = { type: 'opened'; id: number; name: string; report: CleanReport; measure: Measure; view: ViewMesh; original: Mesh }
+export type SelectOp = 'brush' | 'flat' | 'grow' | 'shrink' | 'invert' | 'clear' | 'flagged'
+export type Wall = { thickness: number; at: [number, number, number] } | null
+export type Opened = { type: 'opened'; id: number; name: string; report: CleanReport; measure: Measure; view: ViewMesh; original: Mesh; wall: Wall }
+export type Selection = { type: 'selection'; id: number; selection: Uint8Array; count: number; area: number }
+// After an edit, undo or redo: the edited model, which replaces the remesh result (that no longer matches it).
+export type Edited = {
+  type: 'edited'; id: number; measure: Measure; view: ViewMesh; original: Mesh; keep: Uint8Array; selection: Uint8Array
+  message: string; canUndo: boolean; canRedo: boolean; wall: Wall
+}
+export type Section = { type: 'section'; id: number; original: Float32Array; result: Float32Array | null }
 export type Remeshed = {
   type: 'remeshed'; id: number; measure: Measure; view: ViewMesh; result: Mesh; ms: number
   check: { facingAway: number; far: number; maxGap: number; limit: number; back: number }
@@ -31,4 +44,4 @@ export type Progress = { type: 'progress'; id: number; pass: number; passes: num
 export type Exported = { type: 'exported'; id: number; data: ArrayBuffer | string; filename: string }
 export type Failed = { type: 'error'; id: number; message: string }
 export type Done = { type: 'done'; id: number }
-export type Reply = Opened | Remeshed | Progress | Exported | Failed | Done
+export type Reply = Opened | Remeshed | Progress | Exported | Failed | Done | Selection | Edited | Section

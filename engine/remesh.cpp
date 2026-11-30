@@ -21,6 +21,8 @@
 namespace pmp {
 extern bool pmp_remesh_facing_guard;
 extern void (*pmp_remesh_progress)(unsigned int pass, unsigned int passes);
+extern size_t pmp_remesh_max_vertices;
+extern bool pmp_remesh_capped;
 }
 
 using namespace pmp;
@@ -40,9 +42,10 @@ static int out_features = 0;
 extern "C" {
 
 // lock: one byte per point. Bit 1: keep as it is. Bit 2: a rim corner.
-// Returns 0 on success; otherwise 1 (bad input), 2 (bad surface), 3 (the remesh failed). rs_error explains.
+// Returns 0 on success; otherwise 1 (bad input), 2 (bad surface), 3 (the remesh failed), 4 (it grew past max_vertices,
+// a safety net against runaway splitting). rs_error explains.
 EMSCRIPTEN_KEEPALIVE int rs_remesh(const double* pos, int nv, const uint32_t* idx, int nf, const uint8_t* lock,
-                                   double sharp_deg, double aim, int iterations, int guard)
+                                   double sharp_deg, double aim, int iterations, int guard, int max_vertices)
 {
     out_positions.clear();
     out_indices.clear();
@@ -115,6 +118,8 @@ EMSCRIPTEN_KEEPALIVE int rs_remesh(const double* pos, int nv, const uint32_t* id
     }
 
     pmp_remesh_facing_guard = guard != 0;
+    pmp_remesh_max_vertices = max_vertices > 0 ? (size_t)max_vertices : 0;
+    pmp_remesh_capped = false;
     pmp_remesh_progress = on_progress;
     try
     {
@@ -127,6 +132,11 @@ EMSCRIPTEN_KEEPALIVE int rs_remesh(const double* pos, int nv, const uint32_t* id
         return 3;
     }
     pmp_remesh_progress = nullptr;
+    if (pmp_remesh_capped)
+    {
+        last_error = "The remesh kept adding points past " + std::to_string(max_vertices) + " and was stopped. Try a larger Triangle size, or keep fewer faces.";
+        return 4;
+    }
     mesh.garbage_collection();
 
     auto id2 = mesh.get_vertex_property<int>("v:id");

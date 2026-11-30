@@ -72,3 +72,30 @@ export function sampleVase(): Mesh {
   for (let i = 0; i < segments; i++) F.push(c, rings[0] + (i + 1) % segments, rings[0] + i)
   return { positions: Float64Array.from(P), indices: Uint32Array.from(F) }
 }
+
+// A closed solid of revolution exported CAD-style: each segment of the (radius, height) profile becomes one band of
+// long thin triangles, and the profile's ends close with fans. Used for a pot with a stepped saucer under it.
+export function cadRevolve(profile: [number, number][], segments = 96): Mesh {
+  const P: number[] = [], F: number[] = []
+  const rings = profile.map(([r, z]) => {
+    const start = P.length / 3
+    for (let i = 0; i < segments; i++) { const a = (2 * Math.PI * i) / segments; P.push(r * Math.cos(a), r * Math.sin(a), z) }
+    return start
+  })
+  for (let b = 0; b + 1 < rings.length; b++) for (let i = 0; i < segments; i++) {
+    const j = (i + 1) % segments, lo = rings[b], hi = rings[b + 1]
+    F.push(lo + i, lo + j, hi + j, lo + i, hi + j, hi + i)
+  }
+  const cap = (ring: number, z: number, flip: boolean) => {
+    P.push(0, 0, z); const c = P.length / 3 - 1
+    for (let i = 0; i < segments; i++) { const j = (i + 1) % segments; if (flip) F.push(c, ring + i, ring + j); else F.push(c, ring + j, ring + i) }
+  }
+  cap(rings[0], profile[0][1], false)
+  cap(rings[rings.length - 1], profile[profile.length - 1][1], true)
+  return { positions: Float64Array.from(P), indices: Uint32Array.from(F) }
+}
+
+// A pot like Gil's 2026SpringPot: a 1.2 mm wall rising from a saucer with 1-2 mm steps, open at the top.
+export const STEPPED_POT: [number, number][] = [
+  [17.5, 1.2], [40, 1.2], [42, 0], [57.5, 0], [57.5, 8.4], [56.3, 8.4], [56.3, 2.2], [52.5, 2.2], [52.5, 3.4], [50, 3.4], [55, 110],
+  [53.8, 110], [48.8, 4.6], [17.5, 4.6]]

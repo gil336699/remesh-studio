@@ -10,8 +10,22 @@ export const SHARP_DEFAULT = 30
 export const SHARP_RANGE: [number, number] = [10, 60]
 export const ITERATIONS = 10
 
-export type RemeshSettings = { size: number; sharpAngle: number; keepSharp: boolean; keepRims: boolean; guard?: boolean }
+export type RemeshSettings = { size: number; sharpAngle: number; keepSharp: boolean; keepRims: boolean; guard?: boolean; maxPoints?: number }
 export type RemeshResult = { mesh: Mesh; sources: Int32Array; sharpEdges: number; ms: number }
+
+// A safety net: the most points a remesh may reach before the engine stops it. An even mesh at the aim has about one
+// point per a²·√3/2 of surface; the cap allows 8 times that (and never less than 50,000), so only runaway splitting
+// meets it.
+export function maxPointsFor(mesh: Mesh, size: number): number {
+  const P = mesh.positions, I = mesh.indices, aim = size * AIM_SHARE
+  let area = 0
+  for (let f = 0; f < I.length; f += 3) {
+    const a = 3 * I[f], b = 3 * I[f + 1], c = 3 * I[f + 2]
+    const u = [P[b] - P[a], P[b + 1] - P[a + 1], P[b + 2] - P[a + 2]], w = [P[c] - P[a], P[c + 1] - P[a + 1], P[c + 2] - P[a + 2]]
+    area += Math.hypot(u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]) / 2
+  }
+  return Math.max(50_000, Math.ceil(8 * area / (aim * aim * Math.sqrt(3) / 2)) + 2 * P.length / 3)
+}
 
 let engine: Promise<RemeshModule> | null = null
 export const loadEngine = () => (engine ??= createRemeshEngine())
@@ -49,7 +63,7 @@ export async function remesh(mesh: Mesh, s: RemeshSettings, keep: Uint8Array | n
     m.HEAPU8.set(lock, pLock)
     m.onProgress = onProgress
     const t0 = performance.now()
-    const code = m._rs_remesh(pPos, nv, pIdx, nf, pLock, s.keepSharp ? s.sharpAngle : 0, s.size * AIM_SHARE, ITERATIONS, s.guard === false ? 0 : 1)
+    const code = m._rs_remesh(pPos, nv, pIdx, nf, pLock, s.keepSharp ? s.sharpAngle : 0, s.size * AIM_SHARE, ITERATIONS, s.guard === false ? 0 : 1, s.maxPoints ?? maxPointsFor(mesh, s.size))
     const ms = performance.now() - t0
     if (code !== 0) throw new Error(m.UTF8ToString(m._rs_error()))
     const n2 = m._rs_vertex_count(), f2 = m._rs_face_count()

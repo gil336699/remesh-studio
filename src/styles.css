@@ -486,3 +486,15 @@ label.switch-row > span { display: block; }
 .histogram .swatch:first-child { margin-left: 0; }
 .inspector dd b { color: var(--label); font-weight: 600; }
 .model-card h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.button-row.four { grid-template-columns: repeat(4, 1fr); }
+.button-row.four button { padding: 0 6px; }
+/* Compare: the model as opened, in a second view behind a split you drag. */
+.compare-layer { position: absolute; inset: 0; pointer-events: none; }
+.compare-divider { position: absolute; top: 0; bottom: 0; z-index: 1; width: 2px; margin-left: -1px; background: rgba(255, 255, 255, .9);
+  box-shadow: 0 0 0 .5px rgba(0, 0, 0, .18); cursor: ew-resize; touch-action: none; }
+.compare-divider span { position: absolute; top: 50%; left: 50%; display: grid; place-items: center; width: 36px; height: 36px; margin: -18px 0 0 -18px;
+  border-radius: 50%; background: #fff; box-shadow: 0 2px 8px rgba(0, 0, 0, .25); color: #5f6066; font: 600 14px var(--font-text); }
+.compare-divider:focus-visible span { outline: 3px solid color-mix(in srgb, var(--tint) 55%, transparent); }
+/* Section: the cut drawn in mm, floating at the lower right of the view. */
+.section-inset { align-self: flex-end; margin: 0; padding: 10px 12px; border-radius: var(--r-panel); pointer-events: auto; }
+.section-inset figcaption { max-width: 260px; margin-top: 4px; }

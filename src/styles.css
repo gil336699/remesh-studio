@@ -466,6 +466,7 @@ kbd { display: inline-block; padding: 1px 7px; border-radius: 6px; background: v
   select, .number-input { min-height: 40px; }
   /* A switch row is tapped anywhere along it, so the row is the target. */
   label > span:has(> input[type='checkbox']), label.switch-row { min-height: 44px; }
+  .unit-field input, .unit-select select, .next-step button, .menu button { min-height: 44px; }
   .quick-start button { min-height: 44px; }
 }
 
@@ -532,3 +533,29 @@ label.switch-row > span { display: block; }
   input[type='range'] { appearance: auto; }
   .unsaved-dot { background: Highlight; }
 }
+
+/* The Triangle size row: its label and a typed field with its unit. */
+.size-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; font-size: 13px; }
+.unit-field { display: inline-flex; align-items: center; gap: 6px; color: var(--label-2); }
+.unit-field input { width: 76px; min-height: 28px; padding: 2px 8px; border: 1px solid var(--glass-line); border-radius: 8px; background: var(--well); color: var(--label); font: 600 13px var(--font-text, inherit); text-align: right; }
+
+/* The model card's size and units, and Clean's findings as badges. */
+.units-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 2px 0 6px; font-size: 12.5px; color: var(--label); }
+.unit-select { display: inline-flex; align-items: center; gap: 6px; color: var(--label-2); font-size: 12px; }
+.unit-select select { min-height: 28px; padding: 2px 6px; border: 1px solid var(--glass-line); border-radius: 8px; background: var(--well); color: var(--label); font: inherit; }
+.badges { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 10px; }
+.badge { padding: 2px 8px; border-radius: 999px; background: var(--well); color: var(--label-2); font-size: 11.5px; line-height: 18px; }
+.link-button { min-height: 0; padding: 0; background: none; color: var(--tint); font: inherit; font-weight: 600; text-decoration: underline; }
+
+/* The dock's next step after a remesh: Select flagged, Send to Growth Studio and Export, on a row of their own under
+   the status, so the status keeps its width. */
+.timeline-head:has(.next-step) { flex-wrap: wrap; }
+.next-step { display: flex; flex-basis: 100%; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.next-step button { min-height: 32px; padding: 0 12px; white-space: nowrap; }
+.menu-anchor { position: relative; }
+.menu { position: absolute; right: 0; bottom: calc(100% + 8px); display: grid; gap: 2px; min-width: 200px; padding: 6px; border-radius: 16px; z-index: 50; }
+.menu button { justify-content: flex-start; text-align: left; background: transparent; }
+
+/* The Units select looks like a menu. On phones the status stays above the next-step buttons. */
+.unit-select select { appearance: auto; padding-right: 4px; }
+@media (max-width: 599px) { .timeline-status { order: 5; } .next-step { order: 6; } }

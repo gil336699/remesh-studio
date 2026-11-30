@@ -76,7 +76,7 @@ function editedReply(id: number, message: string): [Edited, Transferable[]] {
   const m = session.model!, v = view(m)
   return [{
     type: 'edited', id, measure: measure(m, sharpAngle), view: v, original: copy(m), keep: session.keep.slice(), selection: session.selection.slice(),
-    message, canUndo: session.history.length > 0, canRedo: session.future.length > 0, wall: thinnestWall(m), steps: structuredClone(session.steps),
+    message, canUndo: session.history.length > 0, canRedo: session.future.length > 0, wall: thinnestWall(m), steps: structuredClone(session.steps), unit: session.unit, report: session.report ?? undefined, opened: copy(session.opened!),
   }, transferOf(v)]
 }
 
@@ -84,7 +84,7 @@ function remeshedReply(id: number, r: RemeshOutcome, size: number): [Remeshed, T
   const v = view(r.out.mesh, r.check.flagged)
   return [{
     type: 'remeshed', id, measure: measure(r.out.mesh, sharpAngle), view: v, result: copy(r.out.mesh), ms: r.out.ms,
-    check: { flagged: r.check.flagged.length, crossings: r.crossings, facingAway: r.check.facingAway, far: r.check.far, maxGap: r.check.maxGap, limit: r.check.limit, back: r.back }, size, steps: structuredClone(session.steps),
+    check: { flagged: r.check.flagged.length, crossings: r.crossings, facingAway: r.check.facingAway, far: r.check.far, maxGap: r.check.maxGap, limit: r.check.limit, back: r.back }, size, steps: structuredClone(session.steps), retried: r.retried, settings: r.settings,
   }, transferOf(v)]
 }
 
@@ -105,13 +105,13 @@ self.onmessage = async (event: MessageEvent<Request>) => {
       opened(req.id, 'Sample vase.stl', mesh, { name: 'Sample vase.stl', kind: 'sample', bytes: 0, hash: meshHash(mesh), units: 'mm' }, req.gap, { cadFaces: 0, bodies: 0, readMs: null })
     } else if (req.type === 'restore') {
       sharpAngle = req.sharpAngle
-      session.restore({ opened: req.opened, model: req.original, result: req.result, flagged: req.flagged, keep: req.keep, steps: req.steps, size: req.size, source: req.source, gap: req.gap })
+      session.restore({ unit: req.unit, opened: req.opened, model: req.original, result: req.result, flagged: req.flagged, keep: req.keep, steps: req.steps, size: req.size, source: req.source, gap: req.gap })
       post({ type: 'done', id: req.id })
     } else if (req.type === 'select') {
       const s = session.select(req.op, req)
       post({ type: 'selection', id: req.id, selection: s.selection.slice(), count: s.count, area: s.area })
-    } else if (req.type === 'edit' || req.type === 'undo' || req.type === 'redo') {
-      const message = req.type === 'edit' ? session.edit(req.op) : session.undo(req.type === 'redo')
+    } else if (req.type === 'edit' || req.type === 'undo' || req.type === 'redo' || req.type === 'units') {
+      const message = req.type === 'edit' ? session.edit(req.op) : req.type === 'units' ? session.setUnits(req.unit) : session.undo(req.type === 'redo')
       post(...editedReply(req.id, message))
     } else if (req.type === 'section') {
       if (!session.model) throw new Error('Open a model first.')
@@ -120,7 +120,7 @@ self.onmessage = async (event: MessageEvent<Request>) => {
       post({ type: 'section', id: req.id, original, result: cut }, cut ? [original.buffer, cut.buffer] : [original.buffer])
     } else if (req.type === 'remesh') {
       sharpAngle = req.settings.sharpAngle
-      const r = await session.remesh(req.settings, (pass, passes) => post({ type: 'progress', id: req.id, pass, passes }))
+      const r = await session.remesh(req.settings, (pass, passes, retrying) => post({ type: 'progress', id: req.id, pass, passes, retrying }))
       post(...remeshedReply(req.id, r, req.settings.size))
     } else if (req.type === 'run') {
       const report = await session.run(req.recipe, req.from, (step, steps, pass, passes) => post({ type: 'progress', id: req.id, pass, passes, step, steps }))

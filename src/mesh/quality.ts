@@ -39,7 +39,7 @@ export function smallestAngles(m: Mesh): Float64Array {
 
 export type Measure = {
   triangles: number; points: number; edgeMin: number; edgeMedian: number; edgeMax: number
-  thinShare: number; histogram: number[]; sharpLoops: number; sharpAngle: number; sharpEdges: number; rims: number; rimLength: number
+  thinShare: number; histogram: number[]; sharpLoops: number; sharpAngle: number; sharpEdges: number; sharpLength: number; area: number; rims: number; rimLength: number
   radius: number; size: [number, number, number]; closed: boolean
 }
 
@@ -50,19 +50,27 @@ export function measure(m: Mesh, sharpAngle: number): Measure {
   const cos = Math.cos(sharpAngle * Math.PI / 180)
   const parent = new Map<number, number>()
   const find = (x: number): number => { while (parent.get(x) !== x) { parent.set(x, parent.get(parent.get(x)!)!); x = parent.get(x)! } return x }
-  let sharpEdges = 0
+  let sharpEdges = 0, sharpLength = 0
   for (const [key, list] of faces) {
     const a = Math.floor(key / n), b = key % n
-    lengths.push(len(sub(P, a, b)))
+    const l = len(sub(P, a, b))
+    lengths.push(l)
     if (list.length !== 2) continue
     const n1 = faceNormal(m, list[0]), n2 = faceNormal(m, list[1])
-    if (n1[0] * n2[0] + n1[1] * n2[1] + n1[2] * n2[2] < cos) {
-      sharpEdges++
+    // A face with no area has no direction, so it never makes a sharp edge.
+    if ((n1[0] || n1[1] || n1[2]) && (n2[0] || n2[1] || n2[2]) && n1[0] * n2[0] + n1[1] * n2[1] + n1[2] * n2[2] < cos) {
+      sharpEdges++; sharpLength += l
       for (const v of [a, b]) if (!parent.has(v)) parent.set(v, v)
       parent.set(find(a), find(b))
     }
   }
   lengths.sort((x, y) => x - y)
+  let area = 0
+  for (let f = 0; f < m.indices.length / 3; f++) {
+    const F = m.indices, a = F[3 * f], b = F[3 * f + 1], c = F[3 * f + 2]
+    const u = sub(P, b, a), w = sub(P, c, a)
+    area += len([u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]]) / 2
+  }
   const angles = smallestAngles(m)
   const histogram = new Array(12).fill(0)
   let thin = 0
@@ -75,7 +83,7 @@ export function measure(m: Mesh, sharpAngle: number): Measure {
   return {
     triangles: angles.length, points: n, edgeMin: lengths[0] ?? 0, edgeMedian: lengths[Math.floor(lengths.length / 2)] ?? 0,
     edgeMax: lengths[lengths.length - 1] ?? 0, thinShare: angles.length ? thin / angles.length : 0,
-    histogram: histogram.map(h => h / (angles.length || 1)), sharpLoops: new Set([...parent.keys()].map(find)).size, sharpAngle, sharpEdges,
+    histogram: histogram.map(h => h / (angles.length || 1)), sharpLoops: new Set([...parent.keys()].map(find)).size, sharpAngle, sharpEdges, sharpLength, area,
     rims: open ? rimLoops(m).length : 0, rimLength: openLength(m), radius,
     size: [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]], closed: open === 0,
   }
@@ -89,7 +97,11 @@ export class FaceGrid {
     const P = m.positions, F = m.indices
     let total = 0
     for (let f = 0; f < F.length / 3; f++) total += len(sub(P, F[3 * f], F[3 * f + 1]))
-    this.cell = cell ?? Math.max(1e-6, 2 * total / Math.max(1, F.length / 3))
+    // Cells never smaller than 1/256 of the model's span, so a model metres across (or a long CAD sliver) can't need
+    // more cells than a Map holds.
+    let span = 0
+    for (let k = 0; k < 3; k++) { let lo = Infinity, hi = -Infinity; for (let i = k; i < P.length; i += 3) { lo = Math.min(lo, P[i]); hi = Math.max(hi, P[i]) } if (hi > lo) span = Math.max(span, hi - lo) }
+    this.cell = Math.max(cell ?? Math.max(1e-6, 2 * total / Math.max(1, F.length / 3)), span / 256)
     for (let f = 0; f < F.length / 3; f++) {
       const lo = [0, 1, 2].map(k => Math.floor(Math.min(P[3 * F[3 * f] + k], P[3 * F[3 * f + 1] + k], P[3 * F[3 * f + 2] + k]) / this.cell))
       const hi = [0, 1, 2].map(k => Math.floor(Math.max(P[3 * F[3 * f] + k], P[3 * F[3 * f + 1] + k], P[3 * F[3 * f + 2] + k]) / this.cell))

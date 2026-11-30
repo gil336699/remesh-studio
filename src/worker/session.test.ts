@@ -6,7 +6,7 @@ import { makeRecipe, parseRecipe } from '../mesh/recipe'
 import { rimLoops } from '../mesh/clean'
 import type { Mesh } from '../mesh/types'
 import { Session } from './session'
-import { openSquareSheet } from '../mesh/samples'
+import { cadCup, openSquareSheet } from '../mesh/samples'
 import { centroid, splitKeptEdges } from '../mesh/edit'
 
 const SETTINGS = { size: 4, sharpAngle: 30, keepSharp: true, keepRims: true }
@@ -79,7 +79,7 @@ describe('recipes', () => {
     expect(bad([{ type: 'keep', picks: [{ op: 'brush', faces: ['a'], model: 'x' }] }])).toThrow(/brush pick/)
     // A hand-written remesh step gets the app's defaults, not undefined.
     const ok = parseRecipe(JSON.stringify({ ...base, steps: [{ type: 'remesh', settings: { size: 4 } }] }))
-    expect(ok.steps[0]).toEqual({ type: 'remesh', settings: { size: 4, sharpAngle: 30, keepSharp: true, keepRims: true, cadBorders: false } })
+    expect(ok.steps[0]).toEqual({ type: 'remesh', settings: { size: 4, sharpAngle: 30, keepSharp: true, keepRims: true, cadBorders: false, splitLong: false } })
   })
 
   it('makes a run one undo step, back to the model before the run (fails if each step adds one)', async () => {
@@ -174,5 +174,58 @@ describe('1.0 guards', () => {
     const report = await s.run(makeRecipe('x', null, 0.05, [{ type: 'remesh', settings: { ...SETTINGS, size: 0.1 } }]))
     expect(report.stoppedAt).toBe(0)
     expect(report.message).toMatch(/below the smallest Triangle size/)
+  })
+})
+
+describe('units', () => {
+  it('reads an STL’s numbers in cm: ten times the size, the same triangles, undoable, and recorded in the recipe', async () => {
+    const s = new Session()
+    s.open(openSquareSheet(4, 4), { ...source('sheet'), kind: 'stl' }, 0.05)
+    const size = (m: Mesh) => { let lo = Infinity, hi = -Infinity; for (let i = 0; i < m.positions.length; i += 3) { lo = Math.min(lo, m.positions[i]); hi = Math.max(hi, m.positions[i]) } return hi - lo }
+    const before = size(s.model!), tris = s.model!.indices.length
+    s.setUnits('cm')
+    expect(size(s.model!)).toBeCloseTo(10 * before, 9)
+    expect(s.model!.indices.length).toBe(tris)
+    expect(s.steps).toEqual([{ type: 'units', unit: 'cm' }])
+    s.undo()
+    expect(size(s.model!)).toBeCloseTo(before, 9)
+    expect(s.unit).toBe('mm')
+    // Run again from the file as opened, the recipe reads it in cm.
+    const again = new Session()
+    again.open(openSquareSheet(4, 4), { ...source('sheet'), kind: 'stl' }, 0.05)
+    await again.run(parseRecipe(JSON.stringify(makeRecipe('x', null, 0.05, [{ type: 'units', unit: 'cm' }]))))
+    expect(size(again.model!)).toBeCloseTo(10 * before, 9)
+  })
+})
+
+describe('units after a restart', () => {
+  it('keeps the unit when a restarted worker is given the session back (fails if restore drops it)', () => {
+    const s = new Session()
+    s.open(openSquareSheet(4, 4), { ...source('sheet'), kind: 'stl' }, 0.05)
+    s.setUnits('cm')
+    const again = new Session()
+    again.restore({ unit: s.unit, opened: s.opened!, model: s.model!, result: null, flagged: [], keep: s.keep, steps: s.steps, size: 4, source: s.source, gap: s.gap })
+    expect(again.unit).toBe('cm')
+    again.setUnits('inch')
+    let lo = Infinity, hi = -Infinity
+    for (let i = 0; i < again.model!.positions.length; i += 3) { lo = Math.min(lo, again.model!.positions[i]); hi = Math.max(hi, again.model!.positions[i]) }
+    expect(hi - lo).toBeCloseTo(4 * 25.4, 6)
+  })
+
+  it('refuses a unit for a STEP file, which carries its own', async () => {
+    const s = await session('prism-a')
+    expect(() => s.setUnits('cm')).toThrow(/STEP file carries its units/)
+  })
+})
+
+describe('units before Clean', () => {
+  it('reads a model exported 1,000 times too small in m as if opened at its real size (fails if Clean ran at the tiny size)', () => {
+    const cup = cadCup({ radius: 30, height: 60 }), tiny = { positions: cup.positions.map(x => x / 1000), indices: cup.indices }
+    const right = new Session(); right.open(cup, { ...source('cup'), kind: 'stl' }, 0.05)
+    const s = new Session(); s.open(tiny, { ...source('cup'), kind: 'stl' }, 0.05)
+    expect(s.model!.indices.length).toBeLessThan(right.model!.indices.length) // the 0.05 mm gap tolerance joined detail
+    s.setUnits('m')
+    expect(s.model!.indices.length).toBe(right.model!.indices.length)
+    expect(s.report!.points).toBe(right.report!.points)
   })
 })

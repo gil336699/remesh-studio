@@ -193,3 +193,67 @@ export function splitKeptEdges(m: Mesh, keep: Uint8Array, size: number, maxSplit
   if (C) mesh.cad = Int32Array.from(C)
   return { mesh, keep: Uint8Array.from(K), splits }
 }
+
+// Split long triangles first: every edge longer than k times the size is split at its midpoint, the model's longest
+// edges first, with the faces on both sides. The surface doesn't move (each new point lies on the edge it splits). A
+// split is skipped where the midpoint would land within a fifth of the size of a face's far corner (a cap), which would
+// make an edge too short to remesh, or where a face has almost no height across the edge; such edges stay long. CAD exports of revolved shapes come as long vertical
+// slivers; below a few millimetres pmp's splitting runs away on them (Gil's flower pot, 105 mm slivers, below 4 mm),
+// and these splits stop that. Off by default: on the compost box, with its many small CAD faces, it made more
+// triangles cross. New faces inherit their parent's keep mark and CAD face.
+export const LONG_SPLIT = 4
+export function splitLongEdges(m: Mesh, keep: Uint8Array, size: number, k = LONG_SPLIT, maxSplits = 1_000_000): { mesh: Mesh; keep: Uint8Array; splits: number } {
+  if (!(size > 0)) return { mesh: m, keep, splits: 0 }
+  const P = Array.from(m.positions), F = Array.from(m.indices), K = Array.from(keep), C = m.cad ? Array.from(m.cad) : null
+  const key = (a: number, b: number) => (a < b ? `${a},${b}` : `${b},${a}`)
+  const faces = new Map<string, number[]>()
+  const link = (f: number) => { for (let q = 0; q < 3; q++) { const e = key(F[3 * f + q], F[3 * f + (q + 1) % 3]); const l = faces.get(e); if (l) l.push(f); else faces.set(e, [f]) } }
+  const unlink = (f: number) => { for (let q = 0; q < 3; q++) { const e = key(F[3 * f + q], F[3 * f + (q + 1) % 3]); const l = faces.get(e)!; l.splice(l.indexOf(f), 1); if (!l.length) faces.delete(e) } }
+  for (let f = 0; f < F.length / 3; f++) link(f)
+  const dist = (a: number, x: number, y: number, z: number) => Math.hypot(P[3 * a] - x, P[3 * a + 1] - y, P[3 * a + 2] - z)
+  let splits = 0
+  for (let pass = 0; pass < 64 && splits < maxSplits; pass++) {
+    const long: [number, number, number][] = []
+    for (const [e, list] of faces) {
+      if (list.length > 2) continue
+      const [a, b] = e.split(',').map(Number), l = dist(a, P[3 * b], P[3 * b + 1], P[3 * b + 2])
+      if (l > k * size) long.push([l, a, b])
+    }
+    if (!long.length) break
+    long.sort((x, y) => y[0] - x[0])
+    let did = 0
+    for (const [, a, b] of long) {
+      const list = faces.get(key(a, b))
+      if (!list || list.length > 2 || splits >= maxSplits) continue
+      const mx = (P[3 * a] + P[3 * b]) / 2, my = (P[3 * a + 1] + P[3 * b + 1]) / 2, mz = (P[3 * a + 2] + P[3 * b + 2]) / 2
+      const far = list.map(f => [0, 1, 2].map(q => F[3 * f + q]).find(v => v !== a && v !== b)!)
+      if (far.some(v => dist(v, mx, my, mz) < 0.2 * size)) continue
+      // Nor through a face with almost no height across this edge (a CAD face of zero area): each split would only
+      // add more of them.
+      const lab = dist(a, P[3 * b], P[3 * b + 1], P[3 * b + 2])
+      const height = (v: number) => {
+        const ux = P[3 * b] - P[3 * a], uy = P[3 * b + 1] - P[3 * a + 1], uz = P[3 * b + 2] - P[3 * a + 2]
+        const wx = P[3 * v] - P[3 * a], wy = P[3 * v + 1] - P[3 * a + 1], wz = P[3 * v + 2] - P[3 * a + 2]
+        return Math.hypot(uy * wz - uz * wy, uz * wx - ux * wz, ux * wy - uy * wx) / (lab || 1)
+      }
+      if (far.some(v => height(v) < 0.05 * size)) continue
+      const mid = P.length / 3
+      P.push(mx, my, mz)
+      for (const f of [...list]) {
+        let q = 0
+        while (!((F[3 * f + q] === a && F[3 * f + (q + 1) % 3] === b) || (F[3 * f + q] === b && F[3 * f + (q + 1) % 3] === a))) q++
+        const u = F[3 * f + q], v = F[3 * f + (q + 1) % 3], w = F[3 * f + (q + 2) % 3]
+        unlink(f)
+        F[3 * f] = u; F[3 * f + 1] = mid; F[3 * f + 2] = w
+        const g = F.length / 3
+        F.push(mid, v, w); K.push(K[f]); if (C) C.push(C[f])
+        link(f); link(g)
+      }
+      splits++; did++
+    }
+    if (!did) break
+  }
+  const mesh: Mesh = { positions: Float64Array.from(P), indices: Uint32Array.from(F) }
+  if (C) mesh.cad = Int32Array.from(C)
+  return { mesh, keep: Uint8Array.from(K), splits }
+}

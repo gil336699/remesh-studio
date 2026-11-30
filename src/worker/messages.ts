@@ -1,7 +1,7 @@
 // Messages between the page and the mesh worker. Every request carries an id; the worker answers with the same id.
 import type { CleanReport } from '../mesh/clean'
 import type { Measure } from '../mesh/quality'
-import type { Recipe, Source, Step } from '../mesh/recipe'
+import type { Recipe, Source, Step, Unit } from '../mesh/recipe'
 import type { RemeshSettings } from '../mesh/remesh'
 import type { Mesh } from '../mesh/types'
 import type { EditOp, SelectOp } from './session'
@@ -21,11 +21,12 @@ export type Request =
   | { id: number; type: 'open'; name: string; buffer: ArrayBuffer; gap: number; sharpAngle: number }
   | { id: number; type: 'openStep'; name: string; read: StepRead; gap: number; sharpAngle: number }
   | { id: number; type: 'sample'; gap: number; sharpAngle: number }
-  | { id: number; type: 'restore'; opened: Mesh; original: Mesh; result: Mesh | null; flagged: number[]; keep: Uint8Array; steps: Step[]; source: Source | null; gap: number; sharpAngle: number; size: number }
+  | { id: number; type: 'restore'; unit: Unit; opened: Mesh; original: Mesh; result: Mesh | null; flagged: number[]; keep: Uint8Array; steps: Step[]; source: Source | null; gap: number; sharpAngle: number; size: number }
   | { id: number; type: 'select'; op: SelectOp; point?: [number, number, number]; radius?: number; add?: boolean; face?: number }
   | { id: number; type: 'edit'; op: EditOp }
   | { id: number; type: 'undo' | 'redo' }
   | { id: number; type: 'stop' }
+  | { id: number; type: 'units'; unit: Unit }
   | { id: number; type: 'section'; offset: number }
   | { id: number; type: 'remesh'; settings: RemeshSettings }
   | { id: number; type: 'run'; recipe: Recipe; from: number }
@@ -45,20 +46,24 @@ export type Selection = { type: 'selection'; id: number; selection: Uint8Array; 
 // After an edit, undo or redo: the edited model, which replaces the remesh result (that no longer matches it).
 export type Edited = {
   type: 'edited'; id: number; measure: Measure; view: ViewMesh; original: Mesh; keep: Uint8Array; selection: Uint8Array
-  message: string; canUndo: boolean; canRedo: boolean; wall: Wall; steps: Step[]
+  message: string; canUndo: boolean; canRedo: boolean; wall: Wall; steps: Step[]; unit: Unit
+  // Clean's report and the model as opened, which a change of units makes anew.
+  report?: CleanReport; opened: Mesh
 }
 export type Section = { type: 'section'; id: number; original: Float32Array; result: Float32Array | null }
 export type Remeshed = {
   type: 'remeshed'; id: number; measure: Measure; view: ViewMesh; result: Mesh; ms: number
   check: { flagged: number; crossings: number; facingAway: number; far: number; maxGap: number; limit: number; back: number }
   size: number; steps: Step[]
+  // The remesh ran away on long CAD triangles, so it split them first and ran again, with these settings.
+  retried: boolean; settings: RemeshSettings
 }
 // After running a recipe: the model as edited, the remesh if the recipe made one, and how far it got.
 export type Ran = {
   type: 'ran'; id: number; edited: Edited; remeshed: Remeshed | null
   ran: number; total: number; stoppedAt: number | null; message: string
 }
-export type Progress = { type: 'progress'; id: number; pass: number; passes: number; step?: number; steps?: number }
+export type Progress = { type: 'progress'; id: number; pass: number; passes: number; step?: number; steps?: number; retrying?: boolean }
 // The cells of the mesh shown (the remesh, or the model as edited): their walls as line segments, for the Cells view.
 export type CellsView = { type: 'cells'; id: number; walls: Float32Array; count: number }
 export type Exported = { type: 'exported'; id: number; data: ArrayBuffer | string; filename: string; cells?: number }

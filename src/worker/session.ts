@@ -4,21 +4,22 @@
 // that can find the same faces again in a changed file (see mesh/recipe.ts).
 import { cadShape, cleanWithCad, findCadFace, trianglesOf } from '../mesh/cad'
 import type { CleanReport } from '../mesh/clean'
-import { brush, centroid, deleteFaces, faceNeighbours, flatArea, grow, invert, keptPoints, selectionArea, shrink, splitKeptEdges, topFlatArea } from '../mesh/edit'
+import { brush, centroid, deleteFaces, faceNeighbours, flatArea, grow, invert, keptPoints, selectionArea, shrink, splitKeptEdges, splitLongEdges, topFlatArea } from '../mesh/edit'
 import { meshHash } from '../mesh/hash'
 import { sizeRange } from '../mesh/export'
 import { backDistance, FaceGrid, faceNormal, measure, selfCrossings, wallCheck } from '../mesh/quality'
-import type { Pick, Recipe, Source, Step } from '../mesh/recipe'
+import { UNITS, type Pick, type Recipe, type Source, type Step, type Unit } from '../mesh/recipe'
 import { stepName } from '../mesh/recipe'
 import { checkSize, remesh, type RemeshResult, type RemeshSettings } from '../mesh/remesh'
 import type { Mesh } from '../mesh/types'
 
 type V3 = [number, number, number]
-type State = { model: Mesh; keep: Uint8Array; steps: Step[] }
+type State = { model: Mesh; keep: Uint8Array; steps: Step[]; unit: Unit; opened: Mesh; report: CleanReport | null }
 export type SelectArgs = { point?: V3; radius?: number; add?: boolean; face?: number }
 export type SelectOp = 'brush' | 'flat' | 'cad' | 'grow' | 'shrink' | 'invert' | 'clear' | 'flagged'
 export type EditOp = 'delete' | 'keep' | 'unkeep' | 'openTop'
-export type RemeshOutcome = { out: RemeshResult; check: ReturnType<typeof wallCheck>; back: number; crossings: number }
+// retried: the remesh ran away on long CAD triangles, so it split them first and ran again.
+export type RemeshOutcome = { out: RemeshResult; check: ReturnType<typeof wallCheck>; back: number; crossings: number; retried: boolean; settings: RemeshSettings }
 export type RunReport = { ran: number; total: number; stoppedAt: number | null; reason: string | null; message: string; remeshed: RemeshOutcome | null }
 
 const fmtN = (n: number) => n.toLocaleString('en-US')
@@ -46,6 +47,11 @@ export class Session {
   resultSize = 0
   source: Source | null = null
   gap = 0.05
+  // The units the file's numbers are taken in; mm unless changed with setUnits.
+  unit: Unit = 'mm'
+  // The file as read, before Clean, so a change of units cleans it again at its real size; and Clean's report.
+  raw: Mesh | null = null
+  report: CleanReport | null = null
   private neighbours: number[][] | null = null
   // While a recipe runs, its edits make no undo steps of their own: one undo goes back to before the run.
   private running = false
@@ -61,21 +67,23 @@ export class Session {
   open(mesh: Mesh, source: Source, gap: number): CleanReport {
     const { mesh: cleaned, report } = cleanWithCad(mesh, gap)
     this.setModel(cleaned, new Uint8Array(cleaned.indices.length / 3))
-    this.opened = cleaned; this.source = source; this.gap = gap
+    this.raw = mesh; this.opened = cleaned; this.report = report; this.source = source; this.gap = gap; this.unit = 'mm'
     this.history = []; this.future = []; this.steps = []
     return report
   }
 
   // After Stop: the page gives back what it holds. The undo history starts again.
-  restore(s: { opened: Mesh; model: Mesh; result: Mesh | null; flagged: number[]; keep: Uint8Array; steps: Step[]; size: number; source: Source | null; gap: number }) {
+  restore(s: { unit: Unit; opened: Mesh; model: Mesh; result: Mesh | null; flagged: number[]; keep: Uint8Array; steps: Step[]; size: number; source: Source | null; gap: number }) {
     this.setModel(s.model, s.keep)
-    this.opened = s.opened; this.result = s.result; this.resultFlagged = new Set(s.flagged); this.resultSize = s.size; this.steps = s.steps; this.source = s.source; this.gap = s.gap
+    this.opened = s.opened; this.result = s.result; this.resultFlagged = new Set(s.flagged); this.resultSize = s.size; this.steps = s.steps; this.source = s.source; this.gap = s.gap; this.unit = s.unit
+    // The file as read isn't given back; the opened model stands in for it, scaled back to mm.
+    this.raw = s.unit === 'mm' ? s.opened : { ...s.opened, positions: s.opened.positions.map(x => x / UNITS[s.unit]) }
     this.history = []; this.future = []
   }
 
   private remember() {
     if (this.running) return
-    this.history.push({ model: this.model!, keep: this.keep, steps: this.steps })
+    this.history.push({ model: this.model!, keep: this.keep, steps: this.steps, unit: this.unit, opened: this.opened!, report: this.report })
     if (this.history.length > 50) this.history.shift()
     this.future = []
   }
@@ -163,23 +171,59 @@ export class Session {
     return op === 'keep' ? `${faces(n)} will be kept as ${n === 1 ? 'it is' : 'they are'} when you remesh.` : `${faces(n)} will be remeshed again.`
   }
 
+  // Reads the file's numbers in another unit: the model is scaled to millimetres (an edit, so it can be undone).
+  // Reads the file's numbers in another unit. The file as read is scaled to millimetres and cleaned again, as if it had
+  // been opened that way, since Clean's gap tolerance is in mm: on a model read too small it would join real detail.
+  // Edits made since opening start again (Undo brings them back), and the recipe starts with this step.
+  setUnits(unit: Unit): string {
+    this.need()
+    if (!(unit in UNITS)) throw new Error('Choose mm, cm, m or inch.')
+    if (this.source?.kind === 'step') throw new Error('A STEP file carries its units and is already in mm.')
+    if (unit === this.unit) return `The model is already read in ${unit}.`
+    const k = UNITS[unit], raw = this.raw!
+    const { mesh: cleaned, report } = cleanWithCad({ ...raw, positions: raw.positions.map(x => x * k) }, this.gap)
+    const edits = this.steps.filter(s => s.type !== 'units' && s.type !== 'remesh').length
+    this.remember()
+    this.setModel(cleaned, new Uint8Array(cleaned.indices.length / 3))
+    this.opened = cleaned; this.report = report; this.unit = unit
+    this.steps = [{ type: 'units', unit }]
+    return `Read in ${unit}${k !== 1 ? `: every number times ${+k.toFixed(4)}` : ''}, and cleaned again.${edits ? ` ${edits} ${edits === 1 ? 'edit' : 'edits'} since opening started again; Undo brings ${edits === 1 ? 'it' : 'them'} back.` : ''} Remesh at a size for this scale.`
+  }
+
   undo(redo = false): string {
     const from = redo ? this.future : this.history, to = redo ? this.history : this.future
     const state = from.pop()
     if (!state) throw new Error(redo ? 'Nothing to redo.' : 'Nothing to undo.')
-    to.push({ model: this.model!, keep: this.keep, steps: this.steps })
+    to.push({ model: this.model!, keep: this.keep, steps: this.steps, unit: this.unit, opened: this.opened!, report: this.report })
     this.setModel(state.model, state.keep)
     this.steps = state.steps
+    this.unit = state.unit; this.opened = state.opened; this.report = state.report
     return redo ? 'Redone.' : 'Undone.'
   }
 
-  async remesh(settings: RemeshSettings, onProgress?: (pass: number, passes: number) => void): Promise<RemeshOutcome> {
+  async remesh(asked: RemeshSettings, onProgress?: (pass: number, passes: number, retrying?: boolean) => void): Promise<RemeshOutcome> {
     const m = this.need()
-    // Kept faces keep their surface exactly; their edges longer than the size are split first (see splitKeptEdges).
-    checkSize(m, settings.size)
-    const prep = splitKeptEdges(m, this.keep, settings.size)
-    const locked = keptPoints(prep.mesh, prep.keep)
-    const out = await this.remesher(prep.mesh, settings, locked, onProgress)
+    checkSize(m, asked.size)
+    const attempt = async (settings: RemeshSettings) => {
+      // Long CAD triangles split first, if asked; then kept faces' long edges (see splitKeptEdges). Neither moves
+      // the surface.
+      const long = settings.splitLong ? splitLongEdges(m, this.keep, settings.size) : { mesh: m, keep: this.keep }
+      const prep = splitKeptEdges(long.mesh, long.keep, settings.size)
+      const locked = keptPoints(prep.mesh, prep.keep)
+      return { out: await this.remesher(prep.mesh, settings, locked, (p, ps) => onProgress?.(p, ps, retried)), locked }
+    }
+    let settings = { ...asked }, retried = false, run
+    const started = performance.now()
+    try { run = await attempt(settings) } catch (e) {
+      // A runaway on long CAD slivers: split them and try once more, and say so.
+      if (settings.splitLong || !(e instanceof Error) || !/kept adding points/.test(e.message)) throw e
+      settings = { ...settings, splitLong: true }; retried = true
+      onProgress?.(0, 10, true)
+      run = await attempt(settings)
+    }
+    const { out, locked } = run
+    // With a retry, the time reported is the whole job's, the run that ran away included.
+    if (retried) out.ms = performance.now() - started
     // A triangle whose three corners are all kept points is the original surface, not something the remesh made, so
     // the check leaves it out (CAD needles' noisy normals would flag it as facing away).
     const I = out.mesh.indices, src = out.sources
@@ -196,7 +240,7 @@ export class Session {
     // Remeshing again with other settings replaces the last remesh step, so trying sizes doesn't pile up steps.
     const step: Step = { type: 'remesh', settings: { ...settings } }
     this.steps = this.steps[this.steps.length - 1]?.type === 'remesh' ? [...this.steps.slice(0, -1), step] : [...this.steps, step]
-    return { out, check, back, crossings: crossing.length }
+    return { out, check, back, crossings: crossing.length, retried, settings }
   }
 
   // Finds a step's faces in the model as it is now. Returns why not, in plain words, when a pick can't be found.
@@ -244,8 +288,11 @@ export class Session {
     const total = recipe.steps.length
     this.remember()
     if (from === 0) {
+      // From the file as opened, in mm; a units step in the recipe reads it again.
+      if (this.unit !== 'mm' && this.raw) { const c = cleanWithCad(this.raw, this.gap); this.opened = c.mesh; this.report = c.report }
       this.setModel(this.opened!, new Uint8Array(this.opened!.indices.length / 3))
       this.steps = []
+      this.unit = 'mm'
     }
     this.running = true
     let ran = 0, remeshed: RemeshOutcome | null = null
@@ -259,6 +306,7 @@ export class Session {
         onProgress?.(i + 1, total, 0, 0)
         try {
           if (step.type === 'openTop') this.edit('openTop')
+          else if (step.type === 'units') this.setUnits(step.unit)
           else if (step.type === 'remesh') {
             const [lo, hi] = sizeRange(measure(this.model!, step.settings.sharpAngle).radius)
             if (step.settings.size < lo - 1e-9) return stop(i, `${step.settings.size} mm is below the smallest Triangle size for this model, ${lo} mm.`)

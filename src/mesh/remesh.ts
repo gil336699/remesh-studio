@@ -11,7 +11,7 @@ export const SHARP_DEFAULT = 30
 export const SHARP_RANGE: [number, number] = [10, 60]
 export const ITERATIONS = 10
 
-export type RemeshSettings = { size: number; sharpAngle: number; keepSharp: boolean; keepRims: boolean; cadBorders?: boolean; guard?: boolean; maxPoints?: number }
+export type RemeshSettings = { size: number; sharpAngle: number; keepSharp: boolean; keepRims: boolean; cadBorders?: boolean; splitLong?: boolean; guard?: boolean; maxPoints?: number }
 export type RemeshResult = { mesh: Mesh; sources: Int32Array; sharpEdges: number; borderEdges: number; ms: number }
 
 // About how many points an even mesh at this size has: one per a²·√3/2 of surface, a the aim.
@@ -97,7 +97,7 @@ export async function remesh(mesh: Mesh, s: RemeshSettings, keep: Uint8Array | n
     if (code !== 0) {
       const why = m.UTF8ToString(m._rs_error())
       if (/bad_alloc/.test(why)) throw new Error('The remesh ran out of memory. Use a larger Triangle size.')
-      if (code === 4) throw new Error(`The remesh kept adding points, far past the ${Math.round(+(/past the (\d+)/.exec(why)?.[1] ?? 0)).toLocaleString('en-US')} this model should need, and was stopped. Long, thin CAD triangles do this at fine sizes: try a larger Triangle size, or keep fewer faces.`)
+      if (code === 4) throw new Error(`The remesh kept adding points, far past the ${Math.round(+(/past the (\d+)/.exec(why)?.[1] ?? 0)).toLocaleString('en-US')} this model should need, and was stopped. Long, thin CAD triangles do this at fine sizes: ${s.splitLong ? 'try a larger Triangle size' : 'turn on Split long triangles first, or try a larger Triangle size'}.`)
       throw new Error(why)
     }
     const n2 = m._rs_vertex_count(), f2 = m._rs_face_count()

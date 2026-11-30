@@ -36,7 +36,9 @@ const fmt = (x: number) => (Math.abs(x) < 1e-12 ? '0' : String(+x.toPrecision(10
 // to its largest. Recipes keep to it too: much finer, CAD slivers make the remesh run away.
 export function sizeRange(radius: number): [number, number] {
   const r = growthRange(radius)
-  return [Math.max(0.5, Math.round(r.min * 5) / 10), Math.round(r.max * 10) / 10]
+  const hi = Math.max(0.1, Math.round(r.max * 10) / 10)
+  // A model only millimetres across (likely in the wrong units) still gets a range that makes sense.
+  return [Math.min(hi, Math.max(0.5, Math.round(r.min * 5) / 10)), hi]
 }
 
 export function growthRange(radius: number) {

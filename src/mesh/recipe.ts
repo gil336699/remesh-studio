@@ -15,7 +15,12 @@ export type Pick =
   | { op: 'cad'; add: boolean; shape: CadShape }
   | { op: 'grow' | 'shrink' | 'invert' | 'flagged' }
 
+// The units an STL or OBJ's numbers are in (neither format says), as millimetres per unit.
+export const UNITS = { mm: 1, cm: 10, m: 1000, inch: 25.4 } as const
+export type Unit = keyof typeof UNITS
+
 export type Step =
+  | { type: 'units'; unit: Unit }
   | { type: 'openTop' }
   | { type: 'delete' | 'keep' | 'unkeep'; picks: Pick[] }
   | { type: 'remesh'; settings: RemeshSettings }
@@ -59,11 +64,15 @@ function readStep(x: unknown, n: number): Step {
   const bad = (what: string) => new RecipeError(`Step ${n} of this recipe ${what}.`)
   if (!s || typeof s !== 'object') throw bad('is not one Remesh Studio knows')
   if (s.type === 'openTop') return { type: 'openTop' }
+  if (s.type === 'units') {
+    if (typeof s.unit !== 'string' || !(s.unit in UNITS)) throw bad('has units Remesh Studio doesn’t know')
+    return { type: 'units', unit: s.unit as Unit }
+  }
   if (s.type === 'remesh') {
     const t = s.settings as Record<string, unknown> | undefined
     if (!t || !isNum(t.size) || !(t.size > 0)) throw bad('has no Triangle size in mm')
     const angle = isNum(t.sharpAngle) && t.sharpAngle > 0 && t.sharpAngle < 180 ? t.sharpAngle : 30
-    return { type: 'remesh', settings: { size: t.size, sharpAngle: angle, keepSharp: bool(t.keepSharp, true), keepRims: bool(t.keepRims, true), cadBorders: bool(t.cadBorders, false) } }
+    return { type: 'remesh', settings: { size: t.size, sharpAngle: angle, keepSharp: bool(t.keepSharp, true), keepRims: bool(t.keepRims, true), cadBorders: bool(t.cadBorders, false), splitLong: bool(t.splitLong, false) } }
   }
   if (s.type === 'delete' || s.type === 'keep' || s.type === 'unkeep') {
     if (!Array.isArray(s.picks) || !s.picks.length) throw bad('has no faces picked')
@@ -95,6 +104,7 @@ function readPick(x: unknown, bad: (what: string) => RecipeError): Pick {
 
 export function stepName(s: Step): string {
   if (s.type === 'openTop') return 'Open the top'
+  if (s.type === 'units') return `Units: ${s.unit}`
   if (s.type === 'remesh') return `Remesh at ${s.settings.size.toLocaleString('en-US', { maximumSignificantDigits: 3 })} mm`
   const what = s.type === 'delete' ? 'Delete' : s.type === 'keep' ? 'Keep as it is' : 'Stop keeping'
   const how = [...new Set(s.picks.map(p => p.op === 'brush' ? 'brush' : p.op === 'flat' ? 'flat area' : p.op === 'cad' ? 'CAD face' : p.op === 'flagged' ? 'flagged' : null).filter(Boolean))]

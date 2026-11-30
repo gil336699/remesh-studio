@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.0 2026-11-30
+
+Work to numbers, and remesh fine on CAD slivers.
+
+- **Type the Triangle size**, in mm, beside the slider. **Count** switches the field to a number of triangles and works out the size that makes about that many. Under the slider, an estimate of the triangles the remesh will make, against the 30,000 where Growth Studio slows: within 15 % on all 21 test remeshes it was fitted on (seven models at three sizes, Sharp edges on), rougher with Sharp edges off, and kept faces counted exactly. Typing 30,000 on the flower pot gave 4.6 mm and 28,938 triangles.
+- **Units for STL and OBJ.** Neither format says its units; choose mm, cm, m or inch in the model card. The file is scaled to mm and cleaned again, as if it had been opened that way (Clean's gap tolerance is in mm, so cleaning a model read too small first would join real detail). Undoable, and recorded as the recipe's first step. A model under 5 mm across is offered every likely unit ("Is it in cm or inch?"); one over 2 m is told to check its export.
+- **Split long triangles first**, a new Keep switch. CAD exports of revolved shapes come as long slivers that made the remesh run away below a few millimetres: Gil's flower pot couldn't go under 4 mm. It now remeshes at 3.5 mm (54,378 triangles) and 3.0 mm (69,938, only 19 of them crossing). When a remesh runs away the switch turns on by itself and the remesh runs again, so it just works, slower the first time. Off by default, since on the compost box it makes more triangles cross (74 against 26).
+- **Next steps in the dock.** After a remesh: Select flagged, Send to Growth Studio and an Export menu, beside Remesh.
+- **A shorter model card**: badges for what Clean found, with the full sentence in their tooltip.
+- Fixes from the 1.1 QA round: a model several metres across no longer breaks the checks (their lookup grid now scales with the model); the size field takes a decimal comma (4,5 mm) and Escape leaves it as it was; the estimate counts kept faces exactly and says when it is rougher (Sharp edges off); Split long triangles first turns off again for the next model, and the status says while it retries; the Export menu closes on a click outside or Tab out and moves with the arrow keys; the Growth Studio panel shows the remesh's split length; a Stop that restarts the worker keeps the units; splitting skips CAD faces with no height.
+- The plan's needle collapse was dropped after measuring: the pot's thin triangles aren't short needles but slivers up to 105 mm long and 1.2–3.6 mm wide, which collapsing can't fix and splitting does.
+
 ## 1.0.0 2026-11-30
 
 Remesh Studio 1.0: every part of the v1 plan, after a full QA round (functionality and real use, developer and code review, UI/UX, product design, and a mesh-processing expert checking every claim).

@@ -53,6 +53,19 @@ describe('cells', () => {
     expect([...c.cellOf].filter(v => v === inside).length).toBe(1)
   })
 
+  it('split only at rims with Sharp edges off', async () => {
+    const m = await cup(), c = makeCells(m, null)
+    const onEdge = [...Array(m.positions.length / 3).keys()].find(v => Math.abs(m.positions[3 * v + 2]) < 1e-9 && Math.hypot(m.positions[3 * v], m.positions[3 * v + 1]) > 29.9)!
+    expect([...c.cellOf].filter(v => v === onEdge).length).toBe(1)
+  })
+
+  it('don’t split at a face with no area, which has no direction (fails if it counts as sharp)', () => {
+    // A flat fan of four triangles around point 0, one of them with no area.
+    const m = { positions: Float64Array.from([0, 0, 0, 1, 0, 0, 0, 1, 0, -1, 0, 0, -1, 0, 0, 0, -1, 0]), indices: Uint32Array.from([0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 5, 0, 5, 1]) }
+    const c = makeCells(m, 30)
+    expect([...c.cellOf].filter(v => v === 0).length).toBe(1)
+  })
+
   it('export as one OBJ polygon per cell, and draw each wall once', async () => {
     const c = makeCells(await cup(), 30)
     const obj = exportCellsObj(c, { version: 'test', size: 4 })

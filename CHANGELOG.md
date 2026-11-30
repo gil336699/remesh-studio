@@ -1,19 +1,34 @@
 # Changelog
 
+## 1.0.0 2026-11-30
+
+Remesh Studio 1.0: every part of the v1 plan, after a full QA round (functionality and real use, developer and code review, UI/UX, product design, and a mesh-processing expert checking every claim).
+
+- **Flagged counts are right.** Since 0.1.0 the count added the triangles that face away and those too far off, so one that was both counted twice: the flower pot showed 199 flagged, not 197. Each triangle now counts once.
+- **Triangles that cross each other are flagged.** Growth Studio won't grow a surface that crosses itself, and the check didn't look for it. On the flower pot at 5.3 mm, 87 triangles cross at the saucer's fine steps, now flagged and named in the status. Keeping those faces reduces them (to 55) but doesn't clear them, and a smaller size doesn't either, so the status says so.
+- **Stop keeps your work.** The engine runs in a worker of its own, so Stop ends only the remesh: the model, its edits and its undo history stay. Before, Stop cleared the undo history.
+- **A runaway remesh stops within seconds.** Below about 4 mm, the flower pot's long, thin CAD triangles made the remesh add points for about 4 minutes before it failed. It now stops at the third pass, about 30 s in, and says why.
+- **Keeping every face is refused.** pmp locks kept points only when some point is free, so with everything kept it remeshed the "kept" surface freely. A too small Triangle size is refused before kept edges are split, recipes keep to the slider's sizes, and an engine out of memory says so plainly.
+- **Cells follow Sharp edges** (with it off they split only at rims), ignore faces with no area, and Export cells writes exactly the cells the Cells view shows, with the right count in the status.
+- **Keyboard and screen readers.** Unavailable buttons can be reached with Tab, and their tooltips say why (busy, nothing selected, Sharp edges off, the Edit tab). Dotted terms take focus, unsaved dots are announced, and sliders read their value in mm.
+- **Steadier controls.** The Section slider keeps up with fast key presses, Section cuts both halves of Compare, Space remeshes after a mouse click, the controls show a recipe's remesh settings after it runs, G does nothing in the Edit tab, and selections aren't drawn over Quality colours there.
+- **Easier to read:** four status lines on narrower windows, larger touch targets and sliders, the Section's 10 mm label larger and darker, legend swatches in forced colours, and "Cleaned when opened".
+- Words corrected after the expert check: cells are the dual through the triangles' centres (not the barycentric dual, whose cells also pass through edge midpoints), and kept edges are split longest first across the model, not by strict longest-edge bisection.
+
 ## 0.6.0 2026-11-30
 
 Voronoi cells.
 
-- **Cells view** (V) draws each point's cell: the polygon through the centres of its triangles, the barycentric dual of the triangles. On an even remesh they look like an even Voronoi pattern. A rim closes its cells along the rim, so the outline is kept, and a sharp edge splits the cells on it in two, so cells stop at the edge, like Voronoi Studio's veins.
+- **Cells view** (V) draws each point's cell: the polygon through the centres of its triangles, the dual mesh through the triangles' centres. On an even remesh they look like an even Voronoi pattern. A rim closes its cells along the rim, so the outline is kept, and a sharp edge splits the cells on it, one per side, so cells stop at the edge, like Voronoi Studio's veins.
 - **Export cells (OBJ)** in the Send tab writes them at real size, one polygon per cell, as a pattern for later tools. On Gil's vase base at 4 mm: 3,349 cells, tiling the surface, with the walls along the rim adding up to its 282.7 mm.
-- They are not exact Voronoi cells (walls not equidistant between points, not flat on curves); exact cells come later.
+- They are not exact Voronoi cells (walls not equidistant between points, and straight between triangle centres, so slightly off the surface where it bends); exact cells come later.
 
 ## 0.5.0 2026-11-30
 
 Keep as it is works beside long CAD faces.
 
 - **Kept faces no longer stop the faces around them from being remeshed.** Before a remesh, every edge longer than the Triangle size that touches a kept face is split along itself, with the faces on both sides. The kept surface stays exactly where it was; only its triangles get smaller, so the triangles beside it can be even. On a 40 × 30 × 20 mm STEP prism with its top kept, at 1.7 mm: 10,038 triangles, every edge 0.6–1.9 mm, 0 % thin. Before, 2,240 triangles with wall edges up to 45 mm, since the engine locks every edge that touches a kept point and each wall edge reached a kept corner.
-- On Gil's flower pot, keeping the faces under the flagged triangles now halves the flags, 199 to 89 (175 before).
+- On Gil's flower pot, keeping the faces under the flagged triangles now cuts the flags further than before. (The counts printed here, 199 to 89, added two overlapping tallies; 1.0.0 counts each triangle once.)
 - CAD needles, triangles with a corner under 10°, are left unsplit: splitting one along its length only makes more needles, which on the pot made five times the flags.
 - The check no longer flags triangles that are all kept: they are the original surface, and CAD needles' noisy normals made some look turned away.
 - A remesh with kept faces takes longer, since the engine follows the finer kept surface: 4.3 s on the prism, 7.3 s on the pot.

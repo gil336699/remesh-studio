@@ -161,3 +161,18 @@ describe('keep as it is beside long CAD faces', () => {
     expect(out.splits).toBeGreaterThan(0)
   })
 })
+
+describe('1.0 guards', () => {
+  it('refuses to remesh with every face kept, which the engine would remesh freely (fails without the guard)', async () => {
+    const s = await session('prism-a')
+    s.select('invert'); s.edit('keep')
+    await expect(s.remesh(SETTINGS)).rejects.toThrow(/Every face is kept/)
+  })
+
+  it('stops a recipe whose Triangle size is below the smallest for the model', async () => {
+    const s = await session('prism-a')
+    const report = await s.run(makeRecipe('x', null, 0.05, [{ type: 'remesh', settings: { ...SETTINGS, size: 0.1 } }]))
+    expect(report.stoppedAt).toBe(0)
+    expect(report.message).toMatch(/below the smallest Triangle size/)
+  })
+})

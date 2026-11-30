@@ -48,6 +48,7 @@ describe('handoff', () => {
     expect(() => checkRecord({ ...r, positions: Float32Array.from([NaN, 0, 0, 1, 0, 0, 0, 1, 0]), indices: Uint32Array.from([0, 1, 2]) })).toThrow(/invalid coordinates/)
     expect(() => checkRecord({ ...r, splitLength: -4 })).toThrow(/split length/)
     expect(() => checkRecord({ ...r, version: 0 })).toThrow(/no version/)
+    expect(() => checkRecord({ ...r, sentAt: undefined })).toThrow(/no time/)
   })
 
   it('refuses something that isn’t a handoff, calmly', () => {

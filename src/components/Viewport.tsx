@@ -133,12 +133,12 @@ export function Viewport(props: {
 }
 
 // Compare: the model as opened, drawn behind the split with the main view's camera. It takes no input.
-export function CompareLayer({ view, frame, mode, split }: { view: ViewMesh; frame: Frame; mode: ViewMode; split: number }) {
+export function CompareLayer({ view, frame, mode, split, clipX }: { view: ViewMesh; frame: Frame; mode: ViewMode; split: number; clipX?: number | null }) {
   return <div className="compare-layer" style={{ clipPath: `inset(0 ${100 - split}% 0 0)` }} aria-hidden="true">
-    <Canvas camera={{ position: [1.55, 1.15, 2.3], fov: 40 }} gl={RENDERER} dpr={[1, 2]}>
+    <Canvas camera={{ position: [1.55, 1.15, 2.3], fov: 40 }} gl={RENDERER} dpr={[1, 2]} onCreated={allowClipping}>
       <hemisphereLight args={['#ffffff', '#8b95a3', 1.25]} />
       <Lamp />
-      <Model view={view} frame={frame} mode={mode} />
+      <Model view={view} frame={frame} mode={mode === 'cells' ? 'shaded' : mode} clipX={clipX} />
       <Follower />
     </Canvas>
   </div>

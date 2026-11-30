@@ -246,3 +246,68 @@ export function sectionX(m: Mesh, offset: number, flagged?: Set<number>): Float3
   }
   return Float32Array.from(out)
 }
+
+// Triangles that pass through another triangle they share no point with: the surface crosses itself there, which
+// Growth Studio refuses to grow. A grid of cells as wide as the mean edge finds the pairs to test; a pair crosses when
+// an edge of one goes through the other (Möller–Trumbore). Triangles lying in one plane over each other aren't found.
+export function selfCrossings(m: Mesh): number[] {
+  const P = m.positions, F = m.indices, nf = F.length / 3
+  if (!nf) return []
+  let total = 0
+  for (let f = 0; f < nf; f++) for (let k = 0; k < 3; k++) {
+    const a = F[3 * f + k], b = F[3 * f + (k + 1) % 3]
+    total += Math.hypot(P[3 * a] - P[3 * b], P[3 * a + 1] - P[3 * b + 1], P[3 * a + 2] - P[3 * b + 2])
+  }
+  // Cells as wide as the mean edge, but at most 4,096 a side, so a long CAD sliver isn't listed in millions.
+  let span = 0
+  for (let k = 0; k < 3; k++) { let a = Infinity, b = -Infinity; for (let i = k; i < P.length; i += 3) { a = Math.min(a, P[i]); b = Math.max(b, P[i]) } span = Math.max(span, b - a) }
+  const cell = Math.max(total / (3 * nf), span / 4096) || 1
+  const grid = new Map<string, number[]>()
+  const lo = new Float64Array(3 * nf), hi = new Float64Array(3 * nf)
+  for (let f = 0; f < nf; f++) {
+    for (let k = 0; k < 3; k++) {
+      const xs = [P[3 * F[3 * f] + k], P[3 * F[3 * f + 1] + k], P[3 * F[3 * f + 2] + k]]
+      lo[3 * f + k] = Math.min(...xs); hi[3 * f + k] = Math.max(...xs)
+    }
+    const c0 = [0, 1, 2].map(k => Math.floor(lo[3 * f + k] / cell)), c1 = [0, 1, 2].map(k => Math.floor(hi[3 * f + k] / cell))
+    for (let i = c0[0]; i <= c1[0]; i++) for (let j = c0[1]; j <= c1[1]; j++) for (let l = c0[2]; l <= c1[2]; l++) {
+      const key = `${i},${j},${l}`
+      const list = grid.get(key)
+      if (list) list.push(f); else grid.set(key, [f])
+    }
+  }
+  const crossing = new Uint8Array(nf), tested = new Set<number>()
+  const edgeThrough = (p: number, q: number, t: number) => {
+    // Does segment p–q pass through triangle t (not just touch it at an end)?
+    const o = [P[3 * p], P[3 * p + 1], P[3 * p + 2]], d = [P[3 * q] - o[0], P[3 * q + 1] - o[1], P[3 * q + 2] - o[2]]
+    const v0 = 3 * F[3 * t], v1 = 3 * F[3 * t + 1], v2 = 3 * F[3 * t + 2]
+    const e1 = [P[v1] - P[v0], P[v1 + 1] - P[v0 + 1], P[v1 + 2] - P[v0 + 2]], e2 = [P[v2] - P[v0], P[v2 + 1] - P[v0 + 1], P[v2 + 2] - P[v0 + 2]]
+    const h = [d[1] * e2[2] - d[2] * e2[1], d[2] * e2[0] - d[0] * e2[2], d[0] * e2[1] - d[1] * e2[0]]
+    const det = e1[0] * h[0] + e1[1] * h[1] + e1[2] * h[2]
+    if (Math.abs(det) < 1e-12) return false
+    const s = [o[0] - P[v0], o[1] - P[v0 + 1], o[2] - P[v0 + 2]]
+    const u = (s[0] * h[0] + s[1] * h[1] + s[2] * h[2]) / det
+    // Strictly inside: an edge that only touches the triangle's border, as at a CAD T-junction, doesn't count.
+    if (u < 1e-9 || u > 1 - 1e-9) return false
+    const qv = [s[1] * e1[2] - s[2] * e1[1], s[2] * e1[0] - s[0] * e1[2], s[0] * e1[1] - s[1] * e1[0]]
+    const v = (d[0] * qv[0] + d[1] * qv[1] + d[2] * qv[2]) / det
+    if (v < 1e-9 || u + v > 1 - 1e-9) return false
+    const along = (e2[0] * qv[0] + e2[1] * qv[1] + e2[2] * qv[2]) / det
+    return along > 1e-9 && along < 1 - 1e-9
+  }
+  for (const list of grid.values()) {
+    for (let x = 0; x < list.length; x++) for (let y = x + 1; y < list.length; y++) {
+      const a = list[x], b = list[y], key = a < b ? a * nf + b : b * nf + a
+      if (tested.has(key)) continue
+      tested.add(key)
+      if ([0, 1, 2].some(k => hi[3 * a + k] < lo[3 * b + k] || hi[3 * b + k] < lo[3 * a + k])) continue
+      const A = [F[3 * a], F[3 * a + 1], F[3 * a + 2]], B = [F[3 * b], F[3 * b + 1], F[3 * b + 2]]
+      if (A.some(v => B.includes(v))) continue
+      const hit = [0, 1, 2].some(k => edgeThrough(A[k], A[(k + 1) % 3], b) || edgeThrough(B[k], B[(k + 1) % 3], a))
+      if (hit) { crossing[a] = 1; crossing[b] = 1 }
+    }
+  }
+  const out: number[] = []
+  crossing.forEach((c, f) => { if (c) out.push(f) })
+  return out
+}

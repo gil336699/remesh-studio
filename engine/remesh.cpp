@@ -32,11 +32,13 @@ extern bool pmp_remesh_capped;
 
 using namespace pmp;
 
-EM_JS(void, js_progress, (int pass, int passes), {
-    if (Module.onProgress) Module.onProgress(pass, passes);
+EM_JS(void, js_progress, (int pass, int passes, int points), {
+    if (Module.onProgress) Module.onProgress(pass, passes, points);
 });
 
-static void on_progress(unsigned int pass, unsigned int passes) { js_progress((int)pass, (int)passes); }
+// The mesh being remeshed, so progress can say how many points it has after each pass.
+static SurfaceMesh* remeshing = nullptr;
+static void on_progress(unsigned int pass, unsigned int passes) { js_progress((int)pass, (int)passes, remeshing ? (int)remeshing->n_vertices() : 0); }
 
 static std::vector<double> out_positions;
 static std::vector<uint32_t> out_indices;
@@ -155,6 +157,7 @@ EMSCRIPTEN_KEEPALIVE int rs_remesh(const double* pos, int nv, const uint32_t* id
     pmp_remesh_max_vertices = max_vertices > 0 ? (size_t)max_vertices * 8 : 0;
     pmp_remesh_capped = false;
     pmp_remesh_progress = on_progress;
+    remeshing = &mesh;
     try
     {
         uniform_remeshing(mesh, (Scalar)aim, (unsigned)iterations, true);
@@ -162,10 +165,12 @@ EMSCRIPTEN_KEEPALIVE int rs_remesh(const double* pos, int nv, const uint32_t* id
     catch (const std::exception& e)
     {
         pmp_remesh_progress = nullptr;
+    remeshing = nullptr;
         last_error = std::string("The remesh failed: ") + e.what();
         return 3;
     }
     pmp_remesh_progress = nullptr;
+    remeshing = nullptr;
     if (pmp_remesh_capped)
     {
         last_error = "The remesh kept adding points, far past the " + std::to_string(max_vertices) + " this model should need at most, and was stopped. Try a larger Triangle size, or keep fewer faces.";

@@ -129,8 +129,9 @@ export function openEdgeCount(m: Mesh) {
 }
 
 // Keep as it is, on CAD faces with long edges: before the remesh, every edge longer than the size that touches a kept
-// face's point is split at its midpoint, longest first, and so are the faces on both sides of it, until none is
-// longer. (The engine locks every edge with a kept point, so a long one would stay long.) Edges of kept needles, with
+// face's point is split at its midpoint, the model's longest edges first (not a strict longest-edge bisection of each
+// triangle), and so are the faces on both sides of it, until none is longer. (The engine locks every edge with a kept
+// point, so a long one would stay long.) Edges of needles, with
 // a corner under NEEDLE_DEG on either side, are left alone. The kept
 // surface stays exactly where it was (each new point lies on the edge it splits), only its triangles get smaller, and
 // the remesh then meets short kept edges beside it instead of long ones it can't follow. New faces inherit their
@@ -162,8 +163,7 @@ export function splitKeptEdges(m: Mesh, keep: Uint8Array, size: number, maxSplit
       if (list.length > 2) continue
       const [x, y] = e.split(',').map(Number)
       if (!kept[x] && !kept[y]) continue
-      // A CAD needle split along its length only makes more needles, and an edge from the midpoint to its far corner
-      // almost no length, so a needle's edges stay as they are, kept or not.
+      // A CAD needle split along its length only makes more needles, so a needle's edges stay as they are, kept or not.
       if (list.some(f => smallestAngle(f) < NEEDLE_DEG)) continue
       const l = length(x, y)
       if (l > size) long.push([l, x, y])

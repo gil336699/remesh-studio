@@ -11,7 +11,7 @@ import { frameOf } from './components/frame'
 import { CompareLayer, type Pick, Viewport, type ViewMode } from './components/Viewport'
 import { GAP_DEFAULT, type CleanReport } from './mesh/clean'
 import { makeRecipe, parseRecipe, stepName, type Recipe, type Source, type Step } from './mesh/recipe'
-import { growthRange } from './mesh/export'
+import { growthRange, sizeRange } from './mesh/export'
 import type { Measure } from './mesh/quality'
 import { SHARP_DEFAULT, SHARP_RANGE, type RemeshSettings } from './mesh/remesh'
 import type { Mesh } from './mesh/types'
@@ -186,8 +186,12 @@ export default function App() {
     } finally { setBusy(null) }
   }
 
+  // The slider moves at once; only the latest cut asked for is drawn, so fast key presses aren't lost.
+  const sectionAsk = useRef(0)
   const refreshSection = useCallback(async (at: number) => {
-    try { const cut = await ask<Section>({ type: 'section', offset: at }); setSection(s => ({ ...s, at, cut })) } catch { /* no model yet */ }
+    const n = ++sectionAsk.current
+    setSection(s => ({ ...s, at }))
+    try { const cut = await ask<Section>({ type: 'section', offset: at }); if (n === sectionAsk.current) setSection(s => ({ ...s, cut })) } catch { /* no model yet */ }
   }, [ask])
 
   const runRemesh = async () => {
@@ -200,7 +204,8 @@ export default function App() {
       if (tab === 'edit') { setTab('remesh'); setTool('orbit') }
       setStatus(remeshLine(r))
     } catch (e) {
-      setStatus(`The remesh didn’t finish. ${(e as Error).message}`)
+      const message = (e as Error).message
+      setStatus(message === 'Stopped.' ? 'Stopped. The model, its edits and the last remesh are as they were.' : `The remesh didn’t finish. ${message}`)
     } finally { setBusy(null) }
   }
 
@@ -212,7 +217,11 @@ export default function App() {
     if (section.on) void refreshSection(section.at)
   }
 
+  // Stop ends only the engine's worker: the model, its edits and its undo history stay. If the mesh worker itself
+  // doesn't answer within a second, it is restarted with the mesh as the page last saw it.
   const stop = async () => {
+    const answered = await Promise.race([ask({ type: 'stop' }).then(() => true), new Promise<boolean>(r => setTimeout(() => r(false), 1000))])
+    if (answered) return
     restart()
     setBusy(null)
     const flagged: number[] = []
@@ -242,6 +251,9 @@ export default function App() {
       const r = await ask<Ran>({ type: 'run', recipe, from }, [], p => p.type === 'progress' && setBusy({ kind: 'run', pass: p.pass, passes: p.passes, step: p.step, steps: p.steps }))
       onEdited(r.edited)
       if (r.remeshed) onRemeshed(r.remeshed)
+      // The controls show the settings of the recipe's last remesh, so the next Remesh repeats it.
+      const last = [...r.edited.steps].reverse().find(x => x.type === 'remesh')
+      if (last?.type === 'remesh') setSettings(s => ({ ...s, ...last.settings }))
       if (r.stoppedAt !== null) {
         setCarryOn({ recipe, from: r.stoppedAt + 1 })
         setTab('edit')
@@ -291,11 +303,11 @@ export default function App() {
     if (!model) return
     setBusy({ kind: 'export' })
     try {
-      const r = await ask<Extract<Reply, { type: 'exported' }>>({ type: 'export', format, name: model.name, version })
+      const r = await ask<Extract<Reply, { type: 'exported' }>>({ type: 'export', format, name: model.name, version, of: showingModel ? 'model' : 'result', sharpAngle: cellAngle })
       download(r.data, r.filename, format === 'stl' ? 'model/stl' : 'model/obj')
       // Cells are a pattern made from the mesh, not the mesh itself, so they don't count as saving it.
       if (format !== 'cells') setUnsaved(false)
-      setStatus(`Saved ${r.filename}, in millimetres${format === 'cells' ? `: ${fmt(cellsView?.count ?? 0)} cells, one polygon each` : ''}.`)
+      setStatus(`Saved ${r.filename}, in millimetres${r.cells !== undefined ? `: ${fmt(r.cells)} cells, one polygon each` : ''}.`)
     } catch (e) { setStatus(`Couldn’t export. ${(e as Error).message}`) }
     finally { setBusy(null) }
   }
@@ -366,7 +378,7 @@ export default function App() {
       else if (e.key === '[') setBrushSize(s => Math.max(0.5, Math.round(s * 0.8 * 10) / 10))
       else if (e.key === ']') setBrushSize(s => Math.min(brushMax, Math.round(s * 1.25 * 10) / 10))
       else if (k === 'v') setMode(m => (m === 'shaded' ? 'triangles' : m === 'triangles' ? 'quality' : m === 'quality' ? 'cells' : 'shaded'))
-      else if (k === 'g') { if (result) setShowOriginal(o => !o) }
+      else if (k === 'g') { if (result && !editing) setShowOriginal(o => !o) }
       else if (e.key === 'Escape') setTool('orbit')
       else if (e.key === '?') setHelp(true)
     }
@@ -374,19 +386,23 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey)
   })
 
-  const sizeMin = range ? Math.max(0.5, Math.round(range.min * 5) / 10) : 0.5
-  const sizeMax = range ? Math.round(range.max * 10) / 10 : 16
+  const [sizeMin, sizeMax] = model ? sizeRange(model.measure.radius) : [0.5, 16]
   const showingModel = editing || showOriginal || !result
   const shown = showingModel ? model?.view ?? null : result!.view
   // The Cells view's walls, asked for when the view is on and the mesh shown changes.
-  const [cellsView, setCellsView] = useState<{ for: ViewMesh; walls: Float32Array; count: number } | null>(null)
+  // Cells split at sharp edges at the Sharp edges angle, or only at rims with Sharp edges off.
+  const cellAngle = settings.keepSharp ? settings.sharpAngle : null
+  const [cellsView, setCellsView] = useState<{ for: ViewMesh; angle: number | null; walls: Float32Array; count: number } | null>(null)
+  const cellsReady = cellsView?.for === shown && cellsView?.angle === cellAngle
   useEffect(() => {
-    if (mode !== 'cells' || !shown || cellsView?.for === shown) return
+    if (mode !== 'cells' || !shown || cellsReady) return
     let live = true
-    ask<CellsView>({ type: 'cells', of: showingModel ? 'model' : 'result' }).then(r => { if (live) setCellsView({ for: shown, walls: r.walls, count: r.count }) }).catch(() => {})
+    ask<CellsView>({ type: 'cells', of: showingModel ? 'model' : 'result', sharpAngle: cellAngle })
+      .then(r => { if (live) setCellsView({ for: shown, angle: cellAngle, walls: r.walls, count: r.count }) })
+      .catch((e: Error) => { if (live) setStatus(`Couldn’t make the cells. ${e.message}`) })
     return () => { live = false }
-  }, [mode, shown, showingModel, cellsView, ask])
-  const cellsShown = mode === 'cells' && cellsView?.for === shown ? cellsView.walls : null
+  }, [mode, shown, showingModel, cellsReady, cellAngle, ask])
+  const cellsShown = mode === 'cells' && cellsReady ? cellsView!.walls : null
   const marks = useMemo(() => {
     if (!showingModel || !model) return null
     const out = new Uint8Array(selection.faces.length)
@@ -397,23 +413,35 @@ export default function App() {
   const before = model?.measure
   const inRange = range ? settings.size >= range.min - 1e-9 && settings.size <= range.max + 1e-9 : true
   const kept = keep.reduce((a, b) => a + b, 0)
-  const flaggedCount = result ? result.check.facingAway + result.check.far : 0
+  // A triangle can both face away and sit too far off; it is flagged once.
+  const flaggedCount = result ? result.check.flagged : 0
   const clipX = section.on && frame && model ? section.at : null
   const sizeX = model ? model.measure.size[0] : 100
   const cx = frame ? frame.center[0] : 0
   const recipeDirty = steps.length > 0 && JSON.stringify(steps) !== savedSteps
   const stepCad = !!model?.cadFaces
 
-  return <main className="studio" onDragOver={e => e.preventDefault()} onDrop={e => {
+  // A button clicked with the mouse lets go of focus, so Space keeps meaning Remesh (keyboard focus stays as it is).
+  useEffect(() => {
+    const up = (e: MouseEvent) => { if (e.detail > 0) (e.target as HTMLElement).closest<HTMLElement>('button, [role="tab"]')?.blur() }
+    document.addEventListener('click', up)
+    return () => document.removeEventListener('click', up)
+  }, [])
+  // Unavailable buttons stay reachable with Tab, so their tooltips can say why, but a click or key on one does nothing.
+  const blockUnavailable = (e: React.SyntheticEvent) => {
+    if ((e.target as HTMLElement).closest('button[aria-disabled="true"]')) { e.preventDefault(); e.stopPropagation() }
+  }
+  const busyName = busy ? { open: 'file opens', remesh: 'remesh', export: 'export', edit: 'edit', run: 'recipe run' }[busy.kind] : undefined
+  return <main className="studio" data-busy={busyName} onClickCapture={blockUnavailable} onDragOver={e => e.preventDefault()} onDrop={e => {
     e.preventDefault()
     const file = e.dataTransfer.files[0]
     if (file) guard(() => void openFile(file))
   }}>
     <TooltipLayer />
     <div className="stage" ref={stage}>
-      <Viewport view={shown} frame={frame} mode={mode} frameKey={frameKey} orbit={!editing || tool === 'orbit'} marks={marks} clipX={clipX} cells={cellsShown} onPick={onPick} />
+      <Viewport view={shown} frame={frame} mode={editing && mode === 'quality' ? 'triangles' : mode} frameKey={frameKey} orbit={!editing || tool === 'orbit'} marks={marks} clipX={clipX} cells={cellsShown} onPick={onPick} />
       {compare && result && !showingModel && model && frame && <>
-        <CompareLayer view={model.view} frame={frame} mode={mode} split={split} />
+        <CompareLayer view={model.view} frame={frame} mode={mode} split={split} clipX={clipX} />
         <div className="compare-divider" style={{ left: `${split}%` }} role="slider" aria-label="Compare split" aria-valuemin={SPLIT_MIN} aria-valuemax={SPLIT_MAX} aria-valuenow={Math.round(split)} aria-valuetext={`${Math.round(split)} % as opened, the rest remeshed`}
           tabIndex={0} data-tip="Drag to move the split: as opened on the left, remeshed on the right."
           onKeyDown={e => { if (e.key === 'ArrowLeft') setSplit(s => Math.max(SPLIT_MIN, s - 5)); if (e.key === 'ArrowRight') setSplit(s => Math.min(SPLIT_MAX, s + 5)); if (e.key === 'Home') setSplit(SPLIT_MIN); if (e.key === 'End') setSplit(SPLIT_MAX) }}
@@ -434,7 +462,7 @@ export default function App() {
 
     <aside className="sidebar side-panel glass" aria-label="Model and steps">
       <div className="model-card">
-        <p className="eyebrow">Model{unsaved && <span className="unsaved-dot" aria-label="changes not exported yet" />}</p>
+        <p className="eyebrow">Model{unsaved && <span className="unsaved-dot" role="img" aria-label="changes not exported yet" />}</p>
         <h2 title={model?.name}>{model?.name ?? 'No model'}</h2>
         {model && <p className="hint">{model.measure.size.map(v => fmt(v, v < 100 ? 1 : 0)).join(' × ')} mm, {model.measure.closed ? 'closed' : model.measure.rims === 1 ? 'open, one rim' : `open, ${model.measure.rims} rims`}. {cleanLine(model.report)}</p>}
         {problem && <p className="overlap-warning" role="alert">{problem}</p>}
@@ -443,17 +471,17 @@ export default function App() {
         <input ref={recipeInput} type="file" accept=".json,application/json" hidden aria-label="Choose a recipe"
           onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void openRecipe(f) }} />
         <div className="button-row">
-          <button type="button" data-tip="Open an STL, OBJ or STEP file. STL and OBJ are read as millimetres. You can also drop a file on the window." disabled={!!busy} onClick={() => guard(() => fileInput.current?.click())}>Open file</button>
-          <button type="button" data-tip="The sample vase: a cup exported the way CAD tools do." disabled={!!busy} onClick={() => guard(() => void openSample())}>Sample</button>
+          <button type="button" data-tip="Open an STL, OBJ or STEP file. STL and OBJ are read as millimetres. You can also drop a file on the window." aria-disabled={!!busy} onClick={() => guard(() => fileInput.current?.click())}>Open file</button>
+          <button type="button" data-tip="The sample vase: a cup exported the way CAD tools do." aria-disabled={!!busy} onClick={() => guard(() => void openSample())}>Sample</button>
         </div>
-        <p className="eyebrow recipe-head">Recipe{recipeDirty && <span className="unsaved-dot" aria-label="recipe not saved" />}</p>
+        <p className="eyebrow recipe-head">Recipe{recipeDirty && <span className="unsaved-dot" role="img" aria-label="recipe not saved" />}</p>
         <p className="hint">{steps.length ? `${steps.length} ${steps.length === 1 ? 'step' : 'steps'}: ${steps.map(stepName).join(', ')}.` : 'Your edits and remesh are recorded as steps, to run again on a changed file.'}</p>
         <div className="button-row">
-          <button type="button" disabled={!model || !!busy} data-tip={model ? 'Open a saved recipe and run its steps on this model, from the file as opened. Undo goes back.' : 'Open a model first.'} onClick={() => recipeInput.current?.click()}>Run recipe</button>
-          <button type="button" disabled={!steps.length || !!busy} data-key="⌘S" data-tip={steps.length ? 'Save the steps as a .remesh.json file.' : 'Edit or remesh first: there are no steps to save.'} onClick={saveRecipe}>Save recipe</button>
+          <button type="button" aria-disabled={!model || !!busy} data-tip={model ? 'Open a saved recipe and run its steps on this model, from the file as opened. Undo goes back.' : 'Open a model first.'} onClick={() => recipeInput.current?.click()}>Run recipe</button>
+          <button type="button" aria-disabled={!steps.length || !!busy} data-key="⌘S" data-tip={steps.length ? 'Save the steps as a .remesh.json file.' : 'Edit or remesh first: there are no steps to save.'} onClick={saveRecipe}>Save recipe</button>
         </div>
-        {carryOn && <button type="button" className="wide" disabled={!!busy} data-tip="Run the recipe’s remaining steps, after doing the stopped step by hand."
-          onClick={() => void runRecipe(carryOn.recipe, carryOn.from)}>{carryOn.from >= carryOn.recipe.steps.length ? 'Done: no steps left' : `Run the rest (step ${carryOn.from + 1}${carryOn.recipe.steps.length > carryOn.from + 1 ? `–${carryOn.recipe.steps.length}` : ''})`}</button>}
+        {carryOn && <button type="button" className="wide" aria-disabled={!!busy} data-tip="Run the recipe’s remaining steps, after doing the stopped step by hand."
+          onClick={() => void runRecipe(carryOn.recipe, carryOn.from)}>{carryOn.from >= carryOn.recipe.steps.length ? 'Done: no steps left' : `Run the rest, from step ${carryOn.from + 1}: ${stepName(carryOn.recipe.steps[carryOn.from])}`}</button>}
       </div>
       <Tabs<Tab> label="Steps" idBase="steps" value={tab} onChange={t => { setTab(t); if (t !== 'edit') setTool('orbit') }} tabs={[
         { id: 'edit', label: 'Edit', title: 'Select faces, then delete them or keep them as they are.' },
@@ -466,7 +494,7 @@ export default function App() {
             <button type="button" aria-pressed={tool === 'orbit'} data-key="O" data-tip="Drag to turn the view. The selection stays as it is." onClick={() => setTool('orbit')}>Orbit</button>
             <button type="button" aria-pressed={tool === 'brush'} data-key="B" data-tip="Paint faces into the selection. Hold Option to paint them out." onClick={() => setTool('brush')}>Brush</button>
             <button type="button" aria-pressed={tool === 'flat'} data-key="F" data-tip="Click a face to select the whole flat area around it (bending under 1°). Option-click to remove it." onClick={() => setTool('flat')}>Flat area</button>
-            <button type="button" aria-pressed={tool === 'cad'} disabled={!stepCad} data-key="C" data-tip={stepCad ? 'Click a face to select its whole CAD face, as designed. Option-click to remove it.' : 'STEP files only: an STL or OBJ has no CAD faces.'} onClick={() => setTool('cad')}>CAD face</button>
+            <button type="button" aria-pressed={tool === 'cad'} aria-disabled={!stepCad} data-key="C" data-tip={stepCad ? 'Click a face to select its whole CAD face, as designed. Option-click to remove it.' : 'STEP files only: an STL or OBJ has no CAD faces.'} onClick={() => setTool('cad')}>CAD face</button>
           </div>
           {tool === 'brush' && <label data-tip="The brush's radius, in millimetres." data-key="[ ]">
             <span>Brush size<b>{fmt(brushSize, 1)} mm</b></span>
@@ -475,27 +503,27 @@ export default function App() {
           </label>}
           <p className="hint">{selection.count ? `${fmt(selection.count)} ${selection.count === 1 ? 'face' : 'faces'} selected${selection.area ? `, ${cm2(selection.area)}` : ''}.` : 'Nothing selected.'} {kept ? `${fmt(kept)} ${kept === 1 ? 'face' : 'faces'} kept as ${kept === 1 ? 'it is' : 'they are'}, in purple.` : ''}</p>
           <div className="button-row four" role="group" aria-label="Change the selection">
-            <button type="button" disabled={!selection.count || !!busy} data-tip="Add the faces around the selection." onClick={() => void select('grow')}>Grow</button>
-            <button type="button" disabled={!selection.count || !!busy} data-tip="Take away the selection's outer faces." onClick={() => void select('shrink')}>Shrink</button>
-            <button type="button" disabled={!model || !!busy} data-tip="Select everything that isn't selected, and nothing that is." onClick={() => void select('invert')}>Invert</button>
-            <button type="button" disabled={!selection.count || !!busy} data-tip="Select nothing." onClick={() => void select('clear')}>Clear</button>
+            <button type="button" aria-disabled={!selection.count || !!busy} data-tip={selection.count ? 'Add the faces around the selection.' : 'Select faces first.'} onClick={() => void select('grow')}>Grow</button>
+            <button type="button" aria-disabled={!selection.count || !!busy} data-tip={selection.count ? 'Take away the selection’s outer faces.' : 'Select faces first.'} onClick={() => void select('shrink')}>Shrink</button>
+            <button type="button" aria-disabled={!model || !!busy} data-tip="Select everything that isn't selected, and nothing that is." onClick={() => void select('invert')}>Invert</button>
+            <button type="button" aria-disabled={!selection.count || !!busy} data-tip={selection.count ? 'Select nothing.' : 'Nothing is selected.'} onClick={() => void select('clear')}>Clear</button>
           </div>
         </section>
         <section>
           <h2>Change</h2>
           <div className="button-row">
-            <button type="button" className="danger" disabled={!selection.count || !!busy} data-key="Delete"
+            <button type="button" className="danger" aria-disabled={!selection.count || !!busy} data-key="Delete"
               data-tip={selection.count ? 'Delete the selected faces. Their border becomes a rim.' : 'Select faces first.'} onClick={() => void edit('delete')}>Delete</button>
-            <button type="button" disabled={!model || !!busy} data-key="T"
+            <button type="button" aria-disabled={!model || !!busy} data-key="T"
               data-tip="Delete the highest flat area that faces up, such as a closed pot's top, in one click." onClick={() => void edit('openTop')}>Open the top</button>
           </div>
           <div className="button-row">
-            <button type="button" disabled={!selection.count || !!busy} data-tip={selection.count ? 'The selected faces keep their surface exactly when you remesh. Edges longer than the Triangle size are split along themselves, so the triangles around them can be even.' : 'Select faces first.'} onClick={() => void edit('keep')}>Keep as it is</button>
-            <button type="button" disabled={!selection.count || !!busy} data-tip={selection.count ? 'The selected faces are no longer kept: the next remesh rebuilds them too.' : 'Select faces first.'} onClick={() => void edit('unkeep')}>Stop keeping</button>
+            <button type="button" aria-disabled={!selection.count || !!busy} data-tip={selection.count ? 'The selected faces keep their surface exactly when you remesh. Edges longer than the Triangle size are split along themselves, so the triangles around them can be even.' : 'Select faces first.'} onClick={() => void edit('keep')}>Keep as it is</button>
+            <button type="button" aria-disabled={!selection.count || !!busy} data-tip={selection.count ? 'The selected faces are no longer kept: the next remesh rebuilds them too.' : 'Select faces first.'} onClick={() => void edit('unkeep')}>Stop keeping</button>
           </div>
           <div className="button-row">
-            <button type="button" disabled={!history.undo || !!busy} data-key="⌘Z" data-tip={history.undo ? 'Undo the last change.' : 'Nothing to undo.'} onClick={() => void edit('undo')}>Undo</button>
-            <button type="button" disabled={!history.redo || !!busy} data-key="⇧⌘Z" data-tip={history.redo ? 'Redo the change you undid.' : 'Nothing to redo.'} onClick={() => void edit('redo')}>Redo</button>
+            <button type="button" aria-disabled={!history.undo || !!busy} data-key="⌘Z" data-tip={history.undo ? 'Undo the last change.' : 'Nothing to undo.'} onClick={() => void edit('undo')}>Undo</button>
+            <button type="button" aria-disabled={!history.redo || !!busy} data-key="⇧⌘Z" data-tip={history.redo ? 'Redo the change you undid.' : 'Nothing to redo.'} onClick={() => void edit('redo')}>Redo</button>
           </div>
           <p className="hint">Edits change the model as opened. Remesh again afterwards.</p>
         </section>
@@ -505,8 +533,8 @@ export default function App() {
           <h2>Triangles</h2>
           <div className="button-row three" role="group" aria-label="How triangles are sized">
             <button type="button" aria-pressed="true" data-tip="One size everywhere: what Growth Studio grows best from.">Even</button>
-            <button type="button" disabled data-tip="Smaller where the surface bends or where you paint. Coming in a later version.">Graded</button>
-            <button type="button" disabled data-tip="Longer along one direction, for patterns. Coming in a later version.">Stretched</button>
+            <button type="button" aria-disabled="true" data-tip="Smaller where the surface bends or where you paint. Coming in a later version.">Graded</button>
+            <button type="button" aria-disabled="true" data-tip="Longer along one direction, for patterns. Coming in a later version.">Stretched</button>
           </div>
           <label data-tip="The longest edge you want, which is also the length at which Growth Studio splits an edge as it grows. Most edges come out a little shorter.">
             <span>Triangle size<b>{fmt(settings.size, 1)} mm</b></span>
@@ -514,7 +542,7 @@ export default function App() {
               style={{ ['--fill' as string]: `${((settings.size - sizeMin) / (sizeMax - sizeMin)) * 100}%` }}
               onChange={e => setSettings(s => ({ ...s, size: +e.target.value }))} />
           </label>
-          {range && !model?.measure.closed && <p className="hint">{inRange ? `Growth Studio can split at this size on this model (${mm(range.min)}–${mm(range.max)}).` : `Growth Studio splits only from ${mm(range.min)} to ${mm(range.max)} on this model, so it will use the nearest of those.`}</p>}
+          {range && !model?.measure.closed && <p className="hint">{inRange ? `Growth Studio can split at this size on this model (${fmt(range.min, 1)}–${mm(range.max)}).` : `Growth Studio splits only from ${mm(range.min)} to ${mm(range.max)} on this model, so it will use the nearest of those.`}</p>}
         </section>
         <section>
           <h2>Keep</h2>
@@ -522,16 +550,16 @@ export default function App() {
             <span>Sharp edges</span>
             <input type="checkbox" checked={settings.keepSharp} disabled={!!busy} onChange={e => setSettings(s => ({ ...s, keepSharp: e.target.checked }))} />
           </label>
-          <label data-tip="How sharply an edge must bend to count as sharp. 30° is Growth Studio’s default.">
+          <label data-tip={settings.keepSharp ? 'How sharply an edge must bend to count as sharp. 30° is Growth Studio’s default.' : 'Turn on Sharp edges first.'}>
             <span>Bending more than<b>{settings.sharpAngle}°</b></span>
             <input type="range" min={SHARP_RANGE[0]} max={SHARP_RANGE[1]} step={1} value={settings.sharpAngle} disabled={!settings.keepSharp || !!busy}
               style={{ ['--fill' as string]: `${((settings.sharpAngle - SHARP_RANGE[0]) / (SHARP_RANGE[1] - SHARP_RANGE[0])) * 100}%` }}
               onChange={e => setSettings(s => ({ ...s, sharpAngle: +e.target.value }))} />
           </label>
           {before && <p className="hint">{before.sharpLoops ? `${before.sharpLoops} sharp ${before.sharpLoops === 1 ? 'loop' : 'loops'} on this model, counted at ${before.sharpAngle}°.` : `No sharp edges on this model at ${before.sharpAngle}°.`}</p>}
-          <label className="switch-row" data-tip="Rim points always stay on the rim, where points are only added or removed. With this on, the rim's corners stay fixed too, so the remesh can't cut them off.">
+          <label className="switch-row" data-tip={before && !before.rims ? 'Closed: this model has no rims.' : 'Rim points always stay on the rim, where points are only added or removed. With this on, the rim’s corners stay fixed too, so the remesh can’t cut them off.'}>
             <span>Rim corners</span>
-            <input type="checkbox" checked={settings.keepRims} disabled={!!busy} onChange={e => setSettings(s => ({ ...s, keepRims: e.target.checked }))} />
+            <input type="checkbox" checked={settings.keepRims} disabled={!!busy || (!!before && !before.rims)} onChange={e => setSettings(s => ({ ...s, keepRims: e.target.checked }))} />
           </label>
           {before && <p className="hint">{before.rims ? `${before.rims} ${before.rims === 1 ? 'rim' : 'rims'}, ${mm(before.rimLength)}.` : 'Closed: no rims.'}{kept ? ` ${fmt(kept)} ${kept === 1 ? 'face' : 'faces'} kept as ${kept === 1 ? 'it is' : 'they are'}.` : ''}</p>}
           <label className="switch-row" data-tip={stepCad ? 'Borders between CAD faces stay as lines of edges, even where they bend less than the sharp-edge angle. Off by default: where smooth faces meet, keeping their borders makes thin triangles.' : 'STEP files only: an STL or OBJ has no CAD faces.'}>
@@ -546,10 +574,10 @@ export default function App() {
             ? `Thinnest wall ${fmt(model.wall.thickness, 2)} mm${model.wall.thickness < settings.size ? ', thinner than the triangles: the engine keeps points on their own side, and the check below shows anything left.' : '.'}`
             : model.measure.closed ? 'No wall thinner than 10 mm.' : 'No two faces closer than 10 mm, as on a single sheet: no wall to cross.'}</p>}
           <p className="hint">{result ? (flaggedCount
-            ? `${fmt(flaggedCount)} ${flaggedCount === 1 ? 'triangle' : 'triangles'} flagged, dark red in Quality: they reach across a thin wall, or are bigger than a fine detail under them.`
+            ? `${fmt(flaggedCount)} ${flaggedCount === 1 ? 'triangle' : 'triangles'} flagged, dark red in Quality: they reach across a thin wall, are bigger than a fine detail under them, or cross another triangle.${result.check.crossings ? ` ${fmt(result.check.crossings)} cross each other, where details are finer than the triangles, such as a saucer’s steps. Growth Studio grows a surface that crosses itself only when you choose Grow anyway there; keeping those faces as they are reduces the crossings but doesn’t always clear them.` : ''}`
             : `Nothing flagged: no triangle reaches across a wall, and every centre is within ${mm(result.check.limit)} of the original.`)
             : 'After each remesh, triangles that reach across a thin wall or miss a fine detail are flagged.'}</p>
-          {flaggedCount > 0 && <button type="button" className="wide" disabled={!!busy} data-tip="Select the model’s faces under the flagged triangles, to keep them as they are." onClick={() => void select('flagged')}>Select flagged</button>}
+          {flaggedCount > 0 && <button type="button" className="wide" aria-disabled={!!busy} data-tip="Select the model’s faces under the flagged triangles, to keep them as they are." onClick={() => void select('flagged')}>Select flagged</button>}
         </section>
       </TabPanel>
       <TabPanel idBase="steps" id="send" value={tab}>
@@ -557,15 +585,15 @@ export default function App() {
           <h2>Export</h2>
           <p className="hint">{result ? 'The remeshed mesh, at real size in millimetres.' : 'The model as opened and edited; remesh it first to export even triangles.'}</p>
           <div className="button-row">
-            <button type="button" disabled={!model || !!busy} data-tip="Binary STL: opens in Growth Studio, slicers and CAD." onClick={() => void exportAs('stl')}>Export STL</button>
-            <button type="button" disabled={!model || !!busy} data-tip="OBJ with a first line naming its split length, which Growth Studio 0.19.0 and later read to keep its triangles." onClick={() => void exportAs('obj')}>Export OBJ</button>
+            <button type="button" aria-disabled={!model || !!busy} data-tip="Binary STL: opens in Growth Studio, slicers and CAD." onClick={() => void exportAs('stl')}>Export STL</button>
+            <button type="button" aria-disabled={!model || !!busy} data-tip="OBJ with a first line naming its split length, which Growth Studio 0.19.0 and later read to keep its triangles." onClick={() => void exportAs('obj')}>Export OBJ</button>
           </div>
-          <button type="button" className="wide" disabled={!model || !!busy} data-tip={result ? 'The cells of the remesh as an OBJ, one polygon per cell, in millimetres: a pattern for later tools. Rims and sharp edges are kept.' : 'The cells of the model as opened. Remesh it first for even cells.'} onClick={() => void exportAs('cells')}>Export cells (OBJ)</button>
+          <button type="button" className="wide" aria-disabled={!model || !!busy} data-tip={result && !showingModel ? 'The cells of the remesh as an OBJ, one polygon per cell, in millimetres, as the Cells view shows them: a pattern for later tools. Rims and sharp edges are kept.' : 'The cells of the model as it is now, edits included. Remesh it first for even cells.'} onClick={() => void exportAs('cells')}>Export cells (OBJ)</button>
         </section>
         <section>
           <h2>Growth Studio</h2>
           <p className="hint">{result ? `Sends the remesh with its split length, ${fmt(result.size, 1)} mm, so Growth Studio leaves its triangles as they are.` : 'Sends the model as it is; remesh it first to send even triangles Growth Studio leaves as they are.'}</p>
-          <button type="button" className="wide primary" disabled={!model || !!busy} data-tip={model ? 'Open the mesh in Growth Studio, in the tab already open or a new one. Growth Studio asks before replacing unsaved work.' : 'Open a model first.'} onClick={sendToGrowth}>Send to Growth Studio</button>
+          <button type="button" className="wide primary" aria-disabled={!model || !!busy} data-tip={model ? 'Open the mesh in Growth Studio, in the tab already open or a new one. Growth Studio asks before replacing unsaved work.' : 'Open a model first.'} onClick={sendToGrowth}>Send to Growth Studio</button>
           <p className="hint">Needs Growth Studio 0.19.0 or later at the same address (gil336699.github.io). Export OBJ works anywhere.</p>
         </section>
       </TabPanel>
@@ -575,22 +603,22 @@ export default function App() {
       <div className="viewport-bars"><div className="viewport-bar-row">
         <div className="floating-bar glass" role="group" aria-label="View">
           {(['shaded', 'triangles', 'quality', 'cells'] as ViewMode[]).map(m => <button key={m} type="button" aria-pressed={mode === m} data-key="V"
-            data-tip={m === 'shaded' ? 'The surface alone.' : m === 'triangles' ? 'The surface with its triangles.' : m === 'quality' ? 'Thin triangles light orange, flagged ones dark red.' : `Each point's cell: the polygon through the centres of its triangles, as Export cells writes them.${cellsView?.for === shown ? ` ${fmt(cellsView.count)} cells.` : ''}`}
+            data-tip={m === 'shaded' ? 'The surface alone.' : m === 'triangles' ? 'The surface with its triangles.' : m === 'quality' ? 'Thin triangles light orange, flagged ones dark red.' : `Each point's cell: the polygon through the centres of its triangles, as Export cells writes them.${cellsReady ? ` ${fmt(cellsView!.count)} cells.` : ''}`}
             onClick={() => setMode(m)}>{m[0].toUpperCase() + m.slice(1)}</button>)}
         </div>
         <div className="floating-bar glass" role="group" aria-label="Compare and cut">
-          <button type="button" aria-pressed={showingModel && !!result && !editing} disabled={!result || editing} data-key="G"
-            data-tip={result ? 'Show the model as opened, before the remesh.' : 'Remesh first; then this shows the model as opened.'} onClick={() => setShowOriginal(o => !o)}>Original</button>
-          <button type="button" aria-pressed={compare} disabled={!result || editing}
-            data-tip={result ? 'Split the view: as opened on the left, remeshed on the right.' : 'Remesh first; then this splits the view.'} onClick={() => { setCompare(c => !c); setShowOriginal(false) }}>Compare</button>
-          <button type="button" aria-pressed={section.on} disabled={!model} data-tip="Cut the model through the middle to see its walls, with a drawing of the cut in mm." onClick={toggleSection}>Section</button>
+          <button type="button" aria-pressed={showingModel && !!result && !editing} aria-disabled={!result || editing} data-key="G"
+            data-tip={editing ? 'The Edit tab always shows the model as opened. Leave it to see the remesh.' : result ? 'Show the model as opened, before the remesh.' : 'Remesh first; then this shows the model as opened.'} onClick={() => setShowOriginal(o => !o)}>Original</button>
+          <button type="button" aria-pressed={compare} aria-disabled={!result || editing}
+            data-tip={editing ? 'The Edit tab shows the model as opened. Leave it to compare.' : result ? 'Split the view: as opened on the left, remeshed on the right.' : 'Remesh first; then this splits the view.'} onClick={() => { setCompare(c => !c); setShowOriginal(false) }}>Compare</button>
+          <button type="button" aria-pressed={section.on} aria-disabled={!model} data-tip="Cut the model through the middle to see its walls, with a drawing of the cut in mm." onClick={toggleSection}>Section</button>
           <button type="button" data-tip="Turn the view back to the start." onClick={() => setFrameKey(k => k + 1)}>Frame</button>
         </div>
       </div>
         {section.on && model && <div className="viewport-bar-row"><div className="floating-bar glass" role="group" aria-label="Section">
           <label className="bar-slider" data-tip="Where the cut is, across the model from left to right.">
             <span>Cut at</span>
-            <input type="range" min={cx - sizeX / 2} max={cx + sizeX / 2} step={sizeX / 200} value={section.at}
+            <input type="range" min={cx - sizeX / 2} max={cx + sizeX / 2} step={sizeX / 200} value={section.at} aria-valuetext={`${fmt(section.at - cx, 1)} mm from the middle`}
               onChange={e => void refreshSection(+e.target.value)} />
             <b>{fmt(section.at - cx, 1)} mm</b>
           </label>
@@ -609,10 +637,10 @@ export default function App() {
             <div className="transport">
               {busy?.kind === 'remesh' || busy?.kind === 'run'
                 ? <button type="button" className="primary" data-key="Space" data-tip="Stop the remesh or the recipe. The mesh stays as it was before." onClick={() => void stop()}>Stop</button>
-                : <button type="button" className="primary" data-key="Space" disabled={!model || !!busy}
+                : <button type="button" className="primary" data-key="Space" aria-disabled={!model || !!busy}
                   data-tip={model ? 'Rebuild the triangles evenly at the Triangle size.' : 'Open a model first.'} onClick={() => void runRemesh()}>Remesh</button>}
             </div>
-            <div className="timeline-status" role="status" data-error={!busy && isError(status)}>{busy?.kind === 'remesh' && busy.passes ? `Remeshing: pass ${busy.pass} of ${busy.passes}…` : busy?.kind === 'run' ? `Running the recipe: step ${busy.step} of ${busy.steps}${busy.passes ? `, remesh pass ${busy.pass} of ${busy.passes}` : ''}…` : status}</div>
+            <div className="timeline-status" role="status" data-error={!busy && isError(status)}>{busy?.kind === 'remesh' && busy.passes ? (busy.pass ? `Remeshing: pass ${busy.pass} of ${busy.passes}…` : kept ? 'Preparing: splitting the long edges of kept faces, then the first pass…' : 'Remeshing: first pass…') : busy?.kind === 'run' ? `Running the recipe: step ${busy.step} of ${busy.steps}${busy.passes ? `, remesh pass ${busy.pass} of ${busy.passes}` : ''}…` : status}</div>
           </div>
           {busy?.kind === 'run' && busy.steps && <progress className="remesh-progress" max={busy.steps} value={(busy.step ?? 1) - 1 + (busy.passes ? (busy.pass ?? 0) / busy.passes : 0)} aria-label="Recipe progress" />}
           {busy?.kind === 'remesh' && <progress className="remesh-progress" max={busy.passes} value={busy.pass} aria-label="Remesh progress" />}
@@ -629,10 +657,10 @@ export default function App() {
             <Row label="Triangles" a={fmt(before.triangles)} b={after && fmt(after.triangles)} />
             <Row label="Points" a={fmt(before.points)} b={after && fmt(after.points)} />
             <Row label="Edges" a={`${fmt(before.edgeMin, 1)}–${fmt(before.edgeMax, before.edgeMax < 10 ? 1 : 0)} mm`} b={after && `${fmt(after.edgeMin, 1)}–${fmt(after.edgeMax, 1)} mm`} />
-            <Row label={<span className="term" data-tip="Triangles whose smallest angle is under 20°. They grow poorly: Growth Studio splits edges by length, so a thin triangle stays thin.">Thin triangles</span>} a={pct(before.thinShare)} b={after && pct(after.thinShare)} />
+            <Row label={<span className="term" tabIndex={0} data-tip="Triangles whose smallest angle is under 20°. They grow poorly: Growth Studio splits edges by length, so a thin triangle stays thin.">Thin triangles</span>} a={pct(before.thinShare)} b={after && pct(after.thinShare)} />
             <Row label="Sharp loops" a={fmt(before.sharpLoops)} b={after && fmt(after.sharpLoops)} />
             <Row label="Rims" a={before.rims ? mm(before.rimLength) : 'none'} b={after && (after.rims ? mm(after.rimLength) : 'none')} />
-            {result && <Row label={<span className="term" data-tip="The farthest a new triangle's centre sits from the original, and the farthest the original sits from the new mesh.">Farthest apart</span>} a="" b={`${fmt(result.check.maxGap, 2)} / ${fmt(result.check.back, 2)} mm`} />}
+            {result && <Row label={<span className="term" tabIndex={0} data-tip="The farthest a new triangle's centre sits from the original, and the farthest the original sits from the new mesh.">Farthest apart</span>} a="" b={`${fmt(result.check.maxGap, 2)} / ${fmt(result.check.back, 2)} mm`} />}
           </dl>}
         </section>
         {before && <section>
@@ -646,7 +674,7 @@ export default function App() {
           <dl>
             <Row label="Surface" a="" b={before.closed ? 'closed: grows with Brain folds' : 'open: grows from its rims'} />
             <Row label="Split length" a="" b={`${fmt(settings.size, 1)} mm`} />
-            <Row label="Growth Studio allows" a="" b={`${mm(range.min)}–${mm(range.max)}`} />
+            <Row label="Growth Studio allows" a="" b={`${fmt(range.min, 1)}–${mm(range.max)}`} />
             <Row label="Triangles" a="" b={fmt((after ?? before).triangles)} />
           </dl>
           <p className="hint">{(after ?? before).triangles > GROWTH_SLOW ? `Over ${fmt(GROWTH_SLOW)} triangles, Growth Studio steps take seconds. A larger Triangle size helps.` : `Under the ${fmt(GROWTH_SLOW)} triangles where Growth Studio slows down.`}
@@ -670,7 +698,7 @@ export default function App() {
         <div><dt><kbd>Esc</kbd></dt><dd>Back to Orbit, or close a dialog</dd></div>
         <div><dt><kbd>?</kbd></dt><dd>This list</dd></div>
       </dl>
-      <p className="hint">Remesh Studio {version}. Everything runs in your browser; files stay on your computer. The remesh engine is pmp-library (MIT), with Eigen (MPL-2.0); the view uses three.js (MIT). STEP files are read by occt-import-js and Open CASCADE (LGPL-2.1), loaded separately and only for STEP; their source is on each <a href="https://github.com/gil336699/remesh-studio/releases">release</a>. See the <a href="THIRD-PARTY-NOTICES.txt" target="_blank" rel="noreferrer">third-party notices</a>.</p>
+      <p className="hint">Remesh Studio {version}. Everything runs in your browser; files stay on your computer. The remesh engine is pmp-library (MIT), with Eigen (MPL-2.0); the view uses three.js (MIT). STEP files are read by occt-import-js and Open CASCADE (LGPL-2.1), loaded separately and only for STEP; their source is on each <a href="https://github.com/gil336699/remesh-studio/releases" data-tip="The releases on GitHub, with the STEP reader’s source attached.">release</a>. See the <a href="THIRD-PARTY-NOTICES.txt" target="_blank" rel="noreferrer" data-tip="Every licence the app includes, in a new tab.">third-party notices</a>.</p>
       <div className="confirm-actions">
         <button type="button" onClick={() => { localStorage.removeItem(QUICK_START_KEY); setQuickStart(true); setHelp(false) }}>Show the quick start</button>
         <button type="button" className="primary" data-autofocus data-tip="Close this dialog." data-key="Esc" onClick={() => setHelp(false)}>Done</button>
@@ -681,20 +709,20 @@ export default function App() {
       <p id="confirm-text" className="hint">{confirm.text}</p>
       <div className="confirm-actions">
         <button type="button" data-autofocus data-tip="Keep your work as it is." data-key="Esc" onClick={() => setConfirm(null)}>Cancel</button>
-        <button type="button" className="danger" onClick={() => { const a = confirm.action; setConfirm(null); a() }}>{confirm.confirm}</button>
+        <button type="button" className="danger" data-tip="Go on; the changes not exported are lost." onClick={() => { const a = confirm.action; setConfirm(null); a() }}>{confirm.confirm}</button>
       </div>
     </Modal>}
   </main>
 }
 
 function remeshLine(r: Remeshed) {
-  const flagged = r.check.facingAway + r.check.far
+  const flagged = r.check.flagged
   return `Remeshed in ${fmt(r.ms / 1000, 1)} s: ${fmt(r.measure.triangles)} triangles, edges ${fmt(r.measure.edgeMin, 1)}–${mm(r.measure.edgeMax)}, ${pct(r.measure.thinShare)} thin.`
-    + (flagged ? ` ${fmt(flagged)} flagged: see Quality.` : ` ${keptLine(r.measure)}`)
+    + (flagged ? ` ${fmt(flagged)} flagged${r.check.crossings ? `, ${fmt(r.check.crossings)} of them crossing each other` : ''}: see Quality.` : ` ${keptLine(r.measure)}`)
 }
 
 // Messages that say something failed, shown as errors in the status line.
-const isError = (s: string) => /^(Couldn’t|The remesh didn’t|The recipe didn’t|The browser blocked|The Growth Studio tab didn’t)/.test(s)
+const isError = (s: string) => /^(Couldn’t|The remesh didn’t|The recipe didn’t|The browser blocked|The Growth Studio tab didn’t)|^\d+ of \d+ steps? ran\. Step \d+/.test(s)
 
 function keptLine(m: Measure) {
   const loops = m.sharpLoops ? `${m.sharpLoops} sharp ${m.sharpLoops === 1 ? 'loop' : 'loops'}` : ''
@@ -707,7 +735,7 @@ function Row({ label, a, b }: { label: ReactNode; a: string; b?: string | null }
 }
 
 function cleanLine(r: CleanReport) {
-  const parts = [`Checked when opened: ${fmt(r.points)} points`]
+  const parts = [`Cleaned when opened: ${fmt(r.points)} points`]
   if (r.gapsClosed) parts.push(`${fmt(r.gapsClosed)} hairline gap ${r.gapsClosed === 1 ? 'point' : 'points'} joined (${mm(r.openBefore - r.openAfter)} of open edges closed)`)
   if (r.bodiesSplit) parts.push(`${r.bodiesSplit} touching ${r.bodiesSplit === 1 ? 'body' : 'bodies'} separated`)
   if (r.pointsSplit) parts.push(`${r.pointsSplit} pinched ${r.pointsSplit === 1 ? 'point' : 'points'} split`)

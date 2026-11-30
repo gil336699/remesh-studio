@@ -11,16 +11,33 @@ import type { Source } from '../mesh/recipe'
 import { sampleVase } from '../mesh/samples'
 import type { Mesh } from '../mesh/types'
 import type { Edited, Remeshed, Reply, Request, ViewMesh } from './messages'
-import { Session, type RemeshOutcome } from './session'
+import { Session, type RemeshOutcome, type Remesher } from './session'
+import type { RemeshResult } from '../mesh/remesh'
 
-const session = new Session()
+// The engine runs in a worker of its own. Stop ends it, and the remesh waiting on it fails with "Stopped.", while this
+// worker keeps the model and its undo history.
+let engine: Worker | null = null
+let failPending: ((e: Error) => void) | null = null
+const engineRemesh: Remesher = (mesh, settings, keep, onProgress) => new Promise((resolve, reject) => {
+  engine ??= new Worker(new URL('./engine.worker.ts', import.meta.url), { type: 'module' })
+  failPending = reject
+  engine.onmessage = (e: MessageEvent<{ type: 'progress'; pass: number; passes: number; points: number } | { type: 'done'; result: RemeshResult } | { type: 'error'; message: string }>) => {
+    const m = e.data
+    if (m.type === 'progress') onProgress?.(m.pass, m.passes, m.points)
+    else { failPending = null; if (m.type === 'done') resolve(m.result); else reject(new Error(m.message)) }
+  }
+  engine.onerror = ev => { failPending = null; engine?.terminate(); engine = null; reject(new Error(`The remesh engine stopped: ${ev.message || 'it could not start'}.`)) }
+  engine.postMessage({ mesh: { positions: mesh.positions, indices: mesh.indices }, settings, keep })
+})
+const session = new Session(engineRemesh)
 let sharpAngle = 30
-// The cells of the mesh shown, made once per mesh and sharp-edge angle.
-let cached: { mesh: Mesh; angle: number; cells: Cells } | null = null
-function currentCells(of: 'model' | 'result' = 'result'): Cells {
+// The cells of the mesh shown (the model as edited, or the remesh), made once per mesh and sharp-edge angle (null:
+// Sharp edges off).
+let cached: { mesh: Mesh; angle: number | null; cells: Cells } | null = null
+function currentCells(of: 'model' | 'result', angle: number | null): Cells {
   const mesh = of === 'model' ? session.model : session.result ?? session.model
   if (!mesh) throw new Error('Open a model first.')
-  if (!cached || cached.mesh !== mesh || cached.angle !== sharpAngle) cached = { mesh, angle: sharpAngle, cells: makeCells(mesh, sharpAngle) }
+  if (!cached || cached.mesh !== mesh || cached.angle !== angle) cached = { mesh, angle, cells: makeCells(mesh, angle) }
   return cached.cells
 }
 
@@ -38,7 +55,8 @@ function view(m: Mesh, flagged: Iterable<number> = []): ViewMesh {
     if (list.length === 1) rims.push(...seg)
     else if (list.length === 2) {
       const u = faceNormal(m, list[0]), w = faceNormal(m, list[1])
-      if (u[0] * w[0] + u[1] * w[1] + u[2] * w[2] < cos) sharp.push(...seg)
+      // A face with no area has no direction, so it never makes a sharp edge.
+      if ((u[0] || u[1] || u[2]) && (w[0] || w[1] || w[2]) && u[0] * w[0] + u[1] * w[1] + u[2] * w[2] < cos) sharp.push(...seg)
     }
   }
   const flags = new Uint8Array(m.indices.length / 3)
@@ -66,7 +84,7 @@ function remeshedReply(id: number, r: RemeshOutcome, size: number): [Remeshed, T
   const v = view(r.out.mesh, r.check.flagged)
   return [{
     type: 'remeshed', id, measure: measure(r.out.mesh, sharpAngle), view: v, result: copy(r.out.mesh), ms: r.out.ms,
-    check: { facingAway: r.check.facingAway, far: r.check.far, maxGap: r.check.maxGap, limit: r.check.limit, back: r.back }, size, steps: structuredClone(session.steps),
+    check: { flagged: r.check.flagged.length, crossings: r.crossings, facingAway: r.check.facingAway, far: r.check.far, maxGap: r.check.maxGap, limit: r.check.limit, back: r.back }, size, steps: structuredClone(session.steps),
   }, transferOf(v)]
 }
 
@@ -109,15 +127,22 @@ self.onmessage = async (event: MessageEvent<Request>) => {
       const [edited, t1] = editedReply(req.id, report.message)
       const last = report.remeshed && session.result ? remeshedReply(req.id, report.remeshed, session.resultSize) : null
       post({ type: 'ran', id: req.id, edited, remeshed: last ? last[0] : null, ran: report.ran, total: report.total, stoppedAt: report.stoppedAt, message: report.message }, [...t1, ...(last ? last[1] : [])])
+    } else if (req.type === 'stop') {
+      engine?.terminate(); engine = null
+      failPending?.(new Error('Stopped.')); failPending = null
+      post({ type: 'done', id: req.id })
     } else if (req.type === 'cells') {
-      const c = currentCells(req.of), walls = cellWalls(c)
+      const c = currentCells(req.of, req.sharpAngle), walls = cellWalls(c)
       post({ type: 'cells', id: req.id, walls, count: c.cells.length }, [walls.buffer])
     } else if (req.type === 'export') {
       const mesh = session.result ?? session.model
       if (!mesh) throw new Error('Open a model first.')
       const base = req.name.replace(/\.(stl|obj|step|stp)$/i, '') + (session.result ? ' remeshed' : '')
       if (req.format === 'cells') {
-        post({ type: 'exported', id: req.id, data: exportCellsObj(currentCells(), { version: req.version, size: session.result ? session.resultSize : null }), filename: `${base} cells.obj` })
+        const of = req.of ?? 'result', c = currentCells(of, req.sharpAngle ?? sharpAngle)
+        const remeshed = of === 'result' && session.result
+        const name = req.name.replace(/\.(stl|obj|step|stp)$/i, '') + (remeshed ? ' remeshed' : '')
+        post({ type: 'exported', id: req.id, data: exportCellsObj(c, { version: req.version, size: remeshed ? session.resultSize : null }), filename: `${name} cells.obj`, cells: c.cells.length })
       } else if (req.format === 'stl') {
         const data = exportStl(mesh, base)
         post({ type: 'exported', id: req.id, data, filename: `${base}.stl` }, [data])

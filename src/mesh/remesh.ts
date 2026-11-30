@@ -1,6 +1,7 @@
 // The even remesh: copies a mesh into the WebAssembly engine (pmp-library with the thin-wall guard), runs it, and
 // copies the result out. The engine aims at 3/4 of the Triangle size, because pmp splits any edge longer than 4/3 of
-// its aim: then no edge comes out much longer than the Triangle size, which is also Growth Studio's split length.
+// its aim: then few edges come out longer than the Triangle size (which is also Growth Studio's split length), and
+// those only a little, where points meet fixed lines.
 import createRemeshEngine, { type RemeshModule } from '../engine/remesh.mjs'
 import { rimLoops } from './clean'
 import type { Mesh } from './types'
@@ -26,10 +27,22 @@ export function evenPoints(mesh: Mesh, size: number): number {
 }
 
 // A safety net: the most points a remesh may reach before the engine stops it. An even mesh at the aim has about one
-// point per a²·√3/2 of surface; the cap allows 8 times that plus twice the starting points (and never less than
-// 50,000), so only runaway splitting meets it.
+// point per a²·√3/2 of surface. Measured after each pass, healthy remeshes stay under 1.7 times that (the compost box,
+// with its many small CAD faces; most stay near 1.2), while Gil's flower pot below 4 mm, whose long CAD slivers make
+// pmp's splitting run away, jumped to 4.3 times at its third pass and would have gone on for minutes. The cap allows 3
+// times that plus twice the starting points (and never less than 50,000), so only runaway splitting meets it, and it
+// stops within a few passes.
 export function maxPointsFor(mesh: Mesh, size: number): number {
-  return Math.max(50_000, Math.ceil(8 * evenPoints(mesh, size)) + 2 * mesh.positions.length / 3)
+  return Math.max(50_000, Math.ceil(3 * evenPoints(mesh, size)) + 2 * mesh.positions.length / 3)
+}
+
+// Refuses a Triangle size too small for the browser at once, before any work. Also used before kept edges are split.
+export function checkSize(mesh: Mesh, size: number) {
+  if (!(size > 0)) throw new Error('The Triangle size must be more than 0 mm.')
+  const expected = evenPoints(mesh, size)
+  if (expected > MOST_POINTS) {
+    throw new Error(`A ${size} mm Triangle size would make about ${Math.round(expected * 2).toLocaleString('en-US')} triangles on this model, more than the browser can hold. Use a larger size.`)
+  }
 }
 
 let engine: Promise<RemeshModule> | null = null
@@ -57,14 +70,13 @@ export function rimCorners(mesh: Mesh, angleDeg: number): number[] {
 export const MOST_POINTS = 1_500_000
 
 export async function remesh(mesh: Mesh, s: RemeshSettings, keep: Uint8Array | null = null,
-  onProgress?: (pass: number, passes: number) => void): Promise<RemeshResult> {
-  if (!(s.size > 0)) throw new Error('The Triangle size must be more than 0 mm.')
-  const expected = evenPoints(mesh, s.size)
-  if (expected > MOST_POINTS) {
-    throw new Error(`A ${s.size} mm Triangle size would make about ${Math.round(expected * 2).toLocaleString('en-US')} triangles on this model, more than the browser can hold. Use a larger size.`)
-  }
-  const m = await loadEngine()
+  onProgress?: (pass: number, passes: number, points: number) => void): Promise<RemeshResult> {
+  checkSize(mesh, s.size)
   const nv = mesh.positions.length / 3, nf = mesh.indices.length / 3
+  // pmp locks unselected points only when some point is selected, so with every point kept it would lock none and
+  // remesh the kept surface freely.
+  if (keep && keep.every(k => k)) throw new Error('Every face is kept as it is, so there is nothing to remesh. Choose Stop keeping on some faces first.')
+  const m = await loadEngine()
   const lock = new Uint8Array(nv)
   if (keep) for (let i = 0; i < nv; i++) if (keep[i]) lock[i] |= 1
   // With rims kept, pmp never moves rim points; their corners are locked too. With rims free, nothing extra.
@@ -82,7 +94,12 @@ export async function remesh(mesh: Mesh, s: RemeshSettings, keep: Uint8Array | n
     const t0 = performance.now()
     const code = m._rs_remesh(pPos, nv, pIdx, nf, pLock, s.keepSharp ? s.sharpAngle : 0, s.size * AIM_SHARE, ITERATIONS, s.guard === false ? 0 : 1, s.maxPoints ?? maxPointsFor(mesh, s.size), pCad)
     const ms = performance.now() - t0
-    if (code !== 0) throw new Error(m.UTF8ToString(m._rs_error()))
+    if (code !== 0) {
+      const why = m.UTF8ToString(m._rs_error())
+      if (/bad_alloc/.test(why)) throw new Error('The remesh ran out of memory. Use a larger Triangle size.')
+      if (code === 4) throw new Error(`The remesh kept adding points, far past the ${Math.round(+(/past the (\d+)/.exec(why)?.[1] ?? 0)).toLocaleString('en-US')} this model should need, and was stopped. Long, thin CAD triangles do this at fine sizes: try a larger Triangle size, or keep fewer faces.`)
+      throw new Error(why)
+    }
     const n2 = m._rs_vertex_count(), f2 = m._rs_face_count()
     // Copies, not views: the engine's memory is reused by the next call.
     const positions = m.HEAPF64.slice(m._rs_positions() / 8, m._rs_positions() / 8 + n2 * 3)

@@ -6,10 +6,11 @@ import { cadShape, cleanWithCad, findCadFace, trianglesOf } from '../mesh/cad'
 import type { CleanReport } from '../mesh/clean'
 import { brush, centroid, deleteFaces, faceNeighbours, flatArea, grow, invert, keptPoints, selectionArea, shrink, splitKeptEdges, topFlatArea } from '../mesh/edit'
 import { meshHash } from '../mesh/hash'
-import { backDistance, FaceGrid, faceNormal, wallCheck } from '../mesh/quality'
+import { sizeRange } from '../mesh/export'
+import { backDistance, FaceGrid, faceNormal, measure, selfCrossings, wallCheck } from '../mesh/quality'
 import type { Pick, Recipe, Source, Step } from '../mesh/recipe'
 import { stepName } from '../mesh/recipe'
-import { remesh, type RemeshResult, type RemeshSettings } from '../mesh/remesh'
+import { checkSize, remesh, type RemeshResult, type RemeshSettings } from '../mesh/remesh'
 import type { Mesh } from '../mesh/types'
 
 type V3 = [number, number, number]
@@ -17,7 +18,7 @@ type State = { model: Mesh; keep: Uint8Array; steps: Step[] }
 export type SelectArgs = { point?: V3; radius?: number; add?: boolean; face?: number }
 export type SelectOp = 'brush' | 'flat' | 'cad' | 'grow' | 'shrink' | 'invert' | 'clear' | 'flagged'
 export type EditOp = 'delete' | 'keep' | 'unkeep' | 'openTop'
-export type RemeshOutcome = { out: RemeshResult; check: ReturnType<typeof wallCheck>; back: number }
+export type RemeshOutcome = { out: RemeshResult; check: ReturnType<typeof wallCheck>; back: number; crossings: number }
 export type RunReport = { ran: number; total: number; stoppedAt: number | null; reason: string | null; message: string; remeshed: RemeshOutcome | null }
 
 const fmtN = (n: number) => n.toLocaleString('en-US')
@@ -26,7 +27,12 @@ const cm2 = (a: number) => `${(a / 100).toLocaleString('en-US', { maximumFractio
 const count = (s: Uint8Array) => s.reduce((a, b) => a + b, 0)
 const FLAT_FIND = 0.02  // a flat-area pick is looked for within 2 % of the model's size
 
+// What runs the remesh engine: in tests the engine itself, in the app its own worker, so Stop can end it alone.
+export type Remesher = typeof remesh
+
 export class Session {
+  constructor(private remesher: Remesher = remesh) {}
+
   model: Mesh | null = null
   opened: Mesh | null = null
   keep: Uint8Array = new Uint8Array(0)
@@ -170,22 +176,27 @@ export class Session {
   async remesh(settings: RemeshSettings, onProgress?: (pass: number, passes: number) => void): Promise<RemeshOutcome> {
     const m = this.need()
     // Kept faces keep their surface exactly; their edges longer than the size are split first (see splitKeptEdges).
+    checkSize(m, settings.size)
     const prep = splitKeptEdges(m, this.keep, settings.size)
     const locked = keptPoints(prep.mesh, prep.keep)
-    const out = await remesh(prep.mesh, settings, locked, onProgress)
+    const out = await this.remesher(prep.mesh, settings, locked, onProgress)
     // A triangle whose three corners are all kept points is the original surface, not something the remesh made, so
     // the check leaves it out (CAD needles' noisy normals would flag it as facing away).
     const I = out.mesh.indices, src = out.sources
     const keptCorner = (v: number) => !!locked && src[v] >= 0 && locked[src[v]] === 1
     const check = wallCheck(m, out.mesh, settings.size, locked ? f => keptCorner(I[3 * f]) && keptCorner(I[3 * f + 1]) && keptCorner(I[3 * f + 2]) : undefined)
     const back = backDistance(m, out.mesh)
+    // Triangles that pass through each other are flagged too: Growth Studio won't grow a surface that crosses itself.
+    const crossing = selfCrossings(out.mesh)
+    const flagged = [...new Set([...check.flagged, ...crossing])].sort((a, b) => a - b)
+    check.flagged = flagged
     this.result = out.mesh
-    this.resultFlagged = new Set(check.flagged)
+    this.resultFlagged = new Set(flagged)
     this.resultSize = settings.size
     // Remeshing again with other settings replaces the last remesh step, so trying sizes doesn't pile up steps.
     const step: Step = { type: 'remesh', settings: { ...settings } }
     this.steps = this.steps[this.steps.length - 1]?.type === 'remesh' ? [...this.steps.slice(0, -1), step] : [...this.steps, step]
-    return { out, check, back }
+    return { out, check, back, crossings: crossing.length }
   }
 
   // Finds a step's faces in the model as it is now. Returns why not, in plain words, when a pick can't be found.
@@ -248,7 +259,12 @@ export class Session {
         onProgress?.(i + 1, total, 0, 0)
         try {
           if (step.type === 'openTop') this.edit('openTop')
-          else if (step.type === 'remesh') remeshed = await this.remesh(step.settings, (p, ps) => onProgress?.(i + 1, total, p, ps))
+          else if (step.type === 'remesh') {
+            const [lo, hi] = sizeRange(measure(this.model!, step.settings.sharpAngle).radius)
+            if (step.settings.size < lo - 1e-9) return stop(i, `${step.settings.size} mm is below the smallest Triangle size for this model, ${lo} mm.`)
+            if (step.settings.size > hi + 1e-9) return stop(i, `${step.settings.size} mm is above the largest Triangle size for this model, ${hi} mm.`)
+            remeshed = await this.remesh(step.settings, (p, ps) => onProgress?.(i + 1, total, p, ps))
+          }
           else {
             const sel = this.applyPicks(step.picks)
             if (typeof sel === 'string') return stop(i, sel)

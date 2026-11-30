@@ -25,11 +25,12 @@ export type Request =
   | { id: number; type: 'select'; op: SelectOp; point?: [number, number, number]; radius?: number; add?: boolean; face?: number }
   | { id: number; type: 'edit'; op: EditOp }
   | { id: number; type: 'undo' | 'redo' }
+  | { id: number; type: 'stop' }
   | { id: number; type: 'section'; offset: number }
   | { id: number; type: 'remesh'; settings: RemeshSettings }
   | { id: number; type: 'run'; recipe: Recipe; from: number }
-  | { id: number; type: 'export'; format: 'stl' | 'obj' | 'cells'; name: string; version: string }
-  | { id: number; type: 'cells'; of: 'model' | 'result' }
+  | { id: number; type: 'export'; format: 'stl' | 'obj' | 'cells'; name: string; version: string; of?: 'model' | 'result'; sharpAngle?: number | null }
+  | { id: number; type: 'cells'; of: 'model' | 'result'; sharpAngle: number | null }
 
 // A request without its id, kept as a union, so each type keeps its own fields.
 type WithoutId<T> = T extends unknown ? Omit<T, 'id'> : never
@@ -49,7 +50,7 @@ export type Edited = {
 export type Section = { type: 'section'; id: number; original: Float32Array; result: Float32Array | null }
 export type Remeshed = {
   type: 'remeshed'; id: number; measure: Measure; view: ViewMesh; result: Mesh; ms: number
-  check: { facingAway: number; far: number; maxGap: number; limit: number; back: number }
+  check: { flagged: number; crossings: number; facingAway: number; far: number; maxGap: number; limit: number; back: number }
   size: number; steps: Step[]
 }
 // After running a recipe: the model as edited, the remesh if the recipe made one, and how far it got.
@@ -58,9 +59,9 @@ export type Ran = {
   ran: number; total: number; stoppedAt: number | null; message: string
 }
 export type Progress = { type: 'progress'; id: number; pass: number; passes: number; step?: number; steps?: number }
-// The cells of the remesh (or of the model, before a remesh): their walls as line segments, for the Cells view.
+// The cells of the mesh shown (the remesh, or the model as edited): their walls as line segments, for the Cells view.
 export type CellsView = { type: 'cells'; id: number; walls: Float32Array; count: number }
-export type Exported = { type: 'exported'; id: number; data: ArrayBuffer | string; filename: string }
+export type Exported = { type: 'exported'; id: number; data: ArrayBuffer | string; filename: string; cells?: number }
 export type Failed = { type: 'error'; id: number; message: string }
 export type Done = { type: 'done'; id: number }
 export type Reply = Opened | Remeshed | Progress | Exported | Failed | Done | Selection | Edited | Section | Ran | CellsView

@@ -52,7 +52,10 @@ export function TooltipLayer() {
       tip.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`
     }
     const show = (element: HTMLElement, describe: HTMLElement, how: typeof mode) => {
-      const description = element.dataset.tip
+      // While the app is busy (data-busy on a parent names what with), an unavailable control says so instead.
+      const off = element.getAttribute('aria-disabled') === 'true' || (element as HTMLInputElement).disabled || !!element.querySelector('input:disabled')
+      const busy = off ? element.closest<HTMLElement>('[data-busy]')?.dataset.busy : undefined
+      const description = busy ? `Unavailable until the ${busy} finishes.` : element.dataset.tip
       if (!description || !element.isConnected) return
       anchor = element
       mode = how

@@ -1,10 +1,12 @@
-// Voronoi-like cells: the barycentric dual of the triangles, as pmp's dual() builds it, with rims and sharp edges
+// Voronoi-like cells: the dual through the triangles' centres, as pmp's dual() builds it, with rims and sharp edges
 // kept. Each point gets the polygon through the centres of its triangles, in order around it. Because the remeshed
 // triangles are even, the cells look like an even Voronoi pattern; they are not exact Voronoi cells (their walls are
-// not equidistant between points, and on a curve a cell is not flat).
+// not equidistant between points, and each wall runs straight from one triangle's centre to the next, cutting slightly
+// off the surface where it bends).
 // - A point on a rim closes its cell along the rim, through the midpoints of its two rim edges and the point itself, so
 //   the outline is kept.
-// - A point on a sharp edge gets one cell on each side, closed the same way, so cells stop at the edge.
+// - A point on a sharp edge gets one cell on each side (one per side where sharp lines meet), closed the same way, so
+//   cells stop at the edge.
 // Neighbouring cells share their walls, so the cells tile the surface. Our own code, since pmp's dual() threw on the
 // open vase base and has no rim handling.
 import { faceNormal } from './quality'
@@ -14,9 +16,10 @@ import type { Mesh } from './types'
 // as the triangles. cellOf: the mesh point each cell belongs to.
 export type Cells = { points: Float64Array; cells: number[][]; cellOf: Int32Array }
 
-export function makeCells(m: Mesh, sharpAngle: number): Cells {
+// sharpAngle null: Sharp edges off, so cells split only at rims.
+export function makeCells(m: Mesh, sharpAngle: number | null): Cells {
   const P = m.positions, F = m.indices, nv = P.length / 3, nf = F.length / 3
-  const cos = Math.cos(sharpAngle * Math.PI / 180)
+  const cos = sharpAngle === null ? -Infinity : Math.cos(sharpAngle * Math.PI / 180)
   const normals = Array.from({ length: nf }, (_, f) => faceNormal(m, f))
   // Corners: the points themselves, then the triangle centres, then edge midpoints as they are needed.
   const out: number[] = Array.from(P)
@@ -50,6 +53,8 @@ export function makeCells(m: Mesh, sharpAngle: number): Cells {
       const j = next(i)
       if (j === undefined) return true
       const a = normals[fan[i].f], b = normals[fan[j].f]
+      // A face with no area has no direction, so it never makes a sharp edge.
+      if (!(a[0] || a[1] || a[2]) || !(b[0] || b[1] || b[2])) return false
       return a[0] * b[0] + a[1] * b[1] + a[2] * b[2] < cos
     }
     const starts = fan.map((_, i) => i).filter(i => { const p = prev(i); return p === undefined || breaksAfter(p) })
@@ -79,7 +84,7 @@ export function makeCells(m: Mesh, sharpAngle: number): Cells {
 // The cells as an OBJ: one polygon per cell, at real size in mm, only the corners the cells use.
 export function exportCellsObj(c: Cells, info: { version: string; size: number | null }): string {
   const used = new Int32Array(c.points.length / 3).fill(-1), lines: string[] = []
-  lines.push(`# Remesh Studio ${info.version} cells${info.size ? ` from a ${info.size.toFixed(2)} mm remesh` : ''}: ${c.cells.length} cells, the barycentric dual of the triangles`)
+  lines.push(`# Remesh Studio ${info.version} cells${info.size ? ` from a ${info.size.toFixed(2)} mm remesh` : ''}: ${c.cells.length} cells, the dual through the triangles' centres`)
   lines.push('# units mm, Z up')
   const verts: string[] = [], faces: string[] = []
   let n = 0

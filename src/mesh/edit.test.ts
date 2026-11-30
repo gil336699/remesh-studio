@@ -72,7 +72,7 @@ describe('runaway safety net', () => {
   // that stops any such runaway with a clear message instead of a hang.
   it('stops a remesh that grows past its point cap, and says why (fails without the cap)', async () => {
     const m = cup()
-    await expect(remesh(m, { size: 2, sharpAngle: 30, keepSharp: true, keepRims: true, maxPoints: 500 })).rejects.toThrow(/kept adding points, far past the 500/)
+    await expect(remesh(m, { size: 2, sharpAngle: 30, keepSharp: true, keepRims: true, maxPoints: 500 })).rejects.toThrow(/kept adding points, far past the 500 /)
   })
   it('counts points after each pass, not at the peak while splitting long CAD slivers (fails if checked while splitting)', async () => {
     // A tapered CAD cup whose walls are 110 mm slivers: splitting them first makes many more points than the end.

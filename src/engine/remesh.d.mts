@@ -13,7 +13,7 @@ export type RemeshModule = {
   _rs_border_count(): number
   _rs_error(): number
   UTF8ToString(ptr: number): string
-  onProgress?: (pass: number, passes: number) => void
+  onProgress?: (pass: number, passes: number, points: number) => void
 }
 declare const createRemeshEngine: (options?: Record<string, unknown>) => Promise<RemeshModule>
 export default createRemeshEngine

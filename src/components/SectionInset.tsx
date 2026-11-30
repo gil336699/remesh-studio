@@ -24,7 +24,7 @@ export function SectionInset({ original, result, label }: { original: Float32Arr
       {lines(all, 'var(--label)', 1.4)}
       {result && lines(result, '#c4271d', 3.2, true)}
       <line x1={pad} y1={H - 8} x2={pad + 10 * k} y2={H - 8} stroke="var(--label)" strokeWidth={2} />
-      <text x={pad + 10 * k + 6} y={H - 4} fontSize="11" fill="var(--label-2)">10 mm</text>
+      <text x={pad + 10 * k + 6} y={H - 4} fontSize="14" fontWeight="600" fill="var(--label)">10 mm</text>
     </svg>
     <figcaption className="hint">{label}</figcaption>
   </figure>

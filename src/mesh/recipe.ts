@@ -95,7 +95,7 @@ function readPick(x: unknown, bad: (what: string) => RecipeError): Pick {
 
 export function stepName(s: Step): string {
   if (s.type === 'openTop') return 'Open the top'
-  if (s.type === 'remesh') return `Remesh at ${s.settings.size.toLocaleString('en-US', { maximumFractionDigits: 1 })} mm`
+  if (s.type === 'remesh') return `Remesh at ${s.settings.size.toLocaleString('en-US', { maximumSignificantDigits: 3 })} mm`
   const what = s.type === 'delete' ? 'Delete' : s.type === 'keep' ? 'Keep as it is' : 'Stop keeping'
   const how = [...new Set(s.picks.map(p => p.op === 'brush' ? 'brush' : p.op === 'flat' ? 'flat area' : p.op === 'cad' ? 'CAD face' : p.op === 'flagged' ? 'flagged' : null).filter(Boolean))]
   return how.length ? `${what} (${how.join(', ')})` : what

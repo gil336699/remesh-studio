@@ -32,6 +32,13 @@ const fmt = (x: number) => (Math.abs(x) < 1e-12 ? '0' : String(+x.toPrecision(10
 
 // Growth Studio scales an upload to radius 1 (its bounding sphere about the box centre) and allows a split length
 // from 0.05 to 0.25 of that radius (diskProject.ts); its default is 0.145.
+// The Triangle size slider's range on a model: from half Growth Studio's smallest split length (but at least 0.5 mm)
+// to its largest. Recipes keep to it too: much finer, CAD slivers make the remesh run away.
+export function sizeRange(radius: number): [number, number] {
+  const r = growthRange(radius)
+  return [Math.max(0.5, Math.round(r.min * 5) / 10), Math.round(r.max * 10) / 10]
+}
+
 export function growthRange(radius: number) {
   return { min: 0.05 * radius, max: 0.25 * radius, standard: 0.145 * radius }
 }

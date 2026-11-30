@@ -1,6 +1,7 @@
 // The mesh worker owns the mesh: it reads and cleans files, edits them, runs the remesh engine, the checks and
 // recipes, and writes exports, so the page never waits on them. The state lives in a Session (session.ts). The page
 // keeps copies of what it needs, so when it stops a remesh by ending this worker, a new one is given them back.
+import { cellWalls, exportCellsObj, makeCells, type Cells } from '../mesh/cells'
 import { exportObj, exportStl } from '../mesh/export'
 import { fnv, meshHash } from '../mesh/hash'
 import { edgeUse } from '../mesh/meshCheck'
@@ -14,6 +15,14 @@ import { Session, type RemeshOutcome } from './session'
 
 const session = new Session()
 let sharpAngle = 30
+// The cells of the mesh shown, made once per mesh and sharp-edge angle.
+let cached: { mesh: Mesh; angle: number; cells: Cells } | null = null
+function currentCells(of: 'model' | 'result' = 'result'): Cells {
+  const mesh = of === 'model' ? session.model : session.result ?? session.model
+  if (!mesh) throw new Error('Open a model first.')
+  if (!cached || cached.mesh !== mesh || cached.angle !== sharpAngle) cached = { mesh, angle: sharpAngle, cells: makeCells(mesh, sharpAngle) }
+  return cached.cells
+}
 
 const post = (reply: Reply, transfer: Transferable[] = []) => (self as unknown as Worker).postMessage(reply, transfer)
 const copy = (m: Mesh): Mesh => ({ positions: m.positions.slice(), indices: m.indices.slice(), ...(m.cad ? { cad: m.cad.slice() } : {}) })
@@ -100,11 +109,16 @@ self.onmessage = async (event: MessageEvent<Request>) => {
       const [edited, t1] = editedReply(req.id, report.message)
       const last = report.remeshed && session.result ? remeshedReply(req.id, report.remeshed, session.resultSize) : null
       post({ type: 'ran', id: req.id, edited, remeshed: last ? last[0] : null, ran: report.ran, total: report.total, stoppedAt: report.stoppedAt, message: report.message }, [...t1, ...(last ? last[1] : [])])
+    } else if (req.type === 'cells') {
+      const c = currentCells(req.of), walls = cellWalls(c)
+      post({ type: 'cells', id: req.id, walls, count: c.cells.length }, [walls.buffer])
     } else if (req.type === 'export') {
       const mesh = session.result ?? session.model
       if (!mesh) throw new Error('Open a model first.')
       const base = req.name.replace(/\.(stl|obj|step|stp)$/i, '') + (session.result ? ' remeshed' : '')
-      if (req.format === 'stl') {
+      if (req.format === 'cells') {
+        post({ type: 'exported', id: req.id, data: exportCellsObj(currentCells(), { version: req.version, size: session.result ? session.resultSize : null }), filename: `${base} cells.obj` })
+      } else if (req.format === 'stl') {
         const data = exportStl(mesh, base)
         post({ type: 'exported', id: req.id, data, filename: `${base}.stl` }, [data])
       } else {

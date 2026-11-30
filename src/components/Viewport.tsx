@@ -5,7 +5,7 @@ import { BufferAttribute, BufferGeometry, Color, type DirectionalLight, NeutralT
 import type { ViewMesh } from '../worker/messages'
 import type { Frame } from './frame'
 
-export type ViewMode = 'shaded' | 'triangles' | 'quality'
+export type ViewMode = 'shaded' | 'triangles' | 'quality' | 'cells'
 export type Pick = { face: number; point: [number, number, number]; kind: 'down' | 'move' | 'up'; alt: boolean }
 
 // Colours inside the 3D view. Rims are drawn thicker than sharp edges, and flags darker than thin triangles, so each
@@ -20,10 +20,10 @@ const allowClipping = ({ gl }: { gl: { localClippingEnabled: boolean } }) => { g
 // The camera of the main view, copied each frame by the Compare view behind the split, so both show the same angle.
 const shared = { position: new Vector3(1.55, 1.15, 2.3), quaternion: new Quaternion() }
 
-type ModelProps = { view: ViewMesh; frame: Frame; mode: ViewMode; marks?: Uint8Array | null; clipX?: number | null; onPick?: (p: Pick) => void }
+type ModelProps = { view: ViewMesh; frame: Frame; mode: ViewMode; marks?: Uint8Array | null; clipX?: number | null; cells?: Float32Array | null; onPick?: (p: Pick) => void }
 
 // The model drawn at unit size about its centre, Z up turned to the view's Y up, as Growth Studio does.
-function Model({ view, frame, mode, marks, clipX, onPick }: ModelProps) {
+function Model({ view, frame, mode, marks, clipX, cells, onPick }: ModelProps) {
   const { center, scale } = frame
   // Each triangle gets its own corners, so it can be shaded flat and coloured on its own.
   const geometry = useMemo(() => {
@@ -46,6 +46,14 @@ function Model({ view, frame, mode, marks, clipX, onPick }: ModelProps) {
     col.needsUpdate = true
   }, [geometry, view, mode, marks])
   useEffect(() => () => geometry.dispose(), [geometry])
+  // The Cells view's walls, drawn as plain line segments (tens of thousands of them).
+  const walls = useMemo(() => {
+    if (!cells) return null
+    const g = new BufferGeometry()
+    g.setAttribute('position', new BufferAttribute(cells, 3))
+    return g
+  }, [cells])
+  useEffect(() => () => walls?.dispose(), [walls])
   const pairs = (a: Float32Array) => {
     const out: [number, number, number][] = []
     for (let i = 0; i < a.length; i += 3) out.push([a[i], a[i + 1], a[i + 2]])
@@ -67,7 +75,10 @@ function Model({ view, frame, mode, marks, clipX, onPick }: ModelProps) {
         <meshStandardMaterial key={`${mode}-${planes.length}`} vertexColors flatShading roughness={0.72} metalness={0} side={2}
           clippingPlanes={planes} polygonOffset polygonOffsetFactor={1} polygonOffsetUnits={1} />
       </mesh>
-      {mode !== 'shaded' && <mesh geometry={geometry} raycast={() => null}>
+      {mode === 'cells' && walls && <lineSegments geometry={walls} raycast={() => null}>
+        <lineBasicMaterial color="#1d2633" transparent opacity={0.75} clippingPlanes={planes} />
+      </lineSegments>}
+      {(mode === 'triangles' || mode === 'quality') && <mesh geometry={geometry} raycast={() => null}>
         <meshBasicMaterial key={planes.length} color="#1d2633" wireframe transparent opacity={0.32} clippingPlanes={planes} />
       </mesh>}
       {sharp.length > 0 && clipX == null && <Line points={sharp} segments color={SHARP} lineWidth={1.6} raycast={() => null} />}
@@ -109,13 +120,13 @@ function Follower() {
 
 export function Viewport(props: {
   view: ViewMesh | null; frame: Frame | null; mode: ViewMode; frameKey: number; orbit: boolean
-  marks?: Uint8Array | null; clipX?: number | null; onPick?: (p: Pick) => void
+  marks?: Uint8Array | null; clipX?: number | null; cells?: Float32Array | null; onPick?: (p: Pick) => void
 }) {
   return <Canvas className="stage-canvas" camera={{ position: [1.55, 1.15, 2.3], fov: 40 }} gl={RENDERER} dpr={[1, 2]} onCreated={allowClipping}
     role="img" aria-label="3D view of the model. Drag to orbit, scroll to zoom.">
     <hemisphereLight args={['#ffffff', '#8b95a3', 1.25]} />
     <Lamp />
-    {props.view && props.frame && <Model view={props.view} frame={props.frame} mode={props.mode} marks={props.marks} clipX={props.clipX} onPick={props.onPick} />}
+    {props.view && props.frame && <Model view={props.view} frame={props.frame} mode={props.mode} marks={props.marks} clipX={props.clipX} cells={props.cells} onPick={props.onPick} />}
     <OrbitControls makeDefault enableDamping={false} enabled={props.orbit} />
     <Framer frameKey={props.frameKey} />
   </Canvas>

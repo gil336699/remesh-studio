@@ -28,7 +28,8 @@ export type Request =
   | { id: number; type: 'section'; offset: number }
   | { id: number; type: 'remesh'; settings: RemeshSettings }
   | { id: number; type: 'run'; recipe: Recipe; from: number }
-  | { id: number; type: 'export'; format: 'stl' | 'obj'; name: string; version: string }
+  | { id: number; type: 'export'; format: 'stl' | 'obj' | 'cells'; name: string; version: string }
+  | { id: number; type: 'cells'; of: 'model' | 'result' }
 
 // A request without its id, kept as a union, so each type keeps its own fields.
 type WithoutId<T> = T extends unknown ? Omit<T, 'id'> : never
@@ -57,7 +58,9 @@ export type Ran = {
   ran: number; total: number; stoppedAt: number | null; message: string
 }
 export type Progress = { type: 'progress'; id: number; pass: number; passes: number; step?: number; steps?: number }
+// The cells of the remesh (or of the model, before a remesh): their walls as line segments, for the Cells view.
+export type CellsView = { type: 'cells'; id: number; walls: Float32Array; count: number }
 export type Exported = { type: 'exported'; id: number; data: ArrayBuffer | string; filename: string }
 export type Failed = { type: 'error'; id: number; message: string }
 export type Done = { type: 'done'; id: number }
-export type Reply = Opened | Remeshed | Progress | Exported | Failed | Done | Selection | Edited | Section | Ran
+export type Reply = Opened | Remeshed | Progress | Exported | Failed | Done | Selection | Edited | Section | Ran | CellsView

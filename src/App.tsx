@@ -15,7 +15,7 @@ import { growthRange } from './mesh/export'
 import type { Measure } from './mesh/quality'
 import { SHARP_DEFAULT, SHARP_RANGE, type RemeshSettings } from './mesh/remesh'
 import type { Mesh } from './mesh/types'
-import type { Edited, Opened, Ran, Remeshed, Reply, Request, RequestBody, Section, Selection, SelectOp, StepRead, ViewMesh, Wall } from './worker/messages'
+import type { CellsView, Edited, Opened, Ran, Remeshed, Reply, Request, RequestBody, Section, Selection, SelectOp, StepRead, ViewMesh, Wall } from './worker/messages'
 import { version } from '../package.json'
 import { deleteRecord, putRecord } from './lib/handoff'
 import { GROWTH_URL, makeRecord, watchGrowth } from './lib/send'
@@ -287,14 +287,15 @@ export default function App() {
     finally { setBusy(null) }
   }
 
-  const exportAs = async (format: 'stl' | 'obj') => {
+  const exportAs = async (format: 'stl' | 'obj' | 'cells') => {
     if (!model) return
     setBusy({ kind: 'export' })
     try {
       const r = await ask<Extract<Reply, { type: 'exported' }>>({ type: 'export', format, name: model.name, version })
       download(r.data, r.filename, format === 'stl' ? 'model/stl' : 'model/obj')
-      setUnsaved(false)
-      setStatus(`Saved ${r.filename}, in millimetres.`)
+      // Cells are a pattern made from the mesh, not the mesh itself, so they don't count as saving it.
+      if (format !== 'cells') setUnsaved(false)
+      setStatus(`Saved ${r.filename}, in millimetres${format === 'cells' ? `: ${fmt(cellsView?.count ?? 0)} cells, one polygon each` : ''}.`)
     } catch (e) { setStatus(`Couldn’t export. ${(e as Error).message}`) }
     finally { setBusy(null) }
   }
@@ -364,7 +365,7 @@ export default function App() {
       else if (e.key === 'Delete' || e.key === 'Backspace') { if (tab === 'edit' && selection.count) void edit('delete') }
       else if (e.key === '[') setBrushSize(s => Math.max(0.5, Math.round(s * 0.8 * 10) / 10))
       else if (e.key === ']') setBrushSize(s => Math.min(brushMax, Math.round(s * 1.25 * 10) / 10))
-      else if (k === 'v') setMode(m => (m === 'shaded' ? 'triangles' : m === 'triangles' ? 'quality' : 'shaded'))
+      else if (k === 'v') setMode(m => (m === 'shaded' ? 'triangles' : m === 'triangles' ? 'quality' : m === 'quality' ? 'cells' : 'shaded'))
       else if (k === 'g') { if (result) setShowOriginal(o => !o) }
       else if (e.key === 'Escape') setTool('orbit')
       else if (e.key === '?') setHelp(true)
@@ -377,6 +378,15 @@ export default function App() {
   const sizeMax = range ? Math.round(range.max * 10) / 10 : 16
   const showingModel = editing || showOriginal || !result
   const shown = showingModel ? model?.view ?? null : result!.view
+  // The Cells view's walls, asked for when the view is on and the mesh shown changes.
+  const [cellsView, setCellsView] = useState<{ for: ViewMesh; walls: Float32Array; count: number } | null>(null)
+  useEffect(() => {
+    if (mode !== 'cells' || !shown || cellsView?.for === shown) return
+    let live = true
+    ask<CellsView>({ type: 'cells', of: showingModel ? 'model' : 'result' }).then(r => { if (live) setCellsView({ for: shown, walls: r.walls, count: r.count }) }).catch(() => {})
+    return () => { live = false }
+  }, [mode, shown, showingModel, cellsView, ask])
+  const cellsShown = mode === 'cells' && cellsView?.for === shown ? cellsView.walls : null
   const marks = useMemo(() => {
     if (!showingModel || !model) return null
     const out = new Uint8Array(selection.faces.length)
@@ -401,7 +411,7 @@ export default function App() {
   }}>
     <TooltipLayer />
     <div className="stage" ref={stage}>
-      <Viewport view={shown} frame={frame} mode={mode} frameKey={frameKey} orbit={!editing || tool === 'orbit'} marks={marks} clipX={clipX} onPick={onPick} />
+      <Viewport view={shown} frame={frame} mode={mode} frameKey={frameKey} orbit={!editing || tool === 'orbit'} marks={marks} clipX={clipX} cells={cellsShown} onPick={onPick} />
       {compare && result && !showingModel && model && frame && <>
         <CompareLayer view={model.view} frame={frame} mode={mode} split={split} />
         <div className="compare-divider" style={{ left: `${split}%` }} role="slider" aria-label="Compare split" aria-valuemin={SPLIT_MIN} aria-valuemax={SPLIT_MAX} aria-valuenow={Math.round(split)} aria-valuetext={`${Math.round(split)} % as opened, the rest remeshed`}
@@ -550,6 +560,7 @@ export default function App() {
             <button type="button" disabled={!model || !!busy} data-tip="Binary STL: opens in Growth Studio, slicers and CAD." onClick={() => void exportAs('stl')}>Export STL</button>
             <button type="button" disabled={!model || !!busy} data-tip="OBJ with a first line naming its split length, which Growth Studio 0.19.0 and later read to keep its triangles." onClick={() => void exportAs('obj')}>Export OBJ</button>
           </div>
+          <button type="button" className="wide" disabled={!model || !!busy} data-tip={result ? 'The cells of the remesh as an OBJ, one polygon per cell, in millimetres: a pattern for later tools. Rims and sharp edges are kept.' : 'The cells of the model as opened. Remesh it first for even cells.'} onClick={() => void exportAs('cells')}>Export cells (OBJ)</button>
         </section>
         <section>
           <h2>Growth Studio</h2>
@@ -563,8 +574,8 @@ export default function App() {
     <section className="center" aria-label="3D view">
       <div className="viewport-bars"><div className="viewport-bar-row">
         <div className="floating-bar glass" role="group" aria-label="View">
-          {(['shaded', 'triangles', 'quality'] as ViewMode[]).map(m => <button key={m} type="button" aria-pressed={mode === m} data-key="V"
-            data-tip={m === 'shaded' ? 'The surface alone.' : m === 'triangles' ? 'The surface with its triangles.' : 'Thin triangles light orange, flagged ones dark red.'}
+          {(['shaded', 'triangles', 'quality', 'cells'] as ViewMode[]).map(m => <button key={m} type="button" aria-pressed={mode === m} data-key="V"
+            data-tip={m === 'shaded' ? 'The surface alone.' : m === 'triangles' ? 'The surface with its triangles.' : m === 'quality' ? 'Thin triangles light orange, flagged ones dark red.' : `Each point's cell: the polygon through the centres of its triangles, as Export cells writes them.${cellsView?.for === shown ? ` ${fmt(cellsView.count)} cells.` : ''}`}
             onClick={() => setMode(m)}>{m[0].toUpperCase() + m.slice(1)}</button>)}
         </div>
         <div className="floating-bar glass" role="group" aria-label="Compare and cut">
@@ -654,7 +665,7 @@ export default function App() {
         <div><dt><kbd>[</kbd> <kbd>]</kbd></dt><dd>Brush size</dd></div>
         <div><dt><kbd>⌘Z</kbd> <kbd>⇧⌘Z</kbd></dt><dd>Undo, redo an edit</dd></div>
         <div><dt><kbd>⌘S</kbd></dt><dd>Save the recipe</dd></div>
-        <div><dt><kbd>V</kbd></dt><dd>Next view: Shaded, Triangles, Quality</dd></div>
+        <div><dt><kbd>V</kbd></dt><dd>Next view: Shaded, Triangles, Quality, Cells</dd></div>
         <div><dt><kbd>G</kbd></dt><dd>Original on or off</dd></div>
         <div><dt><kbd>Esc</kbd></dt><dd>Back to Orbit, or close a dialog</dd></div>
         <div><dt><kbd>?</kbd></dt><dd>This list</dd></div>

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.0 2026-11-30
+
+Voronoi cells.
+
+- **Cells view** (V) draws each point's cell: the polygon through the centres of its triangles, the barycentric dual of the triangles. On an even remesh they look like an even Voronoi pattern. A rim closes its cells along the rim, so the outline is kept, and a sharp edge splits the cells on it in two, so cells stop at the edge, like Voronoi Studio's veins.
+- **Export cells (OBJ)** in the Send tab writes them at real size, one polygon per cell, as a pattern for later tools. On Gil's vase base at 4 mm: 3,349 cells, tiling the surface, with the walls along the rim adding up to its 282.7 mm.
+- They are not exact Voronoi cells (walls not equidistant between points, not flat on curves); exact cells come later.
+
 ## 0.5.0 2026-11-30
 
 Keep as it is works beside long CAD faces.

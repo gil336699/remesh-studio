@@ -4,6 +4,10 @@ Remesh Studio is a browser app that prepares meshes for [Growth Studio](https://
 
 **Use it online:** https://gil336699.github.io/remesh-studio/
 
+![Remesh Studio demo: Open file brings in Gil's vase base, a raw CAD export of 4,701 long, thin triangles. Quality shows 49 % of them orange as thin. Space remeshes it in 1.2 s into 6,299 even triangles, 0 % thin, with its rim and both sharp loops kept. Cells shows each point's cell as an even, Voronoi-like pattern. Section cuts the vase through the middle and draws the wall at real size with a 10 mm bar. In the Send tab, Send to Growth Studio opens the remeshed vase in Growth Studio, ready to grow.](docs/demo.gif)
+
+The demo plays at the app's real speed. [Watch it in HD (MP4)](docs/demo.mp4).
+
 Everything runs in your browser. Files you open stay on your computer.
 
 ## Run

@@ -41,6 +41,15 @@ describe('handoff', () => {
     expect(stl.indices.length).toBe(m.indices.length)
   })
 
+  it('refuses a broken record before it reaches the reader (fails without the checks)', () => {
+    const r = makeRecord(cup(), info)
+    expect(() => checkRecord({ ...r, indices: r.indices.slice(0, 4) })).toThrow(/cut short/)
+    expect(() => checkRecord({ ...r, indices: Uint32Array.from([0, 1, 1e6]) })).toThrow(/missing points/)
+    expect(() => checkRecord({ ...r, positions: Float32Array.from([NaN, 0, 0, 1, 0, 0, 0, 1, 0]), indices: Uint32Array.from([0, 1, 2]) })).toThrow(/invalid coordinates/)
+    expect(() => checkRecord({ ...r, splitLength: -4 })).toThrow(/split length/)
+    expect(() => checkRecord({ ...r, version: 0 })).toThrow(/no version/)
+  })
+
   it('refuses something that isn’t a handoff, calmly', () => {
     expect(() => checkRecord({ schema: 'other' })).toThrow(/isn’t a mesh sent from Remesh Studio/)
     expect(() => checkRecord({ ...makeRecord(cup(), info), version: 9 })).toThrow(/newer Remesh Studio/)

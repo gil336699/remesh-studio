@@ -46,6 +46,14 @@ describe('reading', () => {
 })
 
 describe('clean', () => {
+  it('gives a pinched point a copy per fan, as where two squares touch at a corner (fails if the fans are read from the faces being rewritten)', () => {
+    const obj = 'v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nv -1 0 0\nv -1 -1 0\nv 0 -1 0\nf 1 2 3\nf 1 3 4\nf 1 5 6\nf 1 6 7\n'
+    const { mesh, report } = clean(readObj(obj))
+    expect(report.pointsSplit).toBe(1)
+    expect(mesh.positions.length / 3).toBe(8)
+    expect(rimLoops(mesh).length).toBe(2)
+  })
+
   it('closes a 0.01 mm crack into a watertight solid (fails with no gap tolerance)', () => {
     const box = crackedBox()
     expect(openLength(box)).toBeGreaterThan(0)

@@ -33,28 +33,70 @@ export function makeRecipe(app: string, source: Source | null, gap: number, step
 
 export class RecipeError extends Error {}
 
-const STEP_TYPES = new Set(['openTop', 'delete', 'keep', 'unkeep', 'remesh'])
-const PICK_OPS = new Set(['brush', 'flat', 'cad', 'grow', 'shrink', 'invert', 'flagged'])
-
-// Reads a recipe file, refusing anything that isn't one, calmly. Later versions of the app read version 1 too.
+// Reads a recipe file, refusing anything that isn't one, calmly. Every step and pick is checked and rebuilt with only
+// the fields it should have, so a hand-edited file can't carry a string where a number goes into the run or the
+// exports. Later versions of the app read version 1 too.
 export function parseRecipe(text: string): Recipe {
-  let r: Partial<Recipe>
+  let r: Record<string, unknown>
   try { r = JSON.parse(text) } catch { throw new RecipeError('This file is not a recipe: it isn’t JSON.') }
-  if (!r || r.schema !== RECIPE_SCHEMA) throw new RecipeError('This file is not a Remesh Studio recipe.')
-  if (typeof r.version !== 'number' || r.version > RECIPE_VERSION) throw new RecipeError(`This recipe is version ${r.version}, from a newer Remesh Studio. Update the app to run it.`)
+  if (!r || typeof r !== 'object' || r.schema !== RECIPE_SCHEMA) throw new RecipeError('This file is not a Remesh Studio recipe.')
+  if (!Number.isInteger(r.version) || (r.version as number) < 1) throw new RecipeError('This recipe has no version Remesh Studio knows.')
+  if ((r.version as number) > RECIPE_VERSION) throw new RecipeError(`This recipe is version ${r.version}, from a newer Remesh Studio. Update the app to run it.`)
   if (!Array.isArray(r.steps)) throw new RecipeError('This recipe has no steps.')
-  for (const [i, s] of r.steps.entries()) {
-    if (!s || !STEP_TYPES.has(s.type)) throw new RecipeError(`Step ${i + 1} of this recipe is not one Remesh Studio knows.`)
-    if ('picks' in s && (!Array.isArray(s.picks) || s.picks.some(p => !p || !PICK_OPS.has(p.op)))) throw new RecipeError(`Step ${i + 1} of this recipe has a pick Remesh Studio doesn’t know.`)
-    if (s.type === 'remesh' && !(s.settings && s.settings.size > 0)) throw new RecipeError(`Step ${i + 1} of this recipe has no Triangle size.`)
+  const steps = r.steps.map((s, i) => readStep(s, i + 1))
+  const cleanGap = (r.clean as { gap?: unknown } | undefined)?.gap
+  const src = r.source as Source | null | undefined
+  const source = src && typeof src === 'object' && typeof src.name === 'string' && typeof src.hash === 'string' ? src : null
+  return { schema: RECIPE_SCHEMA, version: r.version as number, app: String(r.app ?? ''), source, up: 'z', clean: { gap: isNum(cleanGap) && cleanGap > 0 ? cleanGap : 0.05 }, steps }
+}
+
+const isNum = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x)
+const isV3 = (x: unknown): x is V3 => Array.isArray(x) && x.length === 3 && x.every(isNum)
+const bool = (x: unknown, fallback: boolean) => (typeof x === 'boolean' ? x : fallback)
+
+function readStep(x: unknown, n: number): Step {
+  const s = x as Record<string, unknown> | null
+  const bad = (what: string) => new RecipeError(`Step ${n} of this recipe ${what}.`)
+  if (!s || typeof s !== 'object') throw bad('is not one Remesh Studio knows')
+  if (s.type === 'openTop') return { type: 'openTop' }
+  if (s.type === 'remesh') {
+    const t = s.settings as Record<string, unknown> | undefined
+    if (!t || !isNum(t.size) || !(t.size > 0)) throw bad('has no Triangle size in mm')
+    const angle = isNum(t.sharpAngle) && t.sharpAngle > 0 && t.sharpAngle < 180 ? t.sharpAngle : 30
+    return { type: 'remesh', settings: { size: t.size, sharpAngle: angle, keepSharp: bool(t.keepSharp, true), keepRims: bool(t.keepRims, true), cadBorders: bool(t.cadBorders, false) } }
   }
-  return { schema: RECIPE_SCHEMA, version: r.version, app: String(r.app ?? ''), source: r.source ?? null, up: 'z', clean: { gap: r.clean?.gap ?? 0.05 }, steps: r.steps }
+  if (s.type === 'delete' || s.type === 'keep' || s.type === 'unkeep') {
+    if (!Array.isArray(s.picks) || !s.picks.length) throw bad('has no faces picked')
+    return { type: s.type, picks: s.picks.map(p => readPick(p, bad)) }
+  }
+  throw bad('is not one Remesh Studio knows')
+}
+
+function readPick(x: unknown, bad: (what: string) => RecipeError): Pick {
+  const p = x as Record<string, unknown> | null
+  if (!p || typeof p !== 'object') throw bad('has a pick Remesh Studio doesn’t know')
+  const add = bool(p.add, true)
+  if (p.op === 'grow' || p.op === 'shrink' || p.op === 'invert' || p.op === 'flagged') return { op: p.op }
+  if (p.op === 'brush') {
+    if (!Array.isArray(p.faces) || !p.faces.every(f => Number.isInteger(f) && f >= 0) || typeof p.model !== 'string') throw bad('has a brush pick without its faces')
+    return { op: 'brush', add, faces: p.faces as number[], model: p.model }
+  }
+  if (p.op === 'flat') {
+    if (!isV3(p.point) || !isV3(p.normal)) throw bad('has a flat-area pick without its point and direction')
+    return { op: 'flat', add, point: p.point, normal: p.normal }
+  }
+  if (p.op === 'cad') {
+    const c = p.shape as Record<string, unknown> | undefined
+    if (!c || !isV3(c.centre) || !isV3(c.normal) || !isNum(c.area) || !(c.area > 0) || typeof c.flat !== 'boolean') throw bad('has a CAD face pick without its shape')
+    return { op: 'cad', add, shape: { centre: c.centre, normal: c.normal, area: c.area, flat: c.flat } }
+  }
+  throw bad('has a pick Remesh Studio doesn’t know')
 }
 
 export function stepName(s: Step): string {
   if (s.type === 'openTop') return 'Open the top'
   if (s.type === 'remesh') return `Remesh at ${s.settings.size.toLocaleString('en-US', { maximumFractionDigits: 1 })} mm`
-  const what = s.type === 'delete' ? 'Delete' : s.type === 'keep' ? 'Keep as it is' : 'Remesh it'
+  const what = s.type === 'delete' ? 'Delete' : s.type === 'keep' ? 'Keep as it is' : 'Stop keeping'
   const how = [...new Set(s.picks.map(p => p.op === 'brush' ? 'brush' : p.op === 'flat' ? 'flat area' : p.op === 'cad' ? 'CAD face' : p.op === 'flagged' ? 'flagged' : null).filter(Boolean))]
   return how.length ? `${what} (${how.join(', ')})` : what
 }

@@ -89,8 +89,9 @@ function Lamp() {
 function Framer({ frameKey }: { frameKey: number }) {
   const { camera, size } = useThree()
   const controls = useThree(s => s.controls) as ComponentRef<typeof OrbitControls> | null
-  // A tall window shows less width, so the camera backs off until the unit-sized model fits across it too.
-  const back = Math.max(1, 1.15 / (size.width / Math.max(1, size.height)))
+  // A tall window shows less width, so the camera backs off until the unit-sized model fits across it too. On wide
+  // windows the side panels and the dock cover the view's edges, so it backs off a little more.
+  const back = Math.max(1, 1.15 / (size.width / Math.max(1, size.height))) * (size.width >= 900 ? 1.25 : 1)
   useLayoutEffect(() => {
     camera.position.set(1.55 * back, 1.15 * back, 2.3 * back)
     camera.lookAt(0, 0, 0)

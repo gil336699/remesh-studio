@@ -39,7 +39,7 @@ export function smallestAngles(m: Mesh): Float64Array {
 
 export type Measure = {
   triangles: number; points: number; edgeMin: number; edgeMedian: number; edgeMax: number
-  thinShare: number; histogram: number[]; sharpLoops: number; sharpEdges: number; rims: number; rimLength: number
+  thinShare: number; histogram: number[]; sharpLoops: number; sharpAngle: number; sharpEdges: number; rims: number; rimLength: number
   radius: number; size: [number, number, number]; closed: boolean
 }
 
@@ -75,7 +75,7 @@ export function measure(m: Mesh, sharpAngle: number): Measure {
   return {
     triangles: angles.length, points: n, edgeMin: lengths[0] ?? 0, edgeMedian: lengths[Math.floor(lengths.length / 2)] ?? 0,
     edgeMax: lengths[lengths.length - 1] ?? 0, thinShare: angles.length ? thin / angles.length : 0,
-    histogram: histogram.map(h => h / (angles.length || 1)), sharpLoops: new Set([...parent.keys()].map(find)).size, sharpEdges,
+    histogram: histogram.map(h => h / (angles.length || 1)), sharpLoops: new Set([...parent.keys()].map(find)).size, sharpAngle, sharpEdges,
     rims: open ? rimLoops(m).length : 0, rimLength: openLength(m), radius,
     size: [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]], closed: open === 0,
   }

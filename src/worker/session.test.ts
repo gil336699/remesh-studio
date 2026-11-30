@@ -6,6 +6,8 @@ import { makeRecipe, parseRecipe } from '../mesh/recipe'
 import { rimLoops } from '../mesh/clean'
 import type { Mesh } from '../mesh/types'
 import { Session } from './session'
+import { openSquareSheet } from '../mesh/samples'
+import { centroid } from '../mesh/edit'
 
 const SETTINGS = { size: 4, sharpAngle: 30, keepSharp: true, keepRims: true }
 const source = (name: string) => ({ name, kind: 'step' as const, bytes: 0, hash: name, units: 'mm' as const })
@@ -68,9 +70,65 @@ describe('recipes', () => {
     expect(rimLoops(b.model!).length).toBe(1)
   })
 
+  it('refuses steps with wrong types or missing picks before running anything (fails without the checks)', () => {
+    const base = makeRecipe('x', null, 0.05, [])
+    const bad = (steps: unknown[]) => () => parseRecipe(JSON.stringify({ ...base, steps }))
+    expect(bad([{ type: 'remesh', settings: { size: '4' } }])).toThrow(/Step 1 .*Triangle size/)
+    expect(bad([{ type: 'delete' }])).toThrow(/Step 1 .*no faces picked/)
+    expect(bad([{ type: 'keep', picks: [{ op: 'flat', add: true }] }])).toThrow(/flat-area pick/)
+    expect(bad([{ type: 'keep', picks: [{ op: 'brush', faces: ['a'], model: 'x' }] }])).toThrow(/brush pick/)
+    // A hand-written remesh step gets the app's defaults, not undefined.
+    const ok = parseRecipe(JSON.stringify({ ...base, steps: [{ type: 'remesh', settings: { size: 4 } }] }))
+    expect(ok.steps[0]).toEqual({ type: 'remesh', settings: { size: 4, sharpAngle: 30, keepSharp: true, keepRims: true, cadBorders: false } })
+  })
+
+  it('makes a run one undo step, back to the model before the run (fails if each step adds one)', async () => {
+    const { recipe } = await record()
+    const s = await session('prism-a')
+    const before = s.model
+    await s.run(recipe)
+    expect(s.history.length).toBe(1)
+    s.undo()
+    expect(s.model).toBe(before)
+  })
+
   it('refuses a file that isn’t a recipe, calmly', () => {
     expect(() => parseRecipe('{"schema":"other"}')).toThrow(/not a Remesh Studio recipe/)
     expect(() => parseRecipe('nope')).toThrow(/isn’t JSON/)
     expect(() => parseRecipe(JSON.stringify({ ...makeRecipe('x', null, 0.05, []), version: 9 }))).toThrow(/newer Remesh Studio/)
+  })
+})
+
+describe('edits', () => {
+  it('brushes the large face under the pointer even when its corners and centre are out of reach (fails without the face)', async () => {
+    const s = await session('prism-a')
+    const front = frontFace(s.model!)
+    s.select('brush', { point: [12, 0, 10], radius: 1, face: front })
+    expect(s.selection[front]).toBe(1)
+  })
+
+  it('refuses to delete every face, and a failed edit leaves no undo step', async () => {
+    const s = await session('prism-a')
+    s.select('invert')
+    expect(() => s.edit('delete')).toThrow(/every face/)
+    expect(s.history.length).toBe(0)
+  })
+
+  it('refuses a Triangle size too small for the browser before the engine runs out of memory', async () => {
+    const s = await session('prism-a')
+    await expect(s.remesh({ ...SETTINGS, size: 0.02 })).rejects.toThrow(/more than the browser can hold/)
+  })
+
+  it('deletes faces that leave a pinched point, as two opposite corners of a sheet (fails if the fans are read from the faces being rewritten)', () => {
+    const s = new Session()
+    s.open(openSquareSheet(40, 20), source('sheet'), 0.05)
+    const m = s.model!, nf = m.indices.length / 3, sel = new Uint8Array(nf)
+    let cx = 0, cy = 0
+    for (let i = 0; i < m.positions.length; i += 3) { cx += m.positions[i]; cy += m.positions[i + 1] }
+    cx /= m.positions.length / 3; cy /= m.positions.length / 3
+    for (let f = 0; f < nf; f++) { const c = centroid(m, f); if (Math.hypot(c[0] - cx, c[1] - cy) < 6 && (c[0] - cx) * (c[1] - cy) > 0) sel[f] = 1 }
+    s.selection = sel
+    expect(s.edit('delete')).toMatch(/^Deleted/)
+    expect(s.model!.indices.length / 3).toBe(nf - sel.reduce((a, b) => a + b, 0))
   })
 })

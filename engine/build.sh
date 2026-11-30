@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds src/engine/remesh.mjs and remesh.wasm: pmp-library (MIT) at a pinned commit, with pmp-remesh.patch
-# (the thin-wall guard and a progress hook), compiled in double precision with C++ exceptions kept.
+# (the thin-wall guard, a progress hook, locks for kept points and corners, and the runaway caps), compiled in double
+# precision with C++ exceptions kept.
 # Needs Emscripten (em++, emcmake) and git. The built files are committed, so `npm run dev` needs only Node.
 set -euo pipefail
 cd "$(dirname "$0")"

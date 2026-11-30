@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.4.1 2026-11-30
+
+Fixes from three QA rounds (functionality, developer, UI/UX) and a content-expert fact check.
+
+- **Delete and opening files no longer fail on pinched points.** Where faces meet only at a point, as two squares touching at a corner, Clean and Delete stopped with "Cannot read properties of undefined"; on the sample, 13 of 30 small brush deletes failed this way. Now the point gets a copy per fan of faces. A failed edit no longer leaves an undo step behind, and Delete refuses to remove every face.
+- **Recipes are checked before they run.** A hand-edited recipe with a string for the Triangle size, a step without picks, or a pick without its point is refused with the step's number; before, some ran and broke Export or Send later. A run is now one undo step, and **Stop** (Space) stops a run as it stops a remesh. **Run the rest** says which step it left for you.
+- **A Triangle size too small for the browser is refused** at once, with the number of triangles it would make, instead of the engine running out of memory.
+- **Send to Growth Studio reaches one tab.** With two Growth Studio tabs open, both opened the mesh; now only the tab that answered last does, and it acknowledges at once. A tab that closed is noticed, and a double click opens one new tab, not two. Growth Studio 0.19.1 checks for unsaved work when the mesh arrives, not when it started waiting, and a mesh sent earlier never replaces one sent later.
+- **Brush** always takes the face under the pointer, even a large CAD face whose corners are out of reach. `]` stops at the slider's largest size.
+- **Opening a file after a remesh asks once**, not twice. Select flagged works after Stop.
+- **Easier to read and use:** Esc closes dialogs; the help dialog scrolls on small phones; dark-mode buttons, the red Delete and Discard, the quick start and the Section labels reach 4.5:1 contrast; a solid focus ring; errors in the status line show in red; switches are 28 px tall and look unavailable when they are; Windows High Contrast keeps switches and the selected state visible; the triangle chart fits its panel; units stay beside their numbers; the view leaves room for the panels; T and Delete work only in the Edit tab, so a stray key can't throw a remesh away.
+- **Clearer words.** "Rims in place" is now **Rim corners**, since rim points stay on the rim either way; "Remesh it" is **Stop keeping**; "Open STL, OBJ or STEP" is **Open file**. The sharp-loop hint names the angle it counted at, the status no longer says "Nothing thin left" when some are, and counts of one read right.
+- **Licences.** The site now ships `THIRD-PARTY-NOTICES.txt` with the full licence text of every bundled package, and pmp-library's full copyright lines. The STEP reader's LGPL source archives are on this release and were added to 0.3.1 and 0.4.0, which lacked them.
+- The README's explanations were checked against the sources and corrected: how the thin-wall guard chooses a face, what the 0.3 mm check measures, the STEP tessellation limits, the point cap, and "same origin" for sending.
+
 ## 0.4.0 2026-11-30
 
 Send meshes straight to Growth Studio.

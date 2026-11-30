@@ -21,7 +21,7 @@ export type Request =
   | { id: number; type: 'open'; name: string; buffer: ArrayBuffer; gap: number; sharpAngle: number }
   | { id: number; type: 'openStep'; name: string; read: StepRead; gap: number; sharpAngle: number }
   | { id: number; type: 'sample'; gap: number; sharpAngle: number }
-  | { id: number; type: 'restore'; opened: Mesh; original: Mesh; result: Mesh | null; keep: Uint8Array; steps: Step[]; source: Source | null; gap: number; sharpAngle: number; size: number }
+  | { id: number; type: 'restore'; opened: Mesh; original: Mesh; result: Mesh | null; flagged: number[]; keep: Uint8Array; steps: Step[]; source: Source | null; gap: number; sharpAngle: number; size: number }
   | { id: number; type: 'select'; op: SelectOp; point?: [number, number, number]; radius?: number; add?: boolean; face?: number }
   | { id: number; type: 'edit'; op: EditOp }
   | { id: number; type: 'undo' | 'redo' }

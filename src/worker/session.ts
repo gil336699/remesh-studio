@@ -41,6 +41,8 @@ export class Session {
   source: Source | null = null
   gap = 0.05
   private neighbours: number[][] | null = null
+  // While a recipe runs, its edits make no undo steps of their own: one undo goes back to before the run.
+  private running = false
 
   private nb() { return (this.neighbours ??= faceNeighbours(this.model!)) }
   private need() { if (!this.model) throw new Error('Open a model first.'); return this.model }
@@ -59,13 +61,14 @@ export class Session {
   }
 
   // After Stop: the page gives back what it holds. The undo history starts again.
-  restore(s: { opened: Mesh; model: Mesh; result: Mesh | null; keep: Uint8Array; steps: Step[]; size: number; source: Source | null; gap: number }) {
+  restore(s: { opened: Mesh; model: Mesh; result: Mesh | null; flagged: number[]; keep: Uint8Array; steps: Step[]; size: number; source: Source | null; gap: number }) {
     this.setModel(s.model, s.keep)
-    this.opened = s.opened; this.result = s.result; this.resultSize = s.size; this.steps = s.steps; this.source = s.source; this.gap = s.gap
+    this.opened = s.opened; this.result = s.result; this.resultFlagged = new Set(s.flagged); this.resultSize = s.size; this.steps = s.steps; this.source = s.source; this.gap = s.gap
     this.history = []; this.future = []
   }
 
   private remember() {
+    if (this.running) return
     this.history.push({ model: this.model!, keep: this.keep, steps: this.steps })
     if (this.history.length > 50) this.history.shift()
     this.future = []
@@ -75,6 +78,8 @@ export class Session {
     const m = this.need(), n = m.indices.length / 3, add = a.add !== false
     if (op === 'brush') {
       const next = brush(m, this.selection, a.point!, a.radius!, add)
+      // The face under the pointer always counts, even a large CAD face whose corners and centre are out of reach.
+      if (a.face !== undefined && a.face >= 0 && a.face < n) next[a.face] = add ? 1 : 0
       const changed: number[] = []
       next.forEach((s, f) => { if (s !== this.selection[f]) changed.push(f) })
       this.selection = next
@@ -124,8 +129,8 @@ export class Session {
       const sel = new Uint8Array(m.indices.length / 3)
       for (const f of top) sel[f] = 1
       const a = selectionArea(m, sel)
-      this.remember()
       const out = deleteFaces(m, sel, this.keep)
+      this.remember()
       this.setModel(out.mesh, out.keep)
       this.steps = [...this.steps, { type: 'openTop' }]
       return `Opened the top: ${faces(out.deleted)} removed, ${cm2(a)}. Remesh again to rebuild the triangles.`
@@ -134,9 +139,10 @@ export class Session {
     if (!n) throw new Error('Select faces first.')
     const step: Step = { type: op, picks: structuredClone(this.picks) }
     if (op === 'delete') {
+      if (n === this.selection.length) throw new Error('That would delete every face. Leave some, or open another file.')
       const a = selectionArea(m, this.selection)
-      this.remember()
       const out = deleteFaces(m, this.selection, this.keep)
+      this.remember()
       this.setModel(out.mesh, out.keep)
       this.steps = [...this.steps, step]
       return `Deleted ${faces(n)}, ${cm2(a)}. Remesh again to rebuild the triangles.`
@@ -218,34 +224,40 @@ export class Session {
   async run(recipe: Recipe, from = 0, onProgress?: (step: number, steps: number, pass: number, passes: number) => void): Promise<RunReport> {
     this.need()
     const total = recipe.steps.length
+    this.remember()
     if (from === 0) {
-      this.remember()
       this.setModel(this.opened!, new Uint8Array(this.opened!.indices.length / 3))
       this.steps = []
     }
+    this.running = true
     let ran = 0, remeshed: RemeshOutcome | null = null
-    for (let i = from; i < total; i++) {
-      const step = recipe.steps[i]
-      onProgress?.(i + 1, total, 0, 0)
-      const stop = (reason: string): RunReport => ({
-        ran, total, stoppedAt: i, reason, remeshed,
-        message: `${ran} of ${total - from} steps ran. Step ${i + 1}, ${stepName(step)}: ${reason}`,
-      })
-      try {
-        if (step.type === 'openTop') this.edit('openTop')
-        else if (step.type === 'remesh') remeshed = await this.remesh(step.settings, (p, ps) => onProgress?.(i + 1, total, p, ps))
-        else {
-          const sel = this.applyPicks(step.picks)
-          if (typeof sel === 'string') return stop(sel)
-          if (!sel.some(s => s)) return stop('its picks found no faces: pick again.')
-          this.selection = sel
-          this.picks = structuredClone(step.picks)
-          this.edit(step.type)
-        }
-      } catch (e) { return stop(e instanceof Error ? e.message : String(e)) }
-      ran++
-    }
+    const stop = (i: number, reason: string): RunReport => ({
+      ran, total, stoppedAt: i, reason, remeshed,
+      message: `${ran} of ${total - from} ${total - from === 1 ? 'step' : 'steps'} ran. Step ${i + 1}, ${stepName(recipe.steps[i])}: ${reason}`,
+    })
+    try {
+      for (let i = from; i < total; i++) {
+        const step = recipe.steps[i]
+        onProgress?.(i + 1, total, 0, 0)
+        try {
+          if (step.type === 'openTop') this.edit('openTop')
+          else if (step.type === 'remesh') remeshed = await this.remesh(step.settings, (p, ps) => onProgress?.(i + 1, total, p, ps))
+          else {
+            const sel = this.applyPicks(step.picks)
+            if (typeof sel === 'string') return stop(i, sel)
+            if (!sel.some(x => x)) return stop(i, 'its picks found no faces: pick again.')
+            this.selection = sel
+            this.picks = structuredClone(step.picks)
+            this.edit(step.type)
+            // An edit replaces the model, so an earlier remesh in the run no longer matches it.
+            remeshed = null
+          }
+        } catch (e) { return stop(i, e instanceof Error ? e.message : String(e)) }
+        ran++
+      }
+    } finally { this.running = false }
     const gapNote = Math.abs(recipe.clean.gap - this.gap) > 1e-12 ? ` The recipe closed gaps up to ${recipe.clean.gap} mm; this file was opened with ${this.gap} mm.` : ''
-    return { ran, total, stoppedAt: null, reason: null, remeshed, message: `${from ? `The other ${ran}` : `All ${ran}`} ${ran === 1 ? 'step' : 'steps'} ran.${gapNote}` }
+    const steps = `${ran === 1 ? 'step' : 'steps'}`
+    return { ran, total, stoppedAt: null, reason: null, remeshed, message: `${from ? `The other ${ran} ${steps} ran.` : ran === 1 ? 'The 1 step ran.' : `All ${ran} steps ran.`}${gapNote}` }
   }
 }

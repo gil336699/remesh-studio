@@ -1,7 +1,7 @@
-// From Growth Studio 0.18.1 (MIT, the same author), unchanged.
+// From Growth Studio 0.18.1 (MIT, the same author), with Esc closing it here.
 import { type ReactNode, useEffect, useRef } from 'react'
 
-// A modal dialog that takes focus, keeps Tab inside, and returns focus to where it was opened.
+// A modal dialog that takes focus, keeps Tab inside, closes on Esc, and returns focus to where it was opened.
 export function Modal({ role = 'dialog', labelledBy, describedBy, label, onClose, children }: {
   role?: 'dialog' | 'alertdialog'
   labelledBy?: string
@@ -19,6 +19,7 @@ export function Modal({ role = 'dialog', labelledBy, describedBy, label, onClose
     return () => opener?.focus()
   }, [])
   const trapTab = (event: React.KeyboardEvent) => {
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose(); return }
     if (event.key !== 'Tab' || !card.current) return
     const items = [...card.current.querySelectorAll<HTMLElement>('button, [href], input, select, textarea')]
     if (!items.length) return

@@ -168,7 +168,7 @@ EMSCRIPTEN_KEEPALIVE int rs_remesh(const double* pos, int nv, const uint32_t* id
     pmp_remesh_progress = nullptr;
     if (pmp_remesh_capped)
     {
-        last_error = "The remesh kept adding points past " + std::to_string(max_vertices) + " and was stopped. Try a larger Triangle size, or keep fewer faces.";
+        last_error = "The remesh kept adding points, far past the " + std::to_string(max_vertices) + " this model should need at most, and was stopped. Try a larger Triangle size, or keep fewer faces.";
         return 4;
     }
     mesh.garbage_collection();

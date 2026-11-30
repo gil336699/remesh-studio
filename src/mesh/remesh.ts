@@ -13,10 +13,8 @@ export const ITERATIONS = 10
 export type RemeshSettings = { size: number; sharpAngle: number; keepSharp: boolean; keepRims: boolean; cadBorders?: boolean; guard?: boolean; maxPoints?: number }
 export type RemeshResult = { mesh: Mesh; sources: Int32Array; sharpEdges: number; borderEdges: number; ms: number }
 
-// A safety net: the most points a remesh may reach before the engine stops it. An even mesh at the aim has about one
-// point per a²·√3/2 of surface; the cap allows 8 times that (and never less than 50,000), so only runaway splitting
-// meets it.
-export function maxPointsFor(mesh: Mesh, size: number): number {
+// About how many points an even mesh at this size has: one per a²·√3/2 of surface, a the aim.
+export function evenPoints(mesh: Mesh, size: number): number {
   const P = mesh.positions, I = mesh.indices, aim = size * AIM_SHARE
   let area = 0
   for (let f = 0; f < I.length; f += 3) {
@@ -24,7 +22,14 @@ export function maxPointsFor(mesh: Mesh, size: number): number {
     const u = [P[b] - P[a], P[b + 1] - P[a + 1], P[b + 2] - P[a + 2]], w = [P[c] - P[a], P[c + 1] - P[a + 1], P[c + 2] - P[a + 2]]
     area += Math.hypot(u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]) / 2
   }
-  return Math.max(50_000, Math.ceil(8 * area / (aim * aim * Math.sqrt(3) / 2)) + 2 * P.length / 3)
+  return area / (aim * aim * Math.sqrt(3) / 2)
+}
+
+// A safety net: the most points a remesh may reach before the engine stops it. An even mesh at the aim has about one
+// point per a²·√3/2 of surface; the cap allows 8 times that plus twice the starting points (and never less than
+// 50,000), so only runaway splitting meets it.
+export function maxPointsFor(mesh: Mesh, size: number): number {
+  return Math.max(50_000, Math.ceil(8 * evenPoints(mesh, size)) + 2 * mesh.positions.length / 3)
 }
 
 let engine: Promise<RemeshModule> | null = null
@@ -48,8 +53,16 @@ export function rimCorners(mesh: Mesh, angleDeg: number): number[] {
   return out
 }
 
+// An even mesh with more points than this would run the browser out of memory; such a size is refused at once.
+export const MOST_POINTS = 1_500_000
+
 export async function remesh(mesh: Mesh, s: RemeshSettings, keep: Uint8Array | null = null,
   onProgress?: (pass: number, passes: number) => void): Promise<RemeshResult> {
+  if (!(s.size > 0)) throw new Error('The Triangle size must be more than 0 mm.')
+  const expected = evenPoints(mesh, s.size)
+  if (expected > MOST_POINTS) {
+    throw new Error(`A ${s.size} mm Triangle size would make about ${Math.round(expected * 2).toLocaleString('en-US')} triangles on this model, more than the browser can hold. Use a larger size.`)
+  }
   const m = await loadEngine()
   const nv = mesh.positions.length / 3, nf = mesh.indices.length / 3
   const lock = new Uint8Array(nv)

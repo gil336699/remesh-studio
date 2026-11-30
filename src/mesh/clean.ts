@@ -226,9 +226,11 @@ export function compact(mesh: Mesh): Mesh {
 
 // Where the faces around a point form more than one fan, each extra fan gets its own copy of the point.
 export function splitNonManifoldPoints(mesh: Mesh): { mesh: Mesh; count: number } {
-  const n = mesh.positions.length / 3, F = Array.from(mesh.indices), nf = F.length / 3
+  // The fans are found on the faces as given (F0, with the edge map built from them); the copies are written into F.
+  // Reading F while rewriting it lost edges once an earlier point had been split.
+  const n = mesh.positions.length / 3, F0 = mesh.indices, F = Array.from(F0), nf = F0.length / 3
   const around: number[][] = Array.from({ length: n }, () => [])
-  for (let f = 0; f < nf; f++) for (let k = 0; k < 3; k++) around[F[3 * f + k]].push(f)
+  for (let f = 0; f < nf; f++) for (let k = 0; k < 3; k++) around[F0[3 * f + k]].push(f)
   const { faces } = edgeUse(mesh.indices, n)
   const P = Array.from(mesh.positions)
   let count = 0
@@ -245,10 +247,10 @@ export function splitNonManifoldPoints(mesh: Mesh): { mesh: Mesh; count: number 
       while (stack.length) {
         const f = stack.pop()!
         for (let k = 0; k < 3; k++) {
-          const a = F[3 * f + k], b = F[3 * f + (k + 1) % 3]
+          const a = F0[3 * f + k], b = F0[3 * f + (k + 1) % 3]
           if (a !== v && b !== v) continue
-          const other = faces.get(edgeKey(a, b, n))!
-          if (other.length !== 2) continue
+          const other = faces.get(edgeKey(a, b, n))
+          if (!other || other.length !== 2) continue
           const g = other[0] === f ? other[1] : other[0]
           if (!fan.has(g)) { fan.set(g, id); stack.push(g) }
         }
@@ -257,7 +259,7 @@ export function splitNonManifoldPoints(mesh: Mesh): { mesh: Mesh; count: number 
     if (fans < 2) continue
     const copies = [v]
     for (let i = 1; i < fans; i++) { copies.push(P.length / 3); P.push(P[3 * v], P[3 * v + 1], P[3 * v + 2]) }
-    for (const f of list) for (let k = 0; k < 3; k++) if (F[3 * f + k] === v) F[3 * f + k] = copies[fan.get(f)!]
+    for (const f of list) for (let k = 0; k < 3; k++) if (F0[3 * f + k] === v) F[3 * f + k] = copies[fan.get(f)!]
     count += fans - 1
   }
   return { mesh: { positions: Float64Array.from(P), indices: Uint32Array.from(F) }, count }

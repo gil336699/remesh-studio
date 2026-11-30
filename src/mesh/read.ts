@@ -40,10 +40,11 @@ export function readObj(text: string): Mesh {
   const points: number[] = [], faces: number[] = []
   for (const raw of text.split('\n')) {
     const line = raw.trim()
-    if (line.startsWith('v ')) {
+    // Points and faces; a tab may separate the fields as well as a space.
+    if (/^v\s/.test(line)) {
       const p = line.split(/\s+/)
       points.push(+p[1], +p[2], +p[3])
-    } else if (line.startsWith('f ')) {
+    } else if (/^f\s/.test(line)) {
       const ids = line.split(/\s+/).slice(1).map(t => {
         const i = parseInt(t.split('/')[0], 10)
         return i < 0 ? points.length / 3 + i : i - 1

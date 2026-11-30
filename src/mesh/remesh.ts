@@ -1,0 +1,65 @@
+// The even remesh: copies a mesh into the WebAssembly engine (pmp-library with the thin-wall guard), runs it, and
+// copies the result out. The engine aims at 3/4 of the Triangle size, because pmp splits any edge longer than 4/3 of
+// its aim: then no edge comes out much longer than the Triangle size, which is also Growth Studio's split length.
+import createRemeshEngine, { type RemeshModule } from '../engine/remesh.mjs'
+import { rimLoops } from './clean'
+import type { Mesh } from './types'
+
+export const AIM_SHARE = 0.75
+export const SHARP_DEFAULT = 30
+export const SHARP_RANGE: [number, number] = [10, 60]
+export const ITERATIONS = 10
+
+export type RemeshSettings = { size: number; sharpAngle: number; keepSharp: boolean; keepRims: boolean; guard?: boolean }
+export type RemeshResult = { mesh: Mesh; sources: Int32Array; sharpEdges: number; ms: number }
+
+let engine: Promise<RemeshModule> | null = null
+export const loadEngine = () => (engine ??= createRemeshEngine())
+
+// Rim points where the rim turns more than the angle: corners, locked so the remesh can't cut them off.
+export function rimCorners(mesh: Mesh, angleDeg: number): number[] {
+  const P = mesh.positions, out: number[] = []
+  const cos = Math.cos(angleDeg * Math.PI / 180)
+  for (const loop of rimLoops(mesh)) {
+    const n = loop.length
+    for (let i = 0; i < n; i++) {
+      const a = loop[(i + n - 1) % n], v = loop[i], b = loop[(i + 1) % n]
+      const u = [0, 1, 2].map(k => P[3 * v + k] - P[3 * a + k]), w = [0, 1, 2].map(k => P[3 * b + k] - P[3 * v + k])
+      const lu = Math.hypot(u[0], u[1], u[2]), lw = Math.hypot(w[0], w[1], w[2])
+      if (!lu || !lw) continue
+      // A straight rim keeps its direction (cosine 1); a corner turns it.
+      if ((u[0] * w[0] + u[1] * w[1] + u[2] * w[2]) / (lu * lw) < cos) out.push(v)
+    }
+  }
+  return out
+}
+
+export async function remesh(mesh: Mesh, s: RemeshSettings, keep: Uint8Array | null = null,
+  onProgress?: (pass: number, passes: number) => void): Promise<RemeshResult> {
+  const m = await loadEngine()
+  const nv = mesh.positions.length / 3, nf = mesh.indices.length / 3
+  const lock = new Uint8Array(nv)
+  if (keep) for (let i = 0; i < nv; i++) if (keep[i]) lock[i] |= 1
+  // With rims kept, pmp never moves rim points; their corners are locked too. With rims free, nothing extra.
+  if (s.keepRims) for (const v of rimCorners(mesh, s.sharpAngle)) lock[v] |= 2
+  const pPos = m._malloc(nv * 24), pIdx = m._malloc(nf * 12), pLock = m._malloc(nv)
+  try {
+    m.HEAPF64.set(mesh.positions, pPos / 8)
+    m.HEAPU32.set(mesh.indices, pIdx / 4)
+    m.HEAPU8.set(lock, pLock)
+    m.onProgress = onProgress
+    const t0 = performance.now()
+    const code = m._rs_remesh(pPos, nv, pIdx, nf, pLock, s.keepSharp ? s.sharpAngle : 0, s.size * AIM_SHARE, ITERATIONS, s.guard === false ? 0 : 1)
+    const ms = performance.now() - t0
+    if (code !== 0) throw new Error(m.UTF8ToString(m._rs_error()))
+    const n2 = m._rs_vertex_count(), f2 = m._rs_face_count()
+    // Copies, not views: the engine's memory is reused by the next call.
+    const positions = m.HEAPF64.slice(m._rs_positions() / 8, m._rs_positions() / 8 + n2 * 3)
+    const indices = m.HEAPU32.slice(m._rs_indices() / 4, m._rs_indices() / 4 + f2 * 3)
+    const sources = m.HEAP32.slice(m._rs_sources() / 4, m._rs_sources() / 4 + n2)
+    return { mesh: { positions, indices }, sources, sharpEdges: m._rs_feature_count(), ms }
+  } finally {
+    m.onProgress = undefined
+    m._free(pPos); m._free(pIdx); m._free(pLock)
+  }
+}

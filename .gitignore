@@ -1,0 +1,15 @@
+node_modules/
+dist/
+coverage/
+.DS_Store
+*.log
+*.stl
+!test-fixtures/*.stl
+*.obj
+*.remesh.json
+engine/build/
+.env
+.env.*
+
+# Local test models and QA scripts
+local/

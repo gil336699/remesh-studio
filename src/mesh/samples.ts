@@ -1,0 +1,74 @@
+// Shapes made in code, for the built-in sample and the tests. cadCup is tessellated the way CAD tools export: the
+// bottom a fan from its centre, and each wall one band of long thin triangles from bottom to top, so most triangles are
+// thin, as in Gil's vase base export (49 % thin).
+import type { Mesh } from './types'
+
+// taper: how much wider the top is than the bottom, in mm of radius, as on a flower pot.
+export function cadCup({ radius = 30, height = 60, wall = 0, segments = 64, taper = 0 }: { radius?: number; height?: number; wall?: number; segments?: number; taper?: number }): Mesh {
+  const P: number[] = [], F: number[] = []
+  const ring = (r: number, z: number) => {
+    const start = P.length / 3
+    for (let i = 0; i < segments; i++) {
+      const t = (2 * Math.PI * i) / segments
+      P.push(r * Math.cos(t), r * Math.sin(t), z)
+    }
+    return start
+  }
+  const point = (x: number, y: number, z: number) => { P.push(x, y, z); return P.length / 3 - 1 }
+  // A band between two rings; flip turns its faces the other way.
+  const band = (lo: number, hi: number, flip: boolean) => {
+    for (let i = 0; i < segments; i++) {
+      const j = (i + 1) % segments, a = lo + i, b = lo + j, c = hi + j, d = hi + i
+      if (flip) F.push(a, c, b, a, d, c); else F.push(a, b, c, a, c, d)
+    }
+  }
+  const fan = (centre: number, r: number, flip: boolean) => {
+    for (let i = 0; i < segments; i++) {
+      const j = (i + 1) % segments
+      if (flip) F.push(centre, r + i, r + j); else F.push(centre, r + j, r + i)
+    }
+  }
+  const outBottom = ring(radius, 0), outTop = ring(radius + taper, height)
+  band(outBottom, outTop, false)
+  fan(point(0, 0, 0), outBottom, false)
+  if (wall > 0) {
+    const r2 = radius - wall
+    const inBottom = ring(r2 + taper * wall / height, wall), inTop = ring(r2 + taper, height)
+    band(inBottom, inTop, true)
+    fan(point(0, 0, wall), inBottom, true)
+    band(inTop, outTop, true)  // the top ring joins the two walls, so the cup is a closed solid
+  }
+  return { positions: Float64Array.from(P), indices: Uint32Array.from(F) }
+}
+
+// A flat open square sheet on a grid, w mm across with cells mm-wide cells: its rim has four 90° corners.
+export function openSquareSheet(w = 40, cells = 20): Mesh {
+  const P: number[] = [], F: number[] = []
+  for (let j = 0; j <= cells; j++) for (let i = 0; i <= cells; i++) P.push((w * i) / cells, (w * j) / cells, 0)
+  const id = (i: number, j: number) => j * (cells + 1) + i
+  for (let j = 0; j < cells; j++) for (let i = 0; i < cells; i++) F.push(id(i, j), id(i + 1, j), id(i + 1, j + 1), id(i, j), id(i + 1, j + 1), id(i, j + 1))
+  return { positions: Float64Array.from(P), indices: Uint32Array.from(F) }
+}
+
+// The built-in sample: an open cup 90 mm wide, flaring toward the rim like Gil's vase base, exported CAD-style.
+export function sampleVase(): Mesh {
+  const segments = 72, P: number[] = [], F: number[] = []
+  const profile: [number, number][] = []
+  for (let k = 0; k <= 8; k++) {
+    const z = 40 + (50 * k) / 8, t = k / 8
+    profile.push([30 + 15 * t * t, z])
+  }
+  const rings = [[30, 0] as [number, number], ...profile].map(([r, z]) => {
+    const start = P.length / 3
+    for (let i = 0; i < segments; i++) { const a = (2 * Math.PI * i) / segments; P.push(r * Math.cos(a), r * Math.sin(a), z) }
+    return start
+  })
+  for (let b = 0; b + 1 < rings.length; b++) for (let i = 0; i < segments; i++) {
+    const j = (i + 1) % segments, lo = rings[b], hi = rings[b + 1]
+    F.push(lo + i, lo + j, hi + j, lo + i, hi + j, hi + i)
+  }
+  P.push(0, 0, 0)
+  const c = P.length / 3 - 1
+  for (let i = 0; i < segments; i++) F.push(c, rings[0] + (i + 1) % segments, rings[0] + i)
+  return { positions: Float64Array.from(P), indices: Uint32Array.from(F) }
+}

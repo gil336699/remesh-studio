@@ -1,0 +1,13 @@
+Remesh Studio is released under the MIT License (see LICENSE in the repository).
+It includes, compiled into remesh.wasm or bundled into the app:
+
+pmp-library (Polygon Mesh Processing Library), MIT License
+  Copyright 2011-2023 the Polygon Mesh Processing Library developers
+  https://github.com/pmp-library/pmp-library (commit 6221d8f), with the patch in engine/pmp-remesh.patch.
+
+Eigen, Mozilla Public License 2.0 (headers used unmodified)
+  https://gitlab.com/libeigen/eigen, source of the version used: pmp-library external/eigen-5.0.1
+
+three.js, MIT License, https://github.com/mrdoob/three.js
+React, MIT License, https://github.com/facebook/react
+@react-three/fiber and @react-three/drei, MIT License, https://github.com/pmndrs

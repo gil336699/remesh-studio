@@ -1,0 +1,113 @@
+--- a/src/pmp/algorithms/remeshing.cpp
++++ b/src/pmp/algorithms/remeshing.cpp
+@@ -18,6 +18,11 @@
+ #include "pmp/bounding_box.h"
+ 
+ namespace pmp {
++
++// Remesh Studio: the thin-wall guard (see project_to_reference) and a hook called after each pass.
++bool pmp_remesh_facing_guard = true;
++void (*pmp_remesh_progress)(unsigned int pass, unsigned int passes) = nullptr;
++
+ namespace {
+ 
+ class TriangleKdTree
+@@ -36,6 +41,8 @@
+     };
+ 
+     NearestNeighbor nearest(const Point& p) const;
++    // Scratch patch for the Remesh Studio plan: only faces whose normal agrees with n count.
++    NearestNeighbor nearest_facing(const Point& p, const Point& n) const;
+ 
+ private:
+     using Faces = std::vector<Face>;
+@@ -63,6 +70,8 @@
+ 
+     void nearest_recurse(Node* node, const Point& point,
+                          NearestNeighbor& data) const;
++    void nearest_facing_recurse(Node* node, const Point& point, const Point& n,
++                                NearestNeighbor& data) const;
+ 
+     Node* root_;
+     std::vector<std::array<Point, 3>> face_points_;
+@@ -207,6 +216,53 @@
+     return data;
+ }
+ 
++TriangleKdTree::NearestNeighbor TriangleKdTree::nearest_facing(const Point& p, const Point& n) const
++{
++    NearestNeighbor data;
++    data.dist = std::numeric_limits<Scalar>::max();
++    nearest_facing_recurse(root_, p, n, data);
++    return data;
++}
++
++void TriangleKdTree::nearest_facing_recurse(Node* node, const Point& point, const Point& qn,
++                                            NearestNeighbor& data) const
++{
++    if (!node->left_child)
++    {
++        for (const auto& f : *node->faces)
++        {
++            const auto& pos = face_points_[f.idx()];
++            const Point fn = cross(pos[1] - pos[0], pos[2] - pos[0]);
++            if (dot(fn, qn) <= 0)
++                continue;
++            Point n;
++            auto d = dist_point_triangle(point, pos[0], pos[1], pos[2], n);
++            if (d < data.dist)
++            {
++                data.dist = d;
++                data.face = f;
++                data.nearest = n;
++            }
++        }
++    }
++    else
++    {
++        const Scalar dist = point[node->axis] - node->split;
++        if (dist <= 0.0)
++        {
++            nearest_facing_recurse(node->left_child, point, qn, data);
++            if (fabs(dist) < data.dist)
++                nearest_facing_recurse(node->right_child, point, qn, data);
++        }
++        else
++        {
++            nearest_facing_recurse(node->right_child, point, qn, data);
++            if (fabs(dist) < data.dist)
++                nearest_facing_recurse(node->left_child, point, qn, data);
++        }
++    }
++}
++
+ void TriangleKdTree::nearest_recurse(Node* node, const Point& point,
+                                      NearestNeighbor& data) const
+ {
+@@ -347,6 +403,9 @@
+         flip_edges();
+ 
+         tangential_smoothing(5);
++
++        if (pmp_remesh_progress)
++            pmp_remesh_progress(i + 1, iterations);
+     }
+ 
+     remove_caps();
+@@ -597,6 +656,16 @@
+ 
+     // find closest triangle of reference mesh
+     auto nn = kd_tree_->nearest(points_[v]);
++    if (pmp_remesh_facing_guard)
++    {
++        const Point qn = vertex_normal(mesh_, v);
++        auto facing = kd_tree_->nearest_facing(points_[v], qn);
++        // Take the facing triangle only when it is within half a target edge of the nearest one, so a
++        // point never jumps across the model to a far face that happens to face the same way.
++        if (facing.dist < std::numeric_limits<Scalar>::max() &&
++            facing.dist - nn.dist < 0.5 * vsizing_[v])
++            nn = facing;
++    }
+     const Point p = nn.nearest;
+     const Face f = nn.face;
+ 

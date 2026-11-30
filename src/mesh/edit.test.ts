@@ -74,6 +74,14 @@ describe('runaway safety net', () => {
     const m = cup()
     await expect(remesh(m, { size: 2, sharpAngle: 30, keepSharp: true, keepRims: true, maxPoints: 500 })).rejects.toThrow(/kept adding points past 500/)
   })
+  it('counts points after each pass, not at the peak while splitting long CAD slivers (fails if checked while splitting)', async () => {
+    // A tapered CAD cup whose walls are 110 mm slivers: splitting them first makes many more points than the end.
+    const m = clean(cadCup({ radius: 30, height: 110, wall: 1.2, taper: 5 })).mesh
+    const s = { size: 3, sharpAngle: 30, keepSharp: true, keepRims: true }
+    const free = await remesh(m, { ...s, maxPoints: 10_000_000 })
+    const out = await remesh(m, { ...s, maxPoints: Math.ceil(1.5 * free.mesh.positions.length / 3) })
+    expect(out.mesh.positions.length).toBe(free.mesh.positions.length)
+  }, 30_000)
   it('leaves the cap far above a normal remesh', async () => {
     const m = cup(), out = await remesh(m, { size: 4, sharpAngle: 30, keepSharp: true, keepRims: true })
     expect(out.mesh.positions.length / 3).toBeLessThan(maxPointsFor(m, 4) / 4)

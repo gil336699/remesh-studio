@@ -1,8 +1,8 @@
 diff --git a/src/pmp/algorithms/remeshing.cpp b/src/pmp/algorithms/remeshing.cpp
-index 59040a56..e68cc609 100644
+index 59040a56..297bfce8 100644
 --- a/src/pmp/algorithms/remeshing.cpp
 +++ b/src/pmp/algorithms/remeshing.cpp
-@@ -18,6 +18,14 @@
+@@ -18,6 +18,18 @@
  #include "pmp/bounding_box.h"
  
  namespace pmp {
@@ -10,14 +10,18 @@ index 59040a56..e68cc609 100644
 +// Remesh Studio: the thin-wall guard (see project_to_reference) and a hook called after each pass.
 +bool pmp_remesh_facing_guard = true;
 +void (*pmp_remesh_progress)(unsigned int pass, unsigned int passes) = nullptr;
-+// The most points a remesh may reach; splitting stops there and pmp_remesh_capped is set. 0: no cap.
++// Caps against runaway splitting; reaching one stops the remesh and sets pmp_remesh_capped. 0: no cap.
++// pmp_remesh_max_vertices is checked while splitting, as a memory guard: a CAD file's long slivers are split into
++// many points before short edges are collapsed again, so the count peaks well above the final one within a pass.
++// pmp_remesh_pass_max_vertices is checked after each full pass, when the count is near what it will be.
 +size_t pmp_remesh_max_vertices = 0;
++size_t pmp_remesh_pass_max_vertices = 0;
 +bool pmp_remesh_capped = false;
 +
  namespace {
  
  class TriangleKdTree
-@@ -36,6 +44,8 @@ public:
+@@ -36,6 +48,8 @@ public:
      };
  
      NearestNeighbor nearest(const Point& p) const;
@@ -26,7 +30,7 @@ index 59040a56..e68cc609 100644
  
  private:
      using Faces = std::vector<Face>;
-@@ -63,6 +73,8 @@ private:
+@@ -63,6 +77,8 @@ private:
  
      void nearest_recurse(Node* node, const Point& point,
                           NearestNeighbor& data) const;
@@ -35,7 +39,7 @@ index 59040a56..e68cc609 100644
  
      Node* root_;
      std::vector<std::array<Point, 3>> face_points_;
-@@ -207,6 +219,53 @@ TriangleKdTree::NearestNeighbor TriangleKdTree::nearest(const Point& p) const
+@@ -207,6 +223,53 @@ TriangleKdTree::NearestNeighbor TriangleKdTree::nearest(const Point& p) const
      return data;
  }
  
@@ -89,17 +93,44 @@ index 59040a56..e68cc609 100644
  void TriangleKdTree::nearest_recurse(Node* node, const Point& point,
                                       NearestNeighbor& data) const
  {
-@@ -347,6 +406,9 @@ void Remeshing::uniform_remeshing(Scalar edge_length, unsigned int iterations,
+@@ -347,6 +410,17 @@ void Remeshing::uniform_remeshing(Scalar edge_length, unsigned int iterations,
          flip_edges();
  
          tangential_smoothing(5);
 +
 +        if (pmp_remesh_progress)
 +            pmp_remesh_progress(i + 1, iterations);
++
++        if (pmp_remesh_pass_max_vertices && mesh_.n_vertices() > pmp_remesh_pass_max_vertices)
++        {
++            pmp_remesh_capped = true;
++            break;
++        }
++        if (pmp_remesh_capped)
++            break;
      }
  
      remove_caps();
-@@ -597,6 +659,16 @@ void Remeshing::project_to_reference(Vertex v)
+@@ -424,6 +498,9 @@ void Remeshing::preprocessing()
+     }
+ 
+     // lock feature corners
++    // Remesh Studio: and points marked v:corner (a kink in a sharp line, a rim corner), locked the same way: the point
++    // stays, its edges can still split.
++    auto vcorner = mesh_.get_vertex_property<bool>("v:corner");
+     for (auto v : mesh_.vertices())
+     {
+         if (vfeature_[v])
+@@ -433,7 +510,7 @@ void Remeshing::preprocessing()
+                 if (efeature_[mesh_.edge(h)])
+                     ++c;
+ 
+-            if (c != 2)
++            if (c != 2 || (vcorner && vcorner[v]))
+                 vlocked_[v] = true;
+         }
+     }
+@@ -597,6 +674,16 @@ void Remeshing::project_to_reference(Vertex v)
  
      // find closest triangle of reference mesh
      auto nn = kd_tree_->nearest(points_[v]);
@@ -116,7 +147,15 @@ index 59040a56..e68cc609 100644
      const Point p = nn.nearest;
      const Face f = nn.face;
  
-@@ -653,6 +725,12 @@ void Remeshing::split_long_edges()
+@@ -643,6 +730,7 @@ void Remeshing::split_long_edges()
+     Edge enew;
+     bool ok, is_feature, is_boundary;
+     int i;
++    auto vkept = mesh_.get_vertex_property<bool>("v:kept");
+ 
+     for (ok = false, i = 0; !ok && i < 10; ++i)
+     {
+@@ -653,6 +741,12 @@ void Remeshing::split_long_edges()
              v0 = mesh_.vertex(e, 0);
              v1 = mesh_.vertex(e, 1);
  
@@ -129,16 +168,18 @@ index 59040a56..e68cc609 100644
              if (!elocked_[e] && is_too_long(v0, v1))
              {
                  const Point& p0 = points_[v0];
-@@ -664,6 +742,13 @@ void Remeshing::split_long_edges()
+@@ -664,6 +758,15 @@ void Remeshing::split_long_edges()
                  vnew = mesh_.add_vertex((p0 + p1) * 0.5f);
                  mesh_.split(e, vnew);
  
-+                // Remesh Studio: an edge from the new point to a locked point is locked too, as preprocessing locks
-+                // every edge that touches one. Otherwise the fan around a long kept edge's far corner keeps splitting
-+                // and the mesh grows without end.
-+                for (auto h : mesh_.halfedges(vnew))
-+                    if (vlocked_[mesh_.to_vertex(h)])
-+                        elocked_[mesh_.edge(h)] = true;
++                // Remesh Studio: an edge from the new point to a kept point (v:kept, an unselected point) is locked
++                // too, as preprocessing locks every edge that touches one. Otherwise the fan around a long kept
++                // edge's far corner keeps splitting and the mesh grows without end. Corners are locked without
++                // their edges, so edges to them stay free to split.
++                if (vkept)
++                    for (auto h : mesh_.halfedges(vnew))
++                        if (vkept[mesh_.to_vertex(h)])
++                            elocked_[mesh_.edge(h)] = true;
 +
                  // need normal or sizing for adaptive refinement
                  vnormal_[vnew] = vertex_normal(mesh_, vnew);

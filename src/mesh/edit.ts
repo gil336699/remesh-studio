@@ -87,16 +87,19 @@ export function topFlatArea(m: Mesh, nb = faceNeighbours(m)): number[] | null {
 }
 
 // Delete the selected faces. Points no longer used go, and points left pinched get their own copies. Kept marks
-// follow their faces.
+// and CAD face numbers follow their faces.
 export function deleteFaces(m: Mesh, sel: Uint8Array, keep: Uint8Array): { mesh: Mesh; keep: Uint8Array; deleted: number } {
-  const F: number[] = [], K: number[] = []
+  const F: number[] = [], K: number[] = [], C: number[] = []
   let deleted = 0
   for (let f = 0; f < m.indices.length / 3; f++) {
     if (sel[f]) { deleted++; continue }
     F.push(m.indices[3 * f], m.indices[3 * f + 1], m.indices[3 * f + 2]); K.push(keep[f])
+    if (m.cad) C.push(m.cad[f])
   }
-  const compacted = compact({ positions: m.positions, indices: Uint32Array.from(F) })
-  return { mesh: splitNonManifoldPoints(compacted).mesh, keep: Uint8Array.from(K), deleted }
+  // Both steps keep the order of the faces, so the CAD face numbers still line up.
+  const mesh = splitNonManifoldPoints(compact({ positions: m.positions, indices: Uint32Array.from(F) })).mesh
+  if (m.cad) mesh.cad = Int32Array.from(C)
+  return { mesh, keep: Uint8Array.from(K), deleted }
 }
 
 // The points of kept faces, as the remesh's lock mask.

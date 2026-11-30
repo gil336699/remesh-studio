@@ -1,6 +1,6 @@
 # Remesh Studio
 
-Remesh Studio is a browser app that prepares meshes for [Growth Studio](https://gil336699.github.io/growth-studio/) and for printing. Open an STL or OBJ, and it cleans the mesh, then rebuilds the triangles evenly at a size you choose in millimetres. Sharp edges and open rims stay where they were designed, and a check flags any triangle that reaches across a thin wall. Export STL or OBJ and grow it in Growth Studio. It replaces the remesh step done in Fusion before growing.
+Remesh Studio is a browser app that prepares meshes for [Growth Studio](https://gil336699.github.io/growth-studio/) and for printing. Open an STL, OBJ or STEP file, and it cleans the mesh, then rebuilds the triangles evenly at a size you choose in millimetres. Sharp edges and open rims stay where they were designed, and a check flags any triangle that reaches across a thin wall. Export STL or OBJ and grow it in Growth Studio. Every step is recorded as a recipe you can run again when the CAD file changes. It replaces the remesh step done in Fusion before growing.
 
 **Use it online:** https://gil336699.github.io/remesh-studio/
 
@@ -26,7 +26,7 @@ Each push to `main` builds the app and publishes it to GitHub Pages through `.gi
 The 3D view fills the window, and the controls float above it on glass, as in Growth Studio. The look follows the system's light or dark appearance, and its Reduce transparency and Increase contrast settings.
 
 - **Top left.** The app name, and **?** for shortcuts, the quick start and credits.
-- **Left panel.** The model card: its size, whether it is open or closed, and what Clean did when it opened. **Open STL or OBJ** and **Sample**. Then three steps as tabs: **Edit** (pick faces, delete them, open the top, keep faces as they are, undo), **Remesh** and **Send**.
+- **Left panel.** The model card: its size, whether it is open or closed, and what Clean did when it opened. **Open STL, OBJ or STEP** and **Sample**. Under them the **Recipe**: the steps recorded so far, **Run recipe** and **Save recipe**, with a dot while it has unsaved steps. Then three steps as tabs: **Edit** (pick faces, delete them, open the top, keep faces as they are, undo), **Remesh** and **Send**.
 - **Top of the 3D view.** **Shaded**, **Triangles** and **Quality** views; **Original** shows the model as opened; **Compare** splits the view, the model as opened on the left and the remesh on the right, with a divider you drag (or move with the arrow keys) and one camera for both; **Section** cuts the model across, with a slider for where, and draws the cut at real size with a 10 mm bar, flagged spots in red; **Frame** turns the view back.
 - **Bottom.** **Remesh** (Space), its progress and **Stop**, and the status.
 - **Right panel.** **Mesh**: the numbers before and after, and a chart of the smallest angle in each triangle. **Growth Studio**: the split length, the range Growth Studio allows for this model, and the triangle count against the 30,000 where Growth Studio slows down.
@@ -41,12 +41,13 @@ On tablets the 3D view sits on top with the panels below; on phones everything i
 
 ## Workflow
 
-1. **Open** an STL (binary or ASCII) or OBJ. Neither format has units, so numbers are read as millimetres. Drop a file on the window, or try the sample.
+1. **Open** an STL (binary or ASCII), OBJ or STEP file. STL and OBJ have no units, so their numbers are read as millimetres; STEP is converted to millimetres. Each triangle of a STEP file remembers its CAD face. Drop a file on the window, or try the sample.
 2. **Clean** runs by itself: corners that repeat are welded; hairline gaps narrower than 0.05 mm are closed; closed bodies that touch along an edge are separated; faces are turned to agree, and outward on a closed shape. The model card says what it did.
-3. **Edit**, if needed. **Brush** paints faces under the pointer (`[` and `]` size it); **Flat area** picks every face in one flat region; **Grow**, **Shrink**, **Invert** and **Clear** change the selection. **Delete** removes the selected faces, and **Open the top** removes the highest flat area facing up, which opens a closed CAD pot or cup. **Keep as it is** marks faces the remesh will leave exactly as they are (purple); **Remesh it** unmarks them. Every edit can be undone, up to 50 steps.
+3. **Edit**, if needed. **Brush** paints faces under the pointer (`[` and `]` size it); **Flat area** picks every face in one flat region; **CAD face** (STEP files) picks a whole face as designed in CAD; **Grow**, **Shrink**, **Invert** and **Clear** change the selection. **Delete** removes the selected faces, and **Open the top** removes the highest flat area facing up, which opens a closed CAD pot or cup. **Keep as it is** marks faces the remesh will leave exactly as they are (purple); **Remesh it** unmarks them. Every edit can be undone, up to 50 steps.
 4. **Remesh** at a **Triangle size** in mm, keeping **Sharp edges** (bending more than 30° by default) and **Rims in place**.
 5. **Check** the result: thin triangles show light orange in Quality, flagged triangles dark red, and the right panel gives the numbers. The Check card gives the model's thinnest wall. **Select flagged** picks the model's faces under the flagged triangles, one ring wider, to keep or delete.
-6. **Send**: **Export STL** or **Export OBJ**, at real size, and open it in Growth Studio with Upload STL.
+6. **Save the recipe** (⌘S) as a `.remesh.json` file. When the CAD file changes, open the new version and choose **Run recipe**: the same steps run again from the file as opened. Picks are stored as rules, so they are found again in a changed file: a CAD face by its shape (its centre within 2 % of the model's size and its area within 5 %), a flat area by a point on it and its direction, Open the top by the rule itself. A brush pick is stored as faces and works only on the same file; on a changed file the run stops there and says "pick again", you brush it by hand, and **Run the rest** carries on. Undo goes back to before the run.
+7. **Send**: **Export STL** or **Export OBJ**, at real size, and open it in Growth Studio with Upload STL.
 
 The app asks before opening another model would discard a remesh you haven't exported.
 
@@ -57,6 +58,7 @@ The app asks before opening another model would discard a remesh you haven't exp
 | Triangle size | The longest edge you want. It is also the length at which Growth Studio splits an edge as it grows. The engine aims at ¾ of it, because it splits any edge longer than 4/3 of its aim, so no edge comes out much longer and Growth Studio has almost nothing to split again: 0.1 % of edges on Gil's vase base, against 19 % if both used the same length. The hint gives the range Growth Studio allows for the model: 0.05 to 0.25 of its radius. |
 | Sharp edges, Bending more than | Edges that bend more than the angle stay as lines of edges. Points slide only along them; where lines meet, and where one line kinks, points are fixed. 10° to 60°, 30° by default, as in Growth Studio. |
 | Rims in place | Rim points never move: points are only added or removed along the rim, and rim corners are fixed. |
+| CAD face borders | STEP files only, off by default. Borders between CAD faces stay as lines of edges, even where they bend less than the sharp-edge angle. On Gil's three STEP files they kept nothing the 30° angle missed and added thin triangles where smooth faces meet (490 on the pony beads, against 0 with them off), so turn them on only for a seam you need kept. |
 | Even | One size everywhere, what Growth Studio grows best from. Graded and Stretched come later. |
 
 ## Shortcuts
@@ -64,11 +66,12 @@ The app asks before opening another model would discard a remesh you haven't exp
 | Key | Action |
 | --- | --- |
 | Space | Remesh, or Stop while it runs |
-| O, B, F | Orbit, Brush, Flat area |
+| O, B, F, C | Orbit, Brush, Flat area, CAD face |
 | T | Open the top |
 | Delete | Delete the selected faces |
 | [ and ] | Brush size |
 | ⌘Z, ⇧⌘Z | Undo, redo an edit |
+| ⌘S | Save the recipe |
 | V | Next view: Shaded, Triangles, Quality |
 | G | Original on or off |
 | ? | Shortcuts |
@@ -80,7 +83,9 @@ The remesh is pmp-library's even remesh (Botsch and Kobbelt 2004), compiled to W
 
 That last step takes the nearest place on the original in a straight line. On a wall thinner than the triangles, the nearest place can be the wall's other face, and triangles then bridge the wall: on Gil's flower pot, with a 1.2 mm wall, 2,156 triangles ended up off the surface. Remesh Studio patches pmp so a point only goes to a face that points the same way, and only when that face is at most half the aim farther than the nearest one, so a point can never jump far. With the patch, 18 were left on that pot, all at its saucer's 1–2 mm steps, which are finer than the triangles. After every remesh a check flags such triangles: those facing away from the original face nearest them, or whose centre sits farther from the original than 0.3 mm or 5 % of the Triangle size.
 
-Kept faces have their points locked. When the remesh splits an edge next to a kept face, the new edge to the kept point is locked too; without that, kept faces beside long CAD triangles made the remesh add points without end (on Gil's flower pot it passed 68,000 points and kept going). As a safety net, a remesh that grows past 8 times the points an even mesh would need (and at least 50,000) is stopped with a message, instead of running on.
+STEP files are read by occt-import-js (OpenCascade compiled to WebAssembly) in a worker of its own, loaded only when a STEP file is opened and ended once it has read it. Its facets stay within 0.1 % of the model's size of the true surface and turn at most 14° each, well under the 30° sharp-edge angle. Each CAD face arrives with its own copies of its border points, so they are welded; after Clean each triangle takes the CAD face of the original triangle under its centre.
+
+Kept faces have their points locked, with their edges. When the remesh splits an edge next to a kept face, the new edge to the kept point is locked too; without that, kept faces beside long CAD triangles made the remesh add points without end (on Gil's flower pot it passed 68,000 points and kept going). Corners of sharp lines and rims, and kinks in a sharp line, are locked without their edges, so the edges beside them still split. (0.2.0 locked those too, and left edges up to 10 mm beside the corners of a 40 mm box at a 4 mm size.) As a safety net, a remesh is stopped with a message if it ends a pass with more than 8 times the points an even mesh would need (and at least 50,000), or passes 8 times that while splitting. The count is taken after each pass because splitting a CAD file's long slivers makes far more points before the short edges are collapsed again: on the compost box, over 6 times the final count.
 
 Stop ends the worker and starts a new one with the mesh as it was. The same file and settings always give the same mesh.
 
@@ -95,9 +100,14 @@ Measured in the Code tab's browser (Chromium) on an M1 Max, 30 November 2026:
 | Gil's flower pot, closed, 120 mm, 1.2 mm wall | 5.3 mm | 6,882 triangles, 36 % thin | 21,914 triangles, 3 % thin; 199 flagged at the saucer's steps | 7.0 s, plus 2.5 s for the checks |
 | The same pot after Open the top (196 faces, 9.03 cm²) | 5.3 mm | 6,686 triangles, 2 rims | 21,718 triangles, 3 % thin, 199 flagged | 6.8 s |
 | Then Select flagged and Keep as it is (176 faces) | 5.3 mm | 6,686 triangles | 20,854 triangles, 7 % thin, 175 flagged; kept faces exactly as they were | 6.2 s |
+| Gil's PonyBeads_5x.step, 45 mm, 10 CAD faces (read in 0.3 s) | 1.4 mm | 9,596 triangles, 35 % thin | 18,052 triangles, edges 0.6–1.5 mm, 0 % thin; farthest apart 0.12 mm | 3.3 s |
+| Gil's Compost_box.step, 180 mm, 171 CAD faces in 2 bodies (0.4 s) | 9.6 mm | 3,492 triangles, edges up to 237 mm, 48 % thin | 20,626 triangles, 13 % thin, 801 flagged: 130 of its CAD faces are smaller than one triangle | 5.8 s |
+| Gil's YogaMatHanger_v3.step, 152 mm, 56 CAD faces (0.2 s) | 5.7 mm | 1,748 triangles, 48 % thin | 5,114 triangles, edges 0.7–7.6 mm, 2 % thin, 152 flagged | 1.2 s |
 
 - Details finer than the Triangle size, such as the pot's 1–2 mm saucer steps, are flagged but not fixed. **Keep as it is** leaves such parts exactly as they were, but kept CAD faces keep their long, thin triangles (edges up to 41 mm on the pot), and the triangles beside them are still flagged where they meet: 175 of 199 on the pot. Keeping is best for small flat details; for the saucer, a smaller Triangle size in Graded, planned next, should do better.
-- STEP files, recipes, Voronoi cells and sending straight to Growth Studio come in later versions, as set out in the v1 plan.
+- The STEP reader is 7.6 MB, loaded the first time a STEP file is opened; after that the browser keeps it.
+- A model with details smaller than the triangles, such as the compost box's small CAD faces, keeps many flagged and thin triangles. A smaller Triangle size, or Graded later, does better.
+- Voronoi cells and sending straight to Growth Studio come in later versions, as set out in the v1 plan.
 - Growth Studio 0.18.1 opens STL only, and rebuilds exactly flat areas of 8 or more faces with its own grid, which redoes a remeshed flat bottom. Growth Studio 0.19.0 is planned to read Remesh Studio's OBJ and leave such areas alone.
 - Open files are limited to 200 MB. Large models take seconds: time grows with the number of new triangles.
 
@@ -112,10 +122,12 @@ npm run wasm   # rebuilds src/engine/remesh.wasm; needs Emscripten
 
 - `src/App.tsx`: the workspace and its state.
 - `src/components/`: the 3D view, histogram, tabs, tooltip layer and dialogs.
-- `src/mesh/`: the engine, free of React: reading files (`read.ts`), Clean (`clean.ts`, with Growth Studio's `meshCheck.ts`), the remesh binding (`remesh.ts`), numbers and checks (`quality.ts`), exports (`export.ts`) and the sample shapes (`samples.ts`).
-- `src/worker/`: the mesh worker and its messages.
+- `src/mesh/`: the engine, free of React: reading files (`read.ts`, `step.ts`), Clean (`clean.ts`, with Growth Studio's `meshCheck.ts`), CAD faces (`cad.ts`), editing (`edit.ts`), recipes (`recipe.ts`), the remesh binding (`remesh.ts`), numbers and checks (`quality.ts`), exports (`export.ts`) and the sample shapes (`samples.ts`).
+- `src/worker/`: the mesh worker, its state (`session.ts`, tested without a worker) and messages, and the STEP worker.
+- `test-fixtures/`: STEP test models written by `make_prism_step.py`.
+- `scripts/copy-vendor.mjs`: copies occt-import-js into `public/vendor/` before `dev` and `build`.
 - `src/engine/`: the built WebAssembly engine. `engine/` holds its C++ wrapper (`remesh.cpp`), the patch to pmp-library (`pmp-remesh.patch`) and the build script.
 
 ## License
 
-Remesh Studio is released under the [MIT License](LICENSE). It includes pmp-library (MIT) and Eigen (MPL-2.0, unmodified headers) in its engine, and three.js, React and the pmndrs libraries (MIT); see [THIRD-PARTY-NOTICES.txt](public/THIRD-PARTY-NOTICES.txt).
+Remesh Studio is released under the [MIT License](LICENSE). It includes pmp-library (MIT) and Eigen (MPL-2.0, unmodified headers) in its engine, and three.js, React and the pmndrs libraries (MIT). STEP files are read by occt-import-js 0.0.23 and Open CASCADE Technology 7.6.1 (LGPL-2.1), served unmodified as separate files in `vendor/occt-import-js/` and loaded only for STEP; their exact source is attached to each [release](https://github.com/gil336699/remesh-studio/releases). See [THIRD-PARTY-NOTICES.txt](public/THIRD-PARTY-NOTICES.txt).

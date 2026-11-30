@@ -13,3 +13,6 @@ engine/build/
 
 # Local test models and QA scripts
 local/
+
+# Copied from node_modules by scripts/copy-vendor.mjs
+public/vendor/

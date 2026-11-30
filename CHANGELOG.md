@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0 2026-11-30
+
+Open STEP files, and run your steps again when the CAD file changes.
+
+- **Open STEP.** STEP files open straight from CAD, converted to millimetres, with every triangle remembering its CAD face. Gil's three STEP files read in 0.2–0.4 s. The 7.6 MB reader loads only the first time a STEP file is opened. Before, a STEP file had to be exported to STL first.
+- **CAD face tool** (C) in Edit: one click picks a whole face as designed, such as a box's top.
+- **CAD face borders**, a Keep switch for STEP files, keeps borders between CAD faces as lines of edges even where they bend less than the sharp-edge angle. It is off by default, because on Gil's files it only added thin triangles where smooth faces meet.
+- **Recipes.** Edits and the remesh are recorded as steps. **Save recipe** (⌘S) writes them to a `.remesh.json` file; **Run recipe** runs them again on the open model, such as the next version of the STEP file. CAD faces and flat areas are found again by their shape, so a changed or renumbered file still works. A brush pick on a changed file stops the run and says to pick again; **Run the rest** carries on.
+- **Sharper lines next to corners.** 0.2.0 locked every new edge that reached a locked point, corners included, so sharp lines and rims beside a corner kept edges up to 10 mm long at a 4 mm size. Now only edges to kept faces are locked, and kinks in a sharp line are locked like corners.
+- **Fixed a false stop** on CAD files with long slivers: the runaway safety net counted points in the middle of splitting, when they peak, and stopped Gil's compost box at 9.6 mm. It now counts after each pass; the box finishes in 5.8 s.
+- Singular counts read right ("1 face selected").
+
 ## 0.2.0 2026-11-30
 
 Edit before you remesh, and look closer at the result.

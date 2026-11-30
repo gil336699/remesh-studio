@@ -11,3 +11,13 @@ Eigen, Mozilla Public License 2.0 (headers used unmodified)
 three.js, MIT License, https://github.com/mrdoob/three.js
 React, MIT License, https://github.com/facebook/react
 @react-three/fiber and @react-three/drei, MIT License, https://github.com/pmndrs
+
+Loaded separately, only when a STEP file is opened, as unmodified files in vendor/occt-import-js/:
+
+occt-import-js 0.0.23, GNU Lesser General Public License 2.1 (vendor/occt-import-js/license.occt-import-js.txt)
+  https://github.com/kovacsv/occt-import-js (tag 0.0.23)
+Open CASCADE Technology 7.6.1, GNU Lesser General Public License 2.1 with the Open CASCADE exception
+  (vendor/occt-import-js/license.occt.txt), https://github.com/Open-Cascade-SAS/OCCT (tag V7_6_1)
+  The exact source of both is attached to each Remesh Studio release on GitHub:
+  https://github.com/gil336699/remesh-studio/releases
+  You may replace these files with your own build of the same interface.

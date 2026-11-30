@@ -13,7 +13,7 @@ export function readMeshFile(buffer: ArrayBuffer, name: string): Mesh {
   const lower = name.toLowerCase()
   if (lower.endsWith('.obj')) return readObj(new TextDecoder().decode(buffer))
   if (lower.endsWith('.stl')) return readStl(buffer)
-  throw new ReadError('Open an STL or OBJ file. STEP comes in a later version.')
+  throw new ReadError('Open an STL, OBJ or STEP file.')
 }
 
 export function readStl(buffer: ArrayBuffer): Mesh {
@@ -60,10 +60,11 @@ export function readObj(text: string): Mesh {
 }
 
 // Equal corners become one point; faces with a repeated corner, or the same three points as another face, go.
-export function weldCorners(corners: ArrayLike<number>): Mesh {
+// tags, if given, has one number per triangle (a STEP file's CAD faces); it follows the triangles that stay.
+export function weldCorners(corners: ArrayLike<number>, tags?: ArrayLike<number>): Mesh {
   if (!corners.length) throw new ReadError('No triangles were found in this file.')
   for (let i = 0; i < corners.length; i++) if (!Number.isFinite(corners[i])) throw new ReadError('This file has points with invalid coordinates.')
-  const ids = new Map<string, number>(), P: number[] = [], F: number[] = []
+  const ids = new Map<string, number>(), P: number[] = [], F: number[] = [], T: number[] = []
   const seen = new Set<string>()
   const id = (o: number) => {
     const key = `${corners[o]},${corners[o + 1]},${corners[o + 2]}`
@@ -78,7 +79,10 @@ export function weldCorners(corners: ArrayLike<number>): Mesh {
     if (seen.has(key)) continue
     seen.add(key)
     F.push(a, b, c)
+    if (tags) T.push(tags[o / 9])
   }
   if (!F.length) throw new ReadError('No triangles with area were found in this file.')
-  return { positions: Float64Array.from(P), indices: Uint32Array.from(F) }
+  const mesh: Mesh = { positions: Float64Array.from(P), indices: Uint32Array.from(F) }
+  if (tags) mesh.cad = Int32Array.from(T)
+  return mesh
 }

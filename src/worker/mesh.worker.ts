@@ -1,34 +1,22 @@
-// The mesh worker owns the mesh: it reads and cleans files, edits them, runs the remesh engine and the checks, and
-// writes exports, so the page never waits on them. It holds the model (as opened, then as edited), which faces are
-// selected and which are kept, an undo history of edits, and the latest remesh result. The page keeps copies of the
-// model, the kept faces and the result, so when it stops a remesh by ending this worker, a new one is given them back
-// (the undo history starts again then).
-import { clean } from '../mesh/clean'
-import { brush, centroid, deleteFaces, faceNeighbours, flatArea, grow, invert, keptPoints, selectionArea, shrink, topFlatArea } from '../mesh/edit'
+// The mesh worker owns the mesh: it reads and cleans files, edits them, runs the remesh engine, the checks and
+// recipes, and writes exports, so the page never waits on them. The state lives in a Session (session.ts). The page
+// keeps copies of what it needs, so when it stops a remesh by ending this worker, a new one is given them back.
 import { exportObj, exportStl } from '../mesh/export'
-import { backDistance, FaceGrid, faceNormal, measure, sectionX, smallestAngles, THIN_DEG, thinnestWall, wallCheck } from '../mesh/quality'
-import { readMeshFile } from '../mesh/read'
-import { remesh } from '../mesh/remesh'
-import { sampleVase } from '../mesh/samples'
+import { fnv, meshHash } from '../mesh/hash'
 import { edgeUse } from '../mesh/meshCheck'
+import { faceNormal, measure, sectionX, smallestAngles, THIN_DEG, thinnestWall } from '../mesh/quality'
+import { readMeshFile } from '../mesh/read'
+import type { Source } from '../mesh/recipe'
+import { sampleVase } from '../mesh/samples'
 import type { Mesh } from '../mesh/types'
-import type { Reply, Request, ViewMesh, Wall } from './messages'
+import type { Edited, Remeshed, Reply, Request, ViewMesh } from './messages'
+import { Session, type RemeshOutcome } from './session'
 
-type State = { model: Mesh; keep: Uint8Array }
-let model: Mesh | null = null
-let keep: Uint8Array = new Uint8Array(0)
-let selection: Uint8Array = new Uint8Array(0)
-let neighbours: number[][] | null = null
-let history: State[] = []
-let future: State[] = []
-let result: Mesh | null = null
-let resultFlagged = new Set<number>()
-let resultSize = 0
+const session = new Session()
 let sharpAngle = 30
 
 const post = (reply: Reply, transfer: Transferable[] = []) => (self as unknown as Worker).postMessage(reply, transfer)
-const copy = (m: Mesh): Mesh => ({ positions: m.positions.slice(), indices: m.indices.slice() })
-const nb = () => (neighbours ??= faceNeighbours(model!))
+const copy = (m: Mesh): Mesh => ({ positions: m.positions.slice(), indices: m.indices.slice(), ...(m.cad ? { cad: m.cad.slice() } : {}) })
 
 function view(m: Mesh, flagged: Iterable<number> = []): ViewMesh {
   const P = m.positions, n = P.length / 3
@@ -50,129 +38,77 @@ function view(m: Mesh, flagged: Iterable<number> = []): ViewMesh {
   return { positions: Float32Array.from(P), indices: m.indices.slice(), sharp: Float32Array.from(sharp), rims: Float32Array.from(rims), flags }
 }
 const transferOf = (v: ViewMesh) => [v.positions.buffer, v.indices.buffer, v.sharp.buffer, v.rims.buffer, v.flags.buffer]
-const wallOf = (m: Mesh): Wall => thinnestWall(m)
 
-function setModel(m: Mesh, k: Uint8Array) {
-  model = m; keep = k; selection = new Uint8Array(m.indices.length / 3); neighbours = null
-  result = null; resultFlagged = new Set()
+function opened(id: number, name: string, mesh: Mesh, source: Source, gap: number, extra: { cadFaces: number; bodies: number; readMs: number | null }) {
+  const report = session.open(mesh, source, gap)
+  const m = session.model!, v = view(m)
+  post({ type: 'opened', id, name, report, measure: measure(m, sharpAngle), view: v, original: copy(m), wall: thinnestWall(m), source, ...extra }, transferOf(v))
 }
 
-function opened(id: number, name: string, mesh: Mesh, gap: number) {
-  const { mesh: cleaned, report } = clean(mesh, gap)
-  setModel(cleaned, new Uint8Array(cleaned.indices.length / 3))
-  history = []; future = []
-  const v = view(cleaned)
-  post({ type: 'opened', id, name, report, measure: measure(cleaned, sharpAngle), view: v, original: copy(cleaned), wall: wallOf(cleaned) }, transferOf(v))
+function editedReply(id: number, message: string): [Edited, Transferable[]] {
+  const m = session.model!, v = view(m)
+  return [{
+    type: 'edited', id, measure: measure(m, sharpAngle), view: v, original: copy(m), keep: session.keep.slice(), selection: session.selection.slice(),
+    message, canUndo: session.history.length > 0, canRedo: session.future.length > 0, wall: thinnestWall(m), steps: structuredClone(session.steps),
+  }, transferOf(v)]
 }
 
-function edited(id: number, message: string) {
-  const v = view(model!)
-  post({
-    type: 'edited', id, measure: measure(model!, sharpAngle), view: v, original: copy(model!), keep: keep.slice(), selection: selection.slice(),
-    message, canUndo: history.length > 0, canRedo: future.length > 0, wall: wallOf(model!),
-  }, transferOf(v))
+function remeshedReply(id: number, r: RemeshOutcome, size: number): [Remeshed, Transferable[]] {
+  const v = view(r.out.mesh, r.check.flagged)
+  return [{
+    type: 'remeshed', id, measure: measure(r.out.mesh, sharpAngle), view: v, result: copy(r.out.mesh), ms: r.out.ms,
+    check: { facingAway: r.check.facingAway, far: r.check.far, maxGap: r.check.maxGap, limit: r.check.limit, back: r.back }, size, steps: structuredClone(session.steps),
+  }, transferOf(v)]
 }
-
-const remember = () => { history.push({ model: model!, keep }); if (history.length > 50) history.shift(); future = [] }
-const count = (s: Uint8Array) => s.reduce((a, b) => a + b, 0)
-const area = (a: number) => `${(a / 100).toLocaleString('en-US', { maximumFractionDigits: a < 1000 ? 2 : 1 })} cm²`
 
 self.onmessage = async (event: MessageEvent<Request>) => {
   const req = event.data
   try {
-    if (req.type === 'open') { sharpAngle = req.sharpAngle; opened(req.id, req.name, readMeshFile(req.buffer, req.name), req.gap) }
-    else if (req.type === 'sample') { sharpAngle = req.sharpAngle; opened(req.id, 'Sample vase.stl', sampleVase(), req.gap) }
-    else if (req.type === 'restore') {
-      setModel(req.original, req.keep); result = req.result; sharpAngle = req.sharpAngle; resultSize = req.size
-      history = []; future = []
+    if (req.type === 'open') {
+      sharpAngle = req.sharpAngle
+      const kind = req.name.toLowerCase().endsWith('.obj') ? 'obj' : 'stl'
+      const source: Source = { name: req.name, kind, bytes: req.buffer.byteLength, hash: fnv(new Uint8Array(req.buffer)), units: 'mm' }
+      opened(req.id, req.name, readMeshFile(req.buffer, req.name), source, req.gap, { cadFaces: 0, bodies: 0, readMs: null })
+    } else if (req.type === 'openStep') {
+      sharpAngle = req.sharpAngle
+      opened(req.id, req.name, req.read.mesh, req.read.source, req.gap, { cadFaces: req.read.cadFaces, bodies: req.read.bodies, readMs: req.read.ms })
+    } else if (req.type === 'sample') {
+      sharpAngle = req.sharpAngle
+      const mesh = sampleVase()
+      opened(req.id, 'Sample vase.stl', mesh, { name: 'Sample vase.stl', kind: 'sample', bytes: 0, hash: meshHash(mesh), units: 'mm' }, req.gap, { cadFaces: 0, bodies: 0, readMs: null })
+    } else if (req.type === 'restore') {
+      sharpAngle = req.sharpAngle
+      session.restore({ opened: req.opened, model: req.original, result: req.result, keep: req.keep, steps: req.steps, size: req.size, source: req.source, gap: req.gap })
       post({ type: 'done', id: req.id })
     } else if (req.type === 'select') {
-      if (!model) throw new Error('Open a model first.')
-      const n = model.indices.length / 3
-      if (req.op === 'brush') selection = brush(model, selection, req.point!, req.radius!, req.add !== false)
-      else if (req.op === 'flat') {
-        const next = req.add === false ? selection : selection.slice()
-        for (const f of flatArea(model, req.face!, nb())) next[f] = req.add === false ? 0 : 1
-        selection = next
-      } else if (req.op === 'grow') selection = grow(model, selection, nb())
-      else if (req.op === 'shrink') selection = shrink(model, selection, nb())
-      else if (req.op === 'invert') selection = invert(selection)
-      else if (req.op === 'clear') selection = new Uint8Array(n)
-      else if (req.op === 'flagged') {
-        // The model's faces under the flagged triangles of the last remesh, one ring wider.
-        if (!result || !resultFlagged.size) throw new Error('Nothing is flagged.')
-        const grid = new FaceGrid(model)
-        const next = new Uint8Array(n)
-        for (const f of resultFlagged) { const hit = grid.nearest(centroid(result, f)); if (hit.face >= 0) next[hit.face] = 1 }
-        selection = grow(model, next, nb())
-      }
-      post({ type: 'selection', id: req.id, selection: selection.slice(), count: count(selection), area: selectionArea(model, selection) })
-    } else if (req.type === 'edit') {
-      if (!model) throw new Error('Open a model first.')
-      if (req.op === 'openTop') {
-        const top = topFlatArea(model, nb())
-        if (!top) throw new Error('No flat top facing up was found. Use Brush or Flat area to pick the faces.')
-        const sel = new Uint8Array(model.indices.length / 3)
-        for (const f of top) sel[f] = 1
-        const a = selectionArea(model, sel)
-        remember()
-        const out = deleteFaces(model, sel, keep)
-        setModel(out.mesh, out.keep)
-        edited(req.id, `Opened the top: ${out.deleted.toLocaleString('en-US')} faces removed, ${area(a)}. Remesh again to rebuild the triangles.`)
-      } else if (req.op === 'delete') {
-        const n = count(selection)
-        if (!n) throw new Error('Select faces first.')
-        const a = selectionArea(model, selection)
-        remember()
-        const out = deleteFaces(model, selection, keep)
-        setModel(out.mesh, out.keep)
-        edited(req.id, `Deleted ${n.toLocaleString('en-US')} faces, ${area(a)}. Remesh again to rebuild the triangles.`)
-      } else {
-        const n = count(selection)
-        if (!n) throw new Error('Select faces first.')
-        remember()
-        const next = keep.slice()
-        selection.forEach((s, f) => { if (s) next[f] = req.op === 'keep' ? 1 : 0 })
-        const sel = selection
-        setModel(model, next)
-        selection = req.op === 'keep' ? new Uint8Array(sel.length) : sel
-        edited(req.id, req.op === 'keep' ? `${n.toLocaleString('en-US')} faces will be kept as they are when you remesh.` : `${n.toLocaleString('en-US')} faces will be remeshed again.`)
-      }
-    } else if (req.type === 'undo' || req.type === 'redo') {
-      const from = req.type === 'undo' ? history : future, to = req.type === 'undo' ? future : history
-      const state = from.pop()
-      if (!state) throw new Error(req.type === 'undo' ? 'Nothing to undo.' : 'Nothing to redo.')
-      to.push({ model: model!, keep })
-      setModel(state.model, state.keep)
-      edited(req.id, req.type === 'undo' ? 'Undone.' : 'Redone.')
+      const s = session.select(req.op, req)
+      post({ type: 'selection', id: req.id, selection: s.selection.slice(), count: s.count, area: s.area })
+    } else if (req.type === 'edit' || req.type === 'undo' || req.type === 'redo') {
+      const message = req.type === 'edit' ? session.edit(req.op) : session.undo(req.type === 'redo')
+      post(...editedReply(req.id, message))
     } else if (req.type === 'section') {
-      if (!model) throw new Error('Open a model first.')
-      const original = sectionX(model, req.offset)
-      const cut = result ? sectionX(result, req.offset, resultFlagged) : null
+      if (!session.model) throw new Error('Open a model first.')
+      const original = sectionX(session.model, req.offset)
+      const cut = session.result ? sectionX(session.result, req.offset, session.resultFlagged) : null
       post({ type: 'section', id: req.id, original, result: cut }, cut ? [original.buffer, cut.buffer] : [original.buffer])
     } else if (req.type === 'remesh') {
-      if (!model) throw new Error('Open a model first.')
       sharpAngle = req.settings.sharpAngle
-      const out = await remesh(model, req.settings, keptPoints(model, keep), (pass, passes) => post({ type: 'progress', id: req.id, pass, passes }))
-      const check = wallCheck(model, out.mesh, req.settings.size)
-      const back = backDistance(model, out.mesh)
-      result = out.mesh
-      resultFlagged = new Set(check.flagged)
-      resultSize = req.settings.size
-      const v = view(out.mesh, check.flagged)
-      post({
-        type: 'remeshed', id: req.id, measure: measure(out.mesh, sharpAngle), view: v, result: copy(out.mesh), ms: out.ms,
-        check: { facingAway: check.facingAway, far: check.far, maxGap: check.maxGap, limit: check.limit, back }, size: req.settings.size,
-      }, transferOf(v))
+      const r = await session.remesh(req.settings, (pass, passes) => post({ type: 'progress', id: req.id, pass, passes }))
+      post(...remeshedReply(req.id, r, req.settings.size))
+    } else if (req.type === 'run') {
+      const report = await session.run(req.recipe, req.from, (step, steps, pass, passes) => post({ type: 'progress', id: req.id, pass, passes, step, steps }))
+      const [edited, t1] = editedReply(req.id, report.message)
+      const last = report.remeshed && session.result ? remeshedReply(req.id, report.remeshed, session.resultSize) : null
+      post({ type: 'ran', id: req.id, edited, remeshed: last ? last[0] : null, ran: report.ran, total: report.total, stoppedAt: report.stoppedAt, message: report.message }, [...t1, ...(last ? last[1] : [])])
     } else if (req.type === 'export') {
-      const mesh = result ?? model
+      const mesh = session.result ?? session.model
       if (!mesh) throw new Error('Open a model first.')
-      const base = req.name.replace(/\.(stl|obj)$/i, '') + (result ? ' remeshed' : '')
+      const base = req.name.replace(/\.(stl|obj|step|stp)$/i, '') + (session.result ? ' remeshed' : '')
       if (req.format === 'stl') {
         const data = exportStl(mesh, base)
         post({ type: 'exported', id: req.id, data, filename: `${base}.stl` }, [data])
       } else {
-        post({ type: 'exported', id: req.id, data: exportObj(mesh, { version: req.version, splitLength: result ? resultSize : null }), filename: `${base}.obj` })
+        post({ type: 'exported', id: req.id, data: exportObj(mesh, { version: req.version, splitLength: session.result ? session.resultSize : null }), filename: `${base}.obj` })
       }
     }
   } catch (error) {

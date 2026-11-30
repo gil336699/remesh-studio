@@ -498,3 +498,6 @@ label.switch-row > span { display: block; }
 /* Section: the cut drawn in mm, floating at the lower right of the view. */
 .section-inset { align-self: flex-end; margin: 0; padding: 10px 12px; border-radius: var(--r-panel); pointer-events: auto; }
 .section-inset figcaption { max-width: 260px; margin-top: 4px; }
+
+/* The recipe line in the model card. */
+.recipe-head { margin-top: 10px; }

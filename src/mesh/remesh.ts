@@ -10,8 +10,8 @@ export const SHARP_DEFAULT = 30
 export const SHARP_RANGE: [number, number] = [10, 60]
 export const ITERATIONS = 10
 
-export type RemeshSettings = { size: number; sharpAngle: number; keepSharp: boolean; keepRims: boolean; guard?: boolean; maxPoints?: number }
-export type RemeshResult = { mesh: Mesh; sources: Int32Array; sharpEdges: number; ms: number }
+export type RemeshSettings = { size: number; sharpAngle: number; keepSharp: boolean; keepRims: boolean; cadBorders?: boolean; guard?: boolean; maxPoints?: number }
+export type RemeshResult = { mesh: Mesh; sources: Int32Array; sharpEdges: number; borderEdges: number; ms: number }
 
 // A safety net: the most points a remesh may reach before the engine stops it. An even mesh at the aim has about one
 // point per a²·√3/2 of surface; the cap allows 8 times that (and never less than 50,000), so only runaway splitting
@@ -56,14 +56,18 @@ export async function remesh(mesh: Mesh, s: RemeshSettings, keep: Uint8Array | n
   if (keep) for (let i = 0; i < nv; i++) if (keep[i]) lock[i] |= 1
   // With rims kept, pmp never moves rim points; their corners are locked too. With rims free, nothing extra.
   if (s.keepRims) for (const v of rimCorners(mesh, s.sharpAngle)) lock[v] |= 2
-  const pPos = m._malloc(nv * 24), pIdx = m._malloc(nf * 12), pLock = m._malloc(nv)
+  // CAD face borders, for STEP files, only when turned on: on Gil's STEP files they kept no designed edge the sharp-edge
+  // angle missed, and added thin triangles where smooth CAD faces meet (490 on PonyBeads_5x, against 0 without).
+  const cad = mesh.cad && s.cadBorders === true ? mesh.cad : null
+  const pPos = m._malloc(nv * 24), pIdx = m._malloc(nf * 12), pLock = m._malloc(nv), pCad = cad ? m._malloc(nf * 4) : 0
   try {
     m.HEAPF64.set(mesh.positions, pPos / 8)
     m.HEAPU32.set(mesh.indices, pIdx / 4)
     m.HEAPU8.set(lock, pLock)
+    if (cad) m.HEAP32.set(cad, pCad / 4)
     m.onProgress = onProgress
     const t0 = performance.now()
-    const code = m._rs_remesh(pPos, nv, pIdx, nf, pLock, s.keepSharp ? s.sharpAngle : 0, s.size * AIM_SHARE, ITERATIONS, s.guard === false ? 0 : 1, s.maxPoints ?? maxPointsFor(mesh, s.size))
+    const code = m._rs_remesh(pPos, nv, pIdx, nf, pLock, s.keepSharp ? s.sharpAngle : 0, s.size * AIM_SHARE, ITERATIONS, s.guard === false ? 0 : 1, s.maxPoints ?? maxPointsFor(mesh, s.size), pCad)
     const ms = performance.now() - t0
     if (code !== 0) throw new Error(m.UTF8ToString(m._rs_error()))
     const n2 = m._rs_vertex_count(), f2 = m._rs_face_count()
@@ -71,9 +75,9 @@ export async function remesh(mesh: Mesh, s: RemeshSettings, keep: Uint8Array | n
     const positions = m.HEAPF64.slice(m._rs_positions() / 8, m._rs_positions() / 8 + n2 * 3)
     const indices = m.HEAPU32.slice(m._rs_indices() / 4, m._rs_indices() / 4 + f2 * 3)
     const sources = m.HEAP32.slice(m._rs_sources() / 4, m._rs_sources() / 4 + n2)
-    return { mesh: { positions, indices }, sources, sharpEdges: m._rs_feature_count(), ms }
+    return { mesh: { positions, indices }, sources, sharpEdges: m._rs_feature_count(), borderEdges: m._rs_border_count(), ms }
   } finally {
     m.onProgress = undefined
-    m._free(pPos); m._free(pIdx); m._free(pLock)
+    m._free(pPos); m._free(pIdx); m._free(pLock); if (pCad) m._free(pCad)
   }
 }

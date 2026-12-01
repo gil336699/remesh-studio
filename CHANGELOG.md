@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.2.0 2026-11-30
+
+Graded and stretched triangles, and a Gap view.
+
+- **Graded**, now live in the Remesh tab: triangles smaller where the surface bends, between a Smallest size and the Largest, so most stay within **Follow curves within** (0.05 mm by default) of the curve. On the yoga hanger it took the flagged triangles from 152 to 1 and the farthest gap from 0.71 to 0.11 mm. The hint gives the range of counts it can make.
+- **Finer, Coarser and Reset size** in the Edit tab paint the selected faces half or twice the size for a Graded remesh, shown in teal and sand. Undoable, kept through deletes, and recorded in recipes.
+- **Stretched**, now live: triangles up to 6 times longer along X, Y or Z, turned by an angle if needed, for cells and patterns that run one way. A blue arrow in the view shows the direction. Sharp edges and rims are kept as found on the model, and kept faces come back exactly. The estimate is within 5 % on four of Gil's five files.
+- **The Gap view** colours each new triangle by how far it sits from the model as opened, in mm, with a legend and the gap under the pointer. Farthest apart in the panel now measures the same way, at edge midpoints and corners as well as centres, so it reads a little higher than in 1.1 (0.073 against 0.049 mm on the sample vase).
+- Recipes record Graded and Stretched, and 1.0 and 1.1 recipes still remesh evenly. OBJ and cell exports say how their triangles were sized.
+- **CAD face borders works again.** Since 1.0, when the engine moved to its own worker so Stop keeps your work, the CAD face numbers weren't passed to it, so the switch did nothing.
+
 ## 1.1.0 2026-11-30
 
 Work to numbers, and remesh fine on CAD slivers.

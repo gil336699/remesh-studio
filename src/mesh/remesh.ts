@@ -80,6 +80,14 @@ const capFor = (m: Mesh, s: RemeshSettings) => s.graded
   ? Math.max(maxPointsFor(m, s.size), Math.min(maxPointsFor(m, smallestSize(s)), MOST_POINTS))
   : maxPointsFor(m, s.size)
 
+// How a remesh sized its triangles, for export headers: null for an even one.
+export function shapeNote(s: RemeshSettings | null): string | null {
+  const mm = (x: number) => `${+x.toFixed(2)} mm`
+  if (s?.graded) return `graded from ${mm(s.graded.minSize)} to ${mm(s.size)}, following curves within ${mm(s.graded.error)}`
+  if (s?.stretch && s.stretch.ratio > 1) return `stretched ${s.stretch.ratio} times along ${s.stretch.axis.toUpperCase()}${s.stretch.angle ? ` turned ${s.stretch.angle}°` : ''}, ${mm(s.size)} across`
+  return null
+}
+
 // The smallest triangle size a remesh can make: the size, or a graded remesh's smallest.
 export const smallestSize = (s: RemeshSettings) => s.graded ? Math.min(s.size, s.graded.minSize) : s.size
 

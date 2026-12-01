@@ -49,6 +49,8 @@ export class Session {
   result: Mesh | null = null
   resultFlagged = new Set<number>()
   resultSize = 0
+  // The settings of the latest remesh, for export headers.
+  resultSettings: RemeshSettings | null = null
   source: Source | null = null
   gap = 0.05
   // The units the file's numbers are taken in; mm unless changed with setUnits.
@@ -257,6 +259,7 @@ export class Session {
     this.result = out.mesh
     this.resultFlagged = new Set(flagged)
     this.resultSize = settings.size
+    this.resultSettings = settings
     // Remeshing again with other settings replaces the last remesh step, so trying sizes doesn't pile up steps.
     const step: Step = { type: 'remesh', settings: { ...settings } }
     this.steps = this.steps[this.steps.length - 1]?.type === 'remesh' ? [...this.steps.slice(0, -1), step] : [...this.steps, step]

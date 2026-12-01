@@ -18,9 +18,10 @@ export function exportStl(m: Mesh, name: string): ArrayBuffer {
   return buffer
 }
 
-export function exportObj(m: Mesh, info: { version: string; splitLength: number | null }): string {
+export function exportObj(m: Mesh, info: { version: string; splitLength: number | null; shape?: string | null }): string {
   const P = m.positions, F = m.indices, out: string[] = []
   out.push(`# Remesh Studio ${info.version}${info.splitLength ? `, split length ${info.splitLength.toFixed(2)} mm` : ''}`)
+  if (info.shape) out.push(`# triangles ${info.shape}`)
   out.push('# units mm, Z up')
   for (let i = 0; i < P.length; i += 3) out.push(`v ${fmt(P[i])} ${fmt(P[i + 1])} ${fmt(P[i + 2])}`)
   for (let f = 0; f < F.length; f += 3) out.push(`f ${F[f] + 1} ${F[f + 1] + 1} ${F[f + 2] + 1}`)

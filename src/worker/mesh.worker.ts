@@ -1,6 +1,7 @@
 // The mesh worker owns the mesh: it reads and cleans files, edits them, runs the remesh engine, the checks and
 // recipes, and writes exports, so the page never waits on them. The state lives in a Session (session.ts). The page
 // keeps copies of what it needs, so when it stops a remesh by ending this worker, a new one is given them back.
+import { shapeNote } from '../mesh/remesh'
 import { engineMessage } from './engineMessage'
 import { scaleAlong, stretchDirection } from '../mesh/stretch'
 import { cellWalls, exportCellsObj, makeCells, type Cells } from '../mesh/cells'
@@ -150,12 +151,12 @@ self.onmessage = async (event: MessageEvent<Request>) => {
         const of = req.of ?? 'result', c = currentCells(of, req.sharpAngle ?? sharpAngle)
         const remeshed = of === 'result' && session.result
         const name = req.name.replace(/\.(stl|obj|step|stp)$/i, '') + (remeshed ? ' remeshed' : '')
-        post({ type: 'exported', id: req.id, data: exportCellsObj(c, { version: req.version, size: remeshed ? session.resultSize : null }), filename: `${name} cells.obj`, cells: c.cells.length })
+        post({ type: 'exported', id: req.id, data: exportCellsObj(c, { version: req.version, size: remeshed ? session.resultSize : null, shape: remeshed ? shapeNote(session.resultSettings) : null }), filename: `${name} cells.obj`, cells: c.cells.length })
       } else if (req.format === 'stl') {
         const data = exportStl(mesh, base)
         post({ type: 'exported', id: req.id, data, filename: `${base}.stl` }, [data])
       } else {
-        post({ type: 'exported', id: req.id, data: exportObj(mesh, { version: req.version, splitLength: session.result ? session.resultSize : null }), filename: `${base}.obj` })
+        post({ type: 'exported', id: req.id, data: exportObj(mesh, { version: req.version, splitLength: session.result ? session.resultSize : null, shape: session.result ? shapeNote(session.resultSettings) : null }), filename: `${base}.obj` })
       }
     }
   } catch (error) {

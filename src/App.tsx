@@ -891,11 +891,13 @@ export default function App() {
         <div><dt><kbd>[</kbd> <kbd>]</kbd></dt><dd>Brush size</dd></div>
         <div><dt><kbd>⌘Z</kbd> <kbd>⇧⌘Z</kbd></dt><dd>Undo, redo an edit</dd></div>
         <div><dt><kbd>⌘S</kbd></dt><dd>Save the recipe</dd></div>
-        <div><dt><kbd>V</kbd></dt><dd>Next view: Shaded, Triangles, Quality, Cells</dd></div>
+        <div><dt><kbd>V</kbd></dt><dd>Next view: Shaded, Triangles, Quality, Cells, Gap</dd></div>
         <div><dt><kbd>G</kbd></dt><dd>Original on or off</dd></div>
         <div><dt><kbd>Esc</kbd></dt><dd>Back to Orbit, or close a dialog</dd></div>
         <div><dt><kbd>?</kbd></dt><dd>This list</dd></div>
       </dl>
+      <h2>Even, Graded, Stretched</h2>
+      <p className="hint"><b>Even</b> makes one size everywhere, what Growth Studio grows best from. <b>Graded</b> makes triangles smaller where the surface bends, between its smallest and largest size, so most stay within the distance you set of its curves; paint Finer or Coarser on faces in the Edit tab to change it there. On CAD files with many small faces it can make more triangles cross. <b>Stretched</b> makes triangles longer along one straight direction, for cells and patterns: the model is squeezed along it, remeshed evenly and stretched back. A direction that turns across the surface, such as a helix, isn’t possible this way. Anything stacked along the direction, such as a saucer’s steps, comes closer while squeezed, so check Quality afterwards. The Gap view shows how far each triangle sits from the model as opened.</p>
       <p className="hint">Remesh Studio {version}. Everything runs in your browser; files stay on your computer. The remesh engine is pmp-library (MIT), with Eigen (MPL-2.0); the view uses three.js (MIT). STEP files are read by occt-import-js and Open CASCADE (LGPL-2.1), loaded separately and only for STEP; their source is on each <a href="https://github.com/gil336699/remesh-studio/releases" data-tip="The releases on GitHub, with the STEP reader’s source attached.">release</a>. See the <a href="THIRD-PARTY-NOTICES.txt" target="_blank" rel="noreferrer" data-tip="Every licence the app includes, in a new tab.">third-party notices</a>.</p>
       <div className="confirm-actions">
         <button type="button" onClick={() => { localStorage.removeItem(QUICK_START_KEY); setQuickStart(true); setHelp(false) }}>Show the quick start</button>

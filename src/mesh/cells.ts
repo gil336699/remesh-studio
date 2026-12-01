@@ -82,9 +82,10 @@ export function makeCells(m: Mesh, sharpAngle: number | null): Cells {
 }
 
 // The cells as an OBJ: one polygon per cell, at real size in mm, only the corners the cells use.
-export function exportCellsObj(c: Cells, info: { version: string; size: number | null }): string {
+export function exportCellsObj(c: Cells, info: { version: string; size: number | null; shape?: string | null }): string {
   const used = new Int32Array(c.points.length / 3).fill(-1), lines: string[] = []
   lines.push(`# Remesh Studio ${info.version} cells${info.size ? ` from a ${info.size.toFixed(2)} mm remesh` : ''}: ${c.cells.length} cells, the dual through the triangles' centres`)
+  if (info.shape) lines.push(`# from triangles ${info.shape}`)
   lines.push('# units mm, Z up')
   const verts: string[] = [], faces: string[] = []
   let n = 0

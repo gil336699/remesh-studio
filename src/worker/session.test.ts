@@ -229,3 +229,42 @@ describe('units before Clean', () => {
     expect(s.report!.points).toBe(right.report!.points)
   })
 })
+
+describe('1.2: painted sizes, Graded and Stretched in recipes', () => {
+  it('paints a CAD face finer, records it, and a saved recipe runs to the same mesh (fails if sizes are ignored)', async () => {
+    const s = await session('prism-a')
+    s.select('cad', { face: topFace(s.model!) }); expect(s.edit('finer')).toMatch(/finer: 2 times smaller/)
+    const graded = { ...SETTINGS, size: 3, graded: { minSize: 0.5, error: 0.05 } }
+    const painted = await s.remesh(graded)
+    const recipe = parseRecipe(JSON.stringify(makeRecipe('test', s.source, s.gap, s.steps)))
+    expect(recipe.steps.map(x => x.type)).toEqual(['finer', 'remesh'])
+    // The painted factor is the session's, not saved in the remesh step.
+    expect(JSON.stringify(recipe.steps[1])).not.toMatch(/factor/)
+    const b = await session('prism-a'), ran = await b.run(recipe)
+    expect(ran.remeshed!.out.mesh.indices.length).toBe(painted.out.mesh.indices.length)
+    // Unpainted, the same remesh makes fewer triangles.
+    const c = await session('prism-a'), plain = await c.remesh(graded)
+    expect(plain.out.mesh.indices.length).toBeLessThan(0.9 * painted.out.mesh.indices.length)
+  }, 60_000)
+  it('carries painted sizes through a delete and an undo', async () => {
+    const s = await session('prism-a')
+    s.select('cad', { face: frontFace(s.model!) }); s.edit('coarser')
+    const before = s.sizes.filter(l => l > 0).length
+    // The selection stays after a size edit, so clear it before picking what to delete.
+    s.select('clear'); s.select('cad', { face: topFace(s.model!) }); s.edit('delete')
+    expect(s.sizes.length).toBe(s.model!.indices.length / 3)
+    expect(s.sizes.filter(l => l > 0).length).toBe(before)
+    s.undo(); s.undo()
+    expect(s.sizes.some(l => l)).toBe(false)
+  })
+  it('reads a 1.1 recipe as an even remesh, and a Stretched step back as it was', () => {
+    const old = makeRecipe('test', null, 0.05, [{ type: 'remesh', settings: SETTINGS }])
+    const r = parseRecipe(JSON.stringify(old)).steps[0]
+    expect(r.type === 'remesh' && !r.settings.graded && !r.settings.stretch).toBe(true)
+    const st = makeRecipe('test', null, 0.05, [{ type: 'remesh', settings: { ...SETTINGS, stretch: { axis: 'y', angle: 30, ratio: 2.5 } } }])
+    const back = parseRecipe(JSON.stringify(st)).steps[0]
+    expect(back.type === 'remesh' && back.settings.stretch).toEqual({ axis: 'y', angle: 30, ratio: 2.5 })
+    const bad = makeRecipe('test', null, 0.05, [{ type: 'remesh', settings: { ...SETTINGS, stretch: { axis: 'w' as 'x', angle: 0, ratio: 3 } } }])
+    expect(() => parseRecipe(JSON.stringify(bad))).toThrow(/Stretched remesh without its direction/)
+  })
+})

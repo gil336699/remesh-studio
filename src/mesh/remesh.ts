@@ -74,6 +74,12 @@ export function rimCorners(mesh: Mesh, angleDeg: number): number[] {
 // An even mesh with more points than this would run the browser out of memory; such a size is refused at once.
 export const MOST_POINTS = 1_500_000
 
+// The cap for a remesh: for a Graded one, as if it were even at its smallest size (few are), but no more than the
+// browser can hold, and never under the cap at its largest.
+const capFor = (m: Mesh, s: RemeshSettings) => s.graded
+  ? Math.max(maxPointsFor(m, s.size), Math.min(maxPointsFor(m, smallestSize(s)), MOST_POINTS))
+  : maxPointsFor(m, s.size)
+
 // The smallest triangle size a remesh can make: the size, or a graded remesh's smallest.
 export const smallestSize = (s: RemeshSettings) => s.graded ? Math.min(s.size, s.graded.minSize) : s.size
 
@@ -114,7 +120,7 @@ export async function remesh(mesh: Mesh, s: RemeshSettings, keep: Uint8Array | n
     m.onProgress = onProgress
     const t0 = performance.now()
     const sharpDeg = pairs ? 0 : s.keepSharp ? s.sharpAngle : 0
-    const code = m._rs_remesh(pPos, nv, pIdx, nf, pLock, sharpDeg, s.size * AIM_SHARE, ITERATIONS, s.guard === false ? 0 : 1, s.maxPoints ?? maxPointsFor(work, smallestSize(s)), pCad)
+    const code = m._rs_remesh(pPos, nv, pIdx, nf, pLock, sharpDeg, s.size * AIM_SHARE, ITERATIONS, s.guard === false ? 0 : 1, s.maxPoints ?? capFor(work, s), pCad)
     const ms = performance.now() - t0
     if (code !== 0) {
       const why = m.UTF8ToString(m._rs_error())

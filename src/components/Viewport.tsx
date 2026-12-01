@@ -13,6 +13,9 @@ export type Pick = { face: number; point: [number, number, number]; kind: 'down'
 // pair also differs without colour (found in the drawing set's grayscale check). Selected faces are blue, kept purple.
 const CLAY = new Color('#e4e0da'), THIN = new Color('#ff9500'), FLAG = new Color('#c4271d')
 const SELECTED = new Color('#3d8bff'), KEPT = new Color('#9b7be0')
+// Painted sizes: finer teal, coarser sand, lighter than selected and kept, which they sit under.
+const FINER = new Color('#5fb7a8'), COARSER = new Color('#d8b46a')
+const ARROW = '#0a6cf0'
 const SHARP = '#0055c4', RIM = '#137038'
 const gapStops = GAP_STOPS.map(([g, c]) => [g, new Color(c)] as const)
 function gapColour(g: number, out: Color) {
@@ -30,10 +33,11 @@ const allowClipping = ({ gl }: { gl: { localClippingEnabled: boolean } }) => { g
 // The camera of the main view, copied each frame by the Compare view behind the split, so both show the same angle.
 const shared = { position: new Vector3(1.55, 1.15, 2.3), quaternion: new Quaternion() }
 
-type ModelProps = { view: ViewMesh; frame: Frame; mode: ViewMode; marks?: Uint8Array | null; clipX?: number | null; cells?: Float32Array | null; onPick?: (p: Pick) => void; onHover?: (face: number | null) => void }
+// marks: bit 1 selected, 2 kept, 4 painted finer, 8 painted coarser. arrow: a stretch direction to draw through the model.
+type ModelProps = { view: ViewMesh; frame: Frame; mode: ViewMode; marks?: Uint8Array | null; clipX?: number | null; cells?: Float32Array | null; onPick?: (p: Pick) => void; onHover?: (face: number | null) => void; arrow?: [number, number, number] | null }
 
 // The model drawn at unit size about its centre, Z up turned to the view's Y up, as Growth Studio does.
-function Model({ view, frame, mode, marks, clipX, cells, onPick, onHover }: ModelProps) {
+function Model({ view, frame, mode, marks, clipX, cells, onPick, onHover, arrow }: ModelProps) {
   const { center, scale } = frame
   // Each triangle gets its own corners, so it can be shaded flat and coloured on its own.
   const geometry = useMemo(() => {
@@ -51,7 +55,7 @@ function Model({ view, frame, mode, marks, clipX, cells, onPick, onHover }: Mode
     const g = new Color()
     for (let f = 0; f < flags.length; f++) {
       const m = marks?.[f] ?? 0
-      const c = m & 1 ? SELECTED : m & 2 ? KEPT : gaps ? gapColour(gaps[f], g) : mode === 'quality' && flags[f] === 2 ? FLAG : mode === 'quality' && flags[f] === 1 ? THIN : CLAY
+      const c = m & 1 ? SELECTED : m & 2 ? KEPT : m & 4 ? FINER : m & 8 ? COARSER : gaps ? gapColour(gaps[f], g) : mode === 'quality' && flags[f] === 2 ? FLAG : mode === 'quality' && flags[f] === 1 ? THIN : CLAY
       for (let k = 0; k < 3; k++) col.setXYZ(3 * f + k, c.r, c.g, c.b)
     }
     col.needsUpdate = true
@@ -95,8 +99,20 @@ function Model({ view, frame, mode, marks, clipX, cells, onPick, onHover }: Mode
       </mesh>}
       {sharp.length > 0 && clipX == null && <Line points={sharp} segments color={SHARP} lineWidth={1.6} raycast={() => null} />}
       {rims.length > 0 && clipX == null && <Line points={rims} segments color={RIM} lineWidth={3.6} raycast={() => null} />}
+      {arrow && <StretchArrow d={arrow} center={center} radius={0.62 / scale} />}
     </group>
   </group>
+}
+
+// The stretch direction: a line beside the model with a head at each end, since a stretch has no sign.
+function StretchArrow({ d, center, radius }: { d: [number, number, number]; center: number[]; radius: number }) {
+  // Any direction square to d, for the heads' barbs.
+  const side = Math.abs(d[2]) < 0.9 ? [d[1], -d[0], 0] : [0, d[2], -d[1]]
+  const l = Math.hypot(side[0], side[1], side[2]) || 1
+  // Beside the model rather than through it, so its walls don't hide it.
+  const at = (t: number, w = 0): [number, number, number] => [0, 1, 2].map(k => center[k] + d[k] * t + side[k] / l * (w + 1.6 * radius)) as [number, number, number]
+  const head = (t: number) => { const back = t - Math.sign(t) * 0.12 * radius; return [at(t), at(back, 0.07 * radius), at(t), at(back, -0.07 * radius)] }
+  return <Line points={[at(-radius), at(radius), ...head(radius), ...head(-radius)]} segments color={ARROW} lineWidth={2.4} raycast={() => null} />
 }
 
 // A lamp that follows the camera, a little above and to its right, so the side facing you is always lit.
@@ -133,13 +149,13 @@ function Follower() {
 export function Viewport(props: {
   view: ViewMesh | null; frame: Frame | null; mode: ViewMode; frameKey: number; orbit: boolean
   marks?: Uint8Array | null; clipX?: number | null; cells?: Float32Array | null; onPick?: (p: Pick) => void
-  onHover?: (face: number | null) => void
+  onHover?: (face: number | null) => void; arrow?: [number, number, number] | null
 }) {
   return <Canvas className="stage-canvas" camera={{ position: [1.55, 1.15, 2.3], fov: 40 }} gl={RENDERER} dpr={[1, 2]} onCreated={allowClipping}
     role="img" aria-label="3D view of the model. Drag to orbit, scroll to zoom.">
     <hemisphereLight args={['#ffffff', '#8b95a3', 1.25]} />
     <Lamp />
-    {props.view && props.frame && <Model view={props.view} frame={props.frame} mode={props.mode} marks={props.marks} clipX={props.clipX} cells={props.cells} onPick={props.onPick} onHover={props.onHover} />}
+    {props.view && props.frame && <Model view={props.view} frame={props.frame} mode={props.mode} marks={props.marks} clipX={props.clipX} cells={props.cells} onPick={props.onPick} onHover={props.onHover} arrow={props.arrow} />}
     <OrbitControls makeDefault enableDamping={false} enabled={props.orbit} />
     <Framer frameKey={props.frameKey} />
   </Canvas>

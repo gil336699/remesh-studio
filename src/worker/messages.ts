@@ -23,7 +23,7 @@ export type Request =
   | { id: number; type: 'open'; name: string; buffer: ArrayBuffer; gap: number; sharpAngle: number }
   | { id: number; type: 'openStep'; name: string; read: StepRead; gap: number; sharpAngle: number }
   | { id: number; type: 'sample'; gap: number; sharpAngle: number }
-  | { id: number; type: 'restore'; unit: Unit; opened: Mesh; original: Mesh; result: Mesh | null; flagged: number[]; keep: Uint8Array; steps: Step[]; source: Source | null; gap: number; sharpAngle: number; size: number }
+  | { id: number; type: 'restore'; unit: Unit; opened: Mesh; original: Mesh; result: Mesh | null; flagged: number[]; keep: Uint8Array; sizes?: Int8Array; steps: Step[]; source: Source | null; gap: number; sharpAngle: number; size: number }
   | { id: number; type: 'select'; op: SelectOp; point?: [number, number, number]; radius?: number; add?: boolean; face?: number }
   | { id: number; type: 'edit'; op: EditOp }
   | { id: number; type: 'undo' | 'redo' }
@@ -48,6 +48,8 @@ export type Selection = { type: 'selection'; id: number; selection: Uint8Array; 
 // After an edit, undo or redo: the edited model, which replaces the remesh result (that no longer matches it).
 export type Edited = {
   type: 'edited'; id: number; measure: Measure; view: ViewMesh; original: Mesh; keep: Uint8Array; selection: Uint8Array
+  // Each face's painted size level (0 none; each step below halves its size in a Graded remesh, above doubles it).
+  sizes: Int8Array
   message: string; canUndo: boolean; canRedo: boolean; wall: Wall; steps: Step[]; unit: Unit
   // Clean's report and the model as opened, which a change of units makes anew.
   report?: CleanReport; opened: Mesh

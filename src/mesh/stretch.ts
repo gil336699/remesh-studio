@@ -69,3 +69,18 @@ export function kinkPoints(m: Mesh, pairs: Uint32Array, angle: number): number[]
   }
   return out
 }
+
+// The surface area once squeezed, for the estimate: a stretched remesh is even on the squeezed model.
+export function squeezedArea(m: Mesh, s: Stretch): number {
+  const P = scaleAlong(m.positions, stretchDirection(s), 1 / s.ratio), F = m.indices
+  let area = 0
+  for (let f = 0; f < F.length; f += 3) {
+    const a = 3 * F[f], b = 3 * F[f + 1], c = 3 * F[f + 2]
+    const u = [P[b] - P[a], P[b + 1] - P[a + 1], P[b + 2] - P[a + 2]], w = [P[c] - P[a], P[c + 1] - P[a + 1], P[c + 2] - P[a + 2]]
+    area += Math.hypot(u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]) / 2
+  }
+  return area
+}
+
+// The axis each axis's angle turns toward, for labels.
+export const TURNS_TOWARD: Record<Axis, Axis> = { x: 'y', y: 'z', z: 'x' }

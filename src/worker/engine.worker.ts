@@ -1,9 +1,7 @@
 // The remesh engine's own worker, started by the mesh worker. Stop ends this worker only, so the mesh worker keeps
 // the model, its edits and its undo history.
-import { remesh, type RemeshSettings } from '../mesh/remesh'
-import type { Mesh } from '../mesh/types'
-
-type In = { mesh: Mesh; settings: RemeshSettings; keep: Uint8Array | null }
+import { remesh } from '../mesh/remesh'
+import type { EngineIn as In } from './engineMessage'
 const post = (m: unknown, t: Transferable[] = []) => (self as unknown as Worker).postMessage(m, t)
 
 self.onmessage = async (e: MessageEvent<In>) => {

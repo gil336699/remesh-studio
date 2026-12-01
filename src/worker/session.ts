@@ -11,13 +11,16 @@ import { backDistance, FaceGrid, faceNormal, gapMap, measure, selfCrossings, wal
 import { UNITS, type Pick, type Recipe, type Source, type Step, type Unit } from '../mesh/recipe'
 import { stepName } from '../mesh/recipe'
 import { checkSize, remesh, type RemeshResult, type RemeshSettings } from '../mesh/remesh'
+import { extendFactors, pointFactors } from '../mesh/sizes'
 import type { Mesh } from '../mesh/types'
 
 type V3 = [number, number, number]
-type State = { model: Mesh; keep: Uint8Array; steps: Step[]; unit: Unit; opened: Mesh; report: CleanReport | null }
+type State = { model: Mesh; keep: Uint8Array; sizes: Int8Array; steps: Step[]; unit: Unit; opened: Mesh; report: CleanReport | null }
 export type SelectArgs = { point?: V3; radius?: number; add?: boolean; face?: number }
 export type SelectOp = 'brush' | 'flat' | 'cad' | 'grow' | 'shrink' | 'invert' | 'clear' | 'flagged'
-export type EditOp = 'delete' | 'keep' | 'unkeep' | 'openTop'
+export type EditOp = 'delete' | 'keep' | 'unkeep' | 'openTop' | 'finer' | 'coarser' | 'resetSize'
+// Painted sizes: each face's level, each step halving (finer, below 0) or doubling (coarser) its size in a Graded remesh.
+export const SIZE_LEVELS = 2
 // retried: the remesh ran away on long CAD triangles, so it split them first and ran again.
 export type RemeshOutcome = { out: RemeshResult; check: ReturnType<typeof wallCheck>; back: number; crossings: number; retried: boolean; settings: RemeshSettings; gaps: Float32Array }
 export type RunReport = { ran: number; total: number; stoppedAt: number | null; reason: string | null; message: string; remeshed: RemeshOutcome | null }
@@ -37,6 +40,7 @@ export class Session {
   model: Mesh | null = null
   opened: Mesh | null = null
   keep: Uint8Array = new Uint8Array(0)
+  sizes: Int8Array = new Int8Array(0)
   selection: Uint8Array = new Uint8Array(0)
   picks: Pick[] = []
   steps: Step[] = []
@@ -59,8 +63,8 @@ export class Session {
   private nb() { return (this.neighbours ??= faceNeighbours(this.model!)) }
   private need() { if (!this.model) throw new Error('Open a model first.'); return this.model }
 
-  setModel(m: Mesh, keep: Uint8Array) {
-    this.model = m; this.keep = keep; this.selection = new Uint8Array(m.indices.length / 3); this.picks = []
+  setModel(m: Mesh, keep: Uint8Array, sizes: Int8Array = new Int8Array(m.indices.length / 3)) {
+    this.model = m; this.keep = keep; this.sizes = sizes; this.selection = new Uint8Array(m.indices.length / 3); this.picks = []
     this.neighbours = null; this.result = null; this.resultFlagged = new Set()
   }
 
@@ -73,8 +77,8 @@ export class Session {
   }
 
   // After Stop: the page gives back what it holds. The undo history starts again.
-  restore(s: { unit: Unit; opened: Mesh; model: Mesh; result: Mesh | null; flagged: number[]; keep: Uint8Array; steps: Step[]; size: number; source: Source | null; gap: number }) {
-    this.setModel(s.model, s.keep)
+  restore(s: { unit: Unit; opened: Mesh; model: Mesh; result: Mesh | null; flagged: number[]; keep: Uint8Array; sizes?: Int8Array; steps: Step[]; size: number; source: Source | null; gap: number }) {
+    this.setModel(s.model, s.keep, s.sizes)
     this.opened = s.opened; this.result = s.result; this.resultFlagged = new Set(s.flagged); this.resultSize = s.size; this.steps = s.steps; this.source = s.source; this.gap = s.gap; this.unit = s.unit
     // The file as read isn't given back; the opened model stands in for it, scaled back to mm.
     this.raw = s.unit === 'mm' ? s.opened : { ...s.opened, positions: s.opened.positions.map(x => x / UNITS[s.unit]) }
@@ -83,7 +87,7 @@ export class Session {
 
   private remember() {
     if (this.running) return
-    this.history.push({ model: this.model!, keep: this.keep, steps: this.steps, unit: this.unit, opened: this.opened!, report: this.report })
+    this.history.push({ model: this.model!, keep: this.keep, sizes: this.sizes, steps: this.steps, unit: this.unit, opened: this.opened!, report: this.report })
     if (this.history.length > 50) this.history.shift()
     this.future = []
   }
@@ -145,7 +149,8 @@ export class Session {
       const a = selectionArea(m, sel)
       const out = deleteFaces(m, sel, this.keep)
       this.remember()
-      this.setModel(out.mesh, out.keep)
+      // deleteFaces keeps the other faces in order, so their painted sizes follow by the same filter.
+      this.setModel(out.mesh, out.keep, this.sizes.filter((_, f) => !sel[f]))
       this.steps = [...this.steps, { type: 'openTop' }]
       return `Opened the top: ${faces(out.deleted)} removed, ${cm2(a)}. Remesh again to rebuild the triangles.`
     }
@@ -155,17 +160,27 @@ export class Session {
     if (op === 'delete') {
       if (n === this.selection.length) throw new Error('That would delete every face. Leave some, or open another file.')
       const a = selectionArea(m, this.selection)
-      const out = deleteFaces(m, this.selection, this.keep)
+      const out = deleteFaces(m, this.selection, this.keep), sel = this.selection
       this.remember()
-      this.setModel(out.mesh, out.keep)
+      this.setModel(out.mesh, out.keep, this.sizes.filter((_, f) => !sel[f]))
       this.steps = [...this.steps, step]
       return `Deleted ${faces(n)}, ${cm2(a)}. Remesh again to rebuild the triangles.`
     }
     this.remember()
-    const next = this.keep.slice()
-    this.selection.forEach((s, f) => { if (s) next[f] = op === 'keep' ? 1 : 0 })
     const sel = this.selection, picks = this.picks
-    this.setModel(m, next)
+    if (op === 'finer' || op === 'coarser' || op === 'resetSize') {
+      const sizes = this.sizes.slice(), d = op === 'finer' ? -1 : 1
+      sel.forEach((s, f) => { if (s) sizes[f] = op === 'resetSize' ? 0 : Math.max(-SIZE_LEVELS, Math.min(SIZE_LEVELS, sizes[f] + d)) })
+      this.sizes = sizes
+      // The selection stays, so a second press goes another step.
+      this.steps = [...this.steps, step]
+      if (op === 'resetSize') return `${faces(n)} back to the size from the curvature.`
+      const level = Math.round(sel.reduce((a, s, f) => a + (s ? sizes[f] : 0), 0) / n)
+      return `${faces(n)} ${op === 'finer' ? 'finer' : 'coarser'}: ${level === 0 ? 'as the curvature sets them' : level < 0 ? `${2 ** -level} times smaller` : `${2 ** level} times larger`} in a Graded remesh, within its smallest and largest size.`
+    }
+    const next = this.keep.slice()
+    sel.forEach((s, f) => { if (s) next[f] = op === 'keep' ? 1 : 0 })
+    this.setModel(m, next, this.sizes)
     if (op === 'unkeep') { this.selection = sel; this.picks = picks }
     this.steps = [...this.steps, step]
     return op === 'keep' ? `${faces(n)} will be kept as ${n === 1 ? 'it is' : 'they are'} when you remesh.` : `${faces(n)} will be remeshed again.`
@@ -194,8 +209,8 @@ export class Session {
     const from = redo ? this.future : this.history, to = redo ? this.history : this.future
     const state = from.pop()
     if (!state) throw new Error(redo ? 'Nothing to redo.' : 'Nothing to undo.')
-    to.push({ model: this.model!, keep: this.keep, steps: this.steps, unit: this.unit, opened: this.opened!, report: this.report })
-    this.setModel(state.model, state.keep)
+    to.push({ model: this.model!, keep: this.keep, sizes: this.sizes, steps: this.steps, unit: this.unit, opened: this.opened!, report: this.report })
+    this.setModel(state.model, state.keep, state.sizes)
     this.steps = state.steps
     this.unit = state.unit; this.opened = state.opened; this.report = state.report
     return redo ? 'Redone.' : 'Undone.'
@@ -210,7 +225,10 @@ export class Session {
       const long = settings.splitLong ? splitLongEdges(m, this.keep, settings.size) : { mesh: m, keep: this.keep }
       const prep = splitKeptEdges(long.mesh, long.keep, settings.size)
       const locked = keptPoints(prep.mesh, prep.keep)
-      return { out: await this.remesher(prep.mesh, settings, locked, (p, ps) => onProgress?.(p, ps, retried)), locked }
+      // Painted sizes count only in a Graded remesh; the splits above add points, which take their neighbours' factor.
+      const painted = settings.graded ? pointFactors(m, this.sizes) : null
+      const run = settings.graded ? { ...settings, graded: { ...settings.graded, factor: painted ? extendFactors(prep.mesh, painted) : null } } : settings
+      return { out: await this.remesher(prep.mesh, run, locked, (p, ps) => onProgress?.(p, ps, retried)), locked }
     }
     let settings = { ...asked }, retried = false, run
     const started = performance.now()

@@ -1,6 +1,8 @@
 // The mesh worker owns the mesh: it reads and cleans files, edits them, runs the remesh engine, the checks and
 // recipes, and writes exports, so the page never waits on them. The state lives in a Session (session.ts). The page
 // keeps copies of what it needs, so when it stops a remesh by ending this worker, a new one is given them back.
+import { engineMessage } from './engineMessage'
+import { scaleAlong, stretchDirection } from '../mesh/stretch'
 import { cellWalls, exportCellsObj, makeCells, type Cells } from '../mesh/cells'
 import { exportObj, exportStl } from '../mesh/export'
 import { fnv, meshHash } from '../mesh/hash'
@@ -27,7 +29,7 @@ const engineRemesh: Remesher = (mesh, settings, keep, onProgress) => new Promise
     else { failPending = null; if (m.type === 'done') resolve(m.result); else reject(new Error(m.message)) }
   }
   engine.onerror = ev => { failPending = null; engine?.terminate(); engine = null; reject(new Error(`The remesh engine stopped: ${ev.message || 'it could not start'}.`)) }
-  engine.postMessage({ mesh: { positions: mesh.positions, indices: mesh.indices }, settings, keep })
+  engine.postMessage(engineMessage(mesh, settings, keep ?? null))
 })
 const session = new Session(engineRemesh)
 let sharpAngle = 30
@@ -44,7 +46,8 @@ function currentCells(of: 'model' | 'result', angle: number | null): Cells {
 const post = (reply: Reply, transfer: Transferable[] = []) => (self as unknown as Worker).postMessage(reply, transfer)
 const copy = (m: Mesh): Mesh => ({ positions: m.positions.slice(), indices: m.indices.slice(), ...(m.cad ? { cad: m.cad.slice() } : {}) })
 
-function view(m: Mesh, flagged: Iterable<number> = []): ViewMesh {
+// thinOf: the mesh whose angles say which triangles are thin, when not m itself (a stretched remesh, squeezed back).
+function view(m: Mesh, flagged: Iterable<number> = [], thinOf: Mesh = m): ViewMesh {
   const P = m.positions, n = P.length / 3
   const { faces } = edgeUse(m.indices, n)
   const cos = Math.cos(sharpAngle * Math.PI / 180)
@@ -60,7 +63,7 @@ function view(m: Mesh, flagged: Iterable<number> = []): ViewMesh {
     }
   }
   const flags = new Uint8Array(m.indices.length / 3)
-  smallestAngles(m).forEach((a, f) => { if (a < THIN_DEG) flags[f] = 1 })
+  smallestAngles(thinOf).forEach((a, f) => { if (a < THIN_DEG) flags[f] = 1 })
   for (const f of flagged) flags[f] = 2
   return { positions: Float32Array.from(P), indices: m.indices.slice(), sharp: Float32Array.from(sharp), rims: Float32Array.from(rims), flags }
 }
@@ -75,15 +78,20 @@ function opened(id: number, name: string, mesh: Mesh, source: Source, gap: numbe
 function editedReply(id: number, message: string): [Edited, Transferable[]] {
   const m = session.model!, v = view(m)
   return [{
-    type: 'edited', id, measure: measure(m, sharpAngle), view: v, original: copy(m), keep: session.keep.slice(), selection: session.selection.slice(),
+    type: 'edited', id, measure: measure(m, sharpAngle), view: v, original: copy(m), keep: session.keep.slice(), sizes: session.sizes.slice(), selection: session.selection.slice(),
     message, canUndo: session.history.length > 0, canRedo: session.future.length > 0, wall: thinnestWall(m), steps: structuredClone(session.steps), unit: session.unit, report: session.report ?? undefined, opened: copy(session.opened!),
   }, transferOf(v)]
 }
 
 function remeshedReply(id: number, r: RemeshOutcome, size: number): [Remeshed, Transferable[]] {
-  const v = { ...view(r.out.mesh, r.check.flagged), gaps: r.gaps.slice() }
+  // Stretched triangles are thin by design; they are judged squeezed back, where the remesh made them even.
+  const st = r.settings.stretch && r.settings.stretch.ratio > 1 ? r.settings.stretch : null
+  const thinOf = st ? { positions: scaleAlong(r.out.mesh.positions, stretchDirection(st), 1 / st.ratio), indices: r.out.mesh.indices } : r.out.mesh
+  const v = { ...view(r.out.mesh, r.check.flagged, thinOf), gaps: r.gaps.slice() }
+  const m = measure(r.out.mesh, sharpAngle)
+  if (st) { const q = measure(thinOf, sharpAngle); m.thinShare = q.thinShare; m.histogram = q.histogram }
   return [{
-    type: 'remeshed', id, measure: measure(r.out.mesh, sharpAngle), view: v, result: copy(r.out.mesh), ms: r.out.ms,
+    type: 'remeshed', id, measure: m, view: v, result: copy(r.out.mesh), ms: r.out.ms,
     check: { flagged: r.check.flagged.length, crossings: r.crossings, facingAway: r.check.facingAway, far: r.check.far, maxGap: r.gaps.reduce((a, g) => Math.max(a, g), 0), limit: r.check.limit, back: r.back }, size, steps: structuredClone(session.steps), retried: r.retried, settings: r.settings,
   }, transferOf(v)]
 }
@@ -105,7 +113,7 @@ self.onmessage = async (event: MessageEvent<Request>) => {
       opened(req.id, 'Sample vase.stl', mesh, { name: 'Sample vase.stl', kind: 'sample', bytes: 0, hash: meshHash(mesh), units: 'mm' }, req.gap, { cadFaces: 0, bodies: 0, readMs: null })
     } else if (req.type === 'restore') {
       sharpAngle = req.sharpAngle
-      session.restore({ unit: req.unit, opened: req.opened, model: req.original, result: req.result, flagged: req.flagged, keep: req.keep, steps: req.steps, size: req.size, source: req.source, gap: req.gap })
+      session.restore({ unit: req.unit, opened: req.opened, model: req.original, result: req.result, flagged: req.flagged, keep: req.keep, sizes: req.sizes, steps: req.steps, size: req.size, source: req.source, gap: req.gap })
       post({ type: 'done', id: req.id })
     } else if (req.type === 'select') {
       const s = session.select(req.op, req)

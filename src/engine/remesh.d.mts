@@ -4,6 +4,8 @@ export type RemeshModule = {
   _malloc(bytes: number): number
   _free(ptr: number): void
   _rs_remesh(pos: number, nv: number, idx: number, nf: number, lock: number, sharpDeg: number, aim: number, iterations: number, guard: number, maxVertices: number, cad: number): number
+  _rs_graded(minAim: number, maxAim: number, error: number, factor: number): void
+  _rs_features(pairs: number, n: number): void
   _rs_vertex_count(): number
   _rs_face_count(): number
   _rs_positions(): number

@@ -4,6 +4,7 @@
 // those only a little, where points meet fixed lines.
 import createRemeshEngine, { type RemeshModule } from '../engine/remesh.mjs'
 import { rimLoops } from './clean'
+import { kinkPoints, scaleAlong, sharpEdgePairs, type Stretch, stretchDirection } from './stretch'
 import type { Mesh } from './types'
 
 export const AIM_SHARE = 0.75
@@ -11,7 +12,11 @@ export const SHARP_DEFAULT = 30
 export const SHARP_RANGE: [number, number] = [10, 60]
 export const ITERATIONS = 10
 
-export type RemeshSettings = { size: number; sharpAngle: number; keepSharp: boolean; keepRims: boolean; cadBorders?: boolean; splitLong?: boolean; guard?: boolean; maxPoints?: number }
+// Graded: pmp's adaptive remesh. Triangles are sized from how much the surface bends, so they stay within error mm of
+// the curve, between minSize and maxSize (size is then maxSize). factor: a painted size factor per point (1 for none).
+export type Graded = { minSize: number; error: number; factor?: Float64Array | null }
+// Stretched: triangles stretch times longer along one direction; size is then the size across it.
+export type RemeshSettings = { graded?: Graded | null; stretch?: Stretch | null; size: number; sharpAngle: number; keepSharp: boolean; keepRims: boolean; cadBorders?: boolean; splitLong?: boolean; guard?: boolean; maxPoints?: number }
 export type RemeshResult = { mesh: Mesh; sources: Int32Array; sharpEdges: number; borderEdges: number; ms: number }
 
 // About how many points an even mesh at this size has: one per a²·√3/2 of surface, a the aim.
@@ -69,9 +74,15 @@ export function rimCorners(mesh: Mesh, angleDeg: number): number[] {
 // An even mesh with more points than this would run the browser out of memory; such a size is refused at once.
 export const MOST_POINTS = 1_500_000
 
+// The smallest triangle size a remesh can make: the size, or a graded remesh's smallest.
+export const smallestSize = (s: RemeshSettings) => s.graded ? Math.min(s.size, s.graded.minSize) : s.size
+
 export async function remesh(mesh: Mesh, s: RemeshSettings, keep: Uint8Array | null = null,
   onProgress?: (pass: number, passes: number, points: number) => void): Promise<RemeshResult> {
-  checkSize(mesh, s.size)
+  const st = s.stretch && s.stretch.ratio > 1 ? s.stretch : null, dir = st ? stretchDirection(st) : null
+  // A stretched remesh works on the model squeezed along the direction, then stretches the result back.
+  const work: Mesh = st && dir ? { ...mesh, positions: scaleAlong(mesh.positions, dir, 1 / st.ratio) } : mesh
+  checkSize(work, s.size)
   const nv = mesh.positions.length / 3, nf = mesh.indices.length / 3
   // pmp locks unselected points only when some point is selected, so with every point kept it would lock none and
   // remesh the kept surface freely.
@@ -79,20 +90,31 @@ export async function remesh(mesh: Mesh, s: RemeshSettings, keep: Uint8Array | n
   const m = await loadEngine()
   const lock = new Uint8Array(nv)
   if (keep) for (let i = 0; i < nv; i++) if (keep[i]) lock[i] |= 1
-  // With rims kept, pmp never moves rim points; their corners are locked too. With rims free, nothing extra.
+  // With rims kept, pmp never moves rim points; their corners are locked too. With rims free, nothing extra. Found on
+  // the model as it is, before any squeeze.
   if (s.keepRims) for (const v of rimCorners(mesh, s.sharpAngle)) lock[v] |= 2
   // CAD face borders, for STEP files, only when turned on: on Gil's STEP files they kept no designed edge the sharp-edge
   // angle missed, and added thin triangles where smooth CAD faces meet (490 on PonyBeads_5x, against 0 without).
-  const cad = mesh.cad && s.cadBorders === true ? mesh.cad : null
+  const cadAll = mesh.cad && s.cadBorders === true ? mesh.cad : null
+  // Stretched: sharp edges, CAD borders and kinks are found before the squeeze and handed to the engine.
+  const pairs = st ? sharpEdgePairs(mesh, s.keepSharp ? s.sharpAngle : null, cadAll) : null
+  if (pairs) for (const v of kinkPoints(mesh, pairs, s.keepSharp ? s.sharpAngle : 30)) lock[v] |= 2
+  const cad = pairs ? null : cadAll
+  const factor = s.graded?.factor ?? null
   const pPos = m._malloc(nv * 24), pIdx = m._malloc(nf * 12), pLock = m._malloc(nv), pCad = cad ? m._malloc(nf * 4) : 0
+  const pFactor = factor ? m._malloc(nv * 8) : 0, pPairs = pairs && pairs.length ? m._malloc(pairs.length * 4) : 0
   try {
-    m.HEAPF64.set(mesh.positions, pPos / 8)
+    m.HEAPF64.set(work.positions, pPos / 8)
     m.HEAPU32.set(mesh.indices, pIdx / 4)
     m.HEAPU8.set(lock, pLock)
     if (cad) m.HEAP32.set(cad, pCad / 4)
+    if (factor) m.HEAPF64.set(factor, pFactor / 8)
+    if (pairs && pPairs) { m.HEAPU32.set(pairs, pPairs / 4); m._rs_features(pPairs, pairs.length / 2) }
+    if (s.graded) m._rs_graded(smallestSize(s) * AIM_SHARE, s.size * AIM_SHARE, s.graded.error, pFactor)
     m.onProgress = onProgress
     const t0 = performance.now()
-    const code = m._rs_remesh(pPos, nv, pIdx, nf, pLock, s.keepSharp ? s.sharpAngle : 0, s.size * AIM_SHARE, ITERATIONS, s.guard === false ? 0 : 1, s.maxPoints ?? maxPointsFor(mesh, s.size), pCad)
+    const sharpDeg = pairs ? 0 : s.keepSharp ? s.sharpAngle : 0
+    const code = m._rs_remesh(pPos, nv, pIdx, nf, pLock, sharpDeg, s.size * AIM_SHARE, ITERATIONS, s.guard === false ? 0 : 1, s.maxPoints ?? maxPointsFor(work, smallestSize(s)), pCad)
     const ms = performance.now() - t0
     if (code !== 0) {
       const why = m.UTF8ToString(m._rs_error())
@@ -102,12 +124,20 @@ export async function remesh(mesh: Mesh, s: RemeshSettings, keep: Uint8Array | n
     }
     const n2 = m._rs_vertex_count(), f2 = m._rs_face_count()
     // Copies, not views: the engine's memory is reused by the next call.
-    const positions = m.HEAPF64.slice(m._rs_positions() / 8, m._rs_positions() / 8 + n2 * 3)
+    let positions: Float64Array = m.HEAPF64.slice(m._rs_positions() / 8, m._rs_positions() / 8 + n2 * 3)
     const indices = m.HEAPU32.slice(m._rs_indices() / 4, m._rs_indices() / 4 + f2 * 3)
     const sources = m.HEAP32.slice(m._rs_sources() / 4, m._rs_sources() / 4 + n2)
-    return { mesh: { positions, indices }, sources, sharpEdges: m._rs_feature_count(), borderEdges: m._rs_border_count(), ms }
+    if (st && dir) {
+      positions = scaleAlong(positions, dir, st.ratio)
+      // Locked points come back exactly where they were, not within rounding of it.
+      for (let i = 0; i < n2; i++) {
+        const src = sources[i]
+        if (src >= 0 && lock[src]) for (let k = 0; k < 3; k++) positions[3 * i + k] = mesh.positions[3 * src + k]
+      }
+    }
+    return { mesh: { positions, indices }, sources, sharpEdges: pairs ? pairs.length / 2 : m._rs_feature_count(), borderEdges: m._rs_border_count(), ms }
   } finally {
     m.onProgress = undefined
-    m._free(pPos); m._free(pIdx); m._free(pLock); if (pCad) m._free(pCad)
+    m._free(pPos); m._free(pIdx); m._free(pLock); if (pCad) m._free(pCad); if (pFactor) m._free(pFactor); if (pPairs) m._free(pPairs)
   }
 }

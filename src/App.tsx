@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { Histogram } from './components/Histogram'
 import { Modal } from './components/Modal'
 import { SectionInset } from './components/SectionInset'
+import { GapLegend } from './components/GapLegend'
 import { TabPanel, Tabs } from './components/Tabs'
 import { TooltipLayer } from './components/Tooltip'
 import { frameOf } from './components/frame'
@@ -131,6 +132,8 @@ export default function App() {
   const [savedSteps, setSavedSteps] = useState('[]')
   const [carryOn, setCarryOn] = useState<{ recipe: Recipe; from: number } | null>(null)
   const [mode, setMode] = useState<ViewMode>('triangles')
+  // The triangle under the pointer, for the Gap view's reading.
+  const [hoverFace, setHoverFace] = useState<number | null>(null)
   const [showOriginal, setShowOriginal] = useState(false)
   const [compare, setCompare] = useState(false)
   const [split, setSplit] = useState(50)
@@ -423,7 +426,7 @@ export default function App() {
       else if (e.key === 'Delete' || e.key === 'Backspace') { if (tab === 'edit' && selection.count) void edit('delete') }
       else if (e.key === '[') setBrushSize(s => Math.max(0.5, Math.round(s * 0.8 * 10) / 10))
       else if (e.key === ']') setBrushSize(s => Math.min(brushMax, Math.round(s * 1.25 * 10) / 10))
-      else if (k === 'v') setMode(m => (m === 'shaded' ? 'triangles' : m === 'triangles' ? 'quality' : m === 'quality' ? 'cells' : 'shaded'))
+      else if (k === 'v') setMode(m => (m === 'shaded' ? 'triangles' : m === 'triangles' ? 'quality' : m === 'quality' ? 'cells' : m === 'cells' ? 'gap' : 'shaded'))
       else if (k === 'g') { if (result && !editing) setShowOriginal(o => !o) }
       else if (e.key === 'Escape') setTool('orbit')
       else if (e.key === '?') setHelp(true)
@@ -518,7 +521,7 @@ export default function App() {
   }}>
     <TooltipLayer />
     <div className="stage" ref={stage}>
-      <Viewport view={shown} frame={frame} mode={editing && mode === 'quality' ? 'triangles' : mode} frameKey={frameKey} orbit={!editing || tool === 'orbit'} marks={marks} clipX={clipX} cells={cellsShown} onPick={onPick} />
+      <Viewport view={shown} frame={frame} mode={editing && mode === 'quality' ? 'triangles' : mode} frameKey={frameKey} orbit={!editing || tool === 'orbit'} marks={marks} clipX={clipX} cells={cellsShown} onPick={onPick} onHover={mode === 'gap' ? setHoverFace : undefined} />
       {compare && result && !showingModel && model && frame && <>
         <CompareLayer view={model.view} frame={frame} mode={mode} split={split} clipX={clipX} />
         <div className="compare-divider" style={{ left: `${split}%` }} role="slider" aria-label="Compare split" aria-valuemin={SPLIT_MIN} aria-valuemax={SPLIT_MAX} aria-valuenow={Math.round(split)} aria-valuetext={`${Math.round(split)} % as opened, the rest remeshed`}
@@ -713,8 +716,8 @@ export default function App() {
     <section className="center" aria-label="3D view">
       <div className="viewport-bars"><div className="viewport-bar-row">
         <div className="floating-bar glass" role="group" aria-label="View">
-          {(['shaded', 'triangles', 'quality', 'cells'] as ViewMode[]).map(m => <button key={m} type="button" aria-pressed={mode === m} data-key="V"
-            data-tip={m === 'shaded' ? 'The surface alone.' : m === 'triangles' ? 'The surface with its triangles.' : m === 'quality' ? 'Thin triangles light orange, flagged ones dark red.' : `Each point's cell: the polygon through the centres of its triangles, as Export cells writes them.${cellsReady ? ` ${fmt(cellsView!.count)} cells.` : ''}`}
+          {(['shaded', 'triangles', 'quality', 'cells', 'gap'] as ViewMode[]).map(m => <button key={m} type="button" aria-pressed={mode === m} data-key="V"
+            data-tip={m === 'shaded' ? 'The surface alone.' : m === 'triangles' ? 'The surface with its triangles.' : m === 'quality' ? 'Thin triangles light orange, flagged ones dark red.' : m === 'gap' ? 'How far each new triangle sits from the model as opened, in mm: light red at 0.05 mm, deep red at 0.2 mm and more.' : `Each point's cell: the polygon through the centres of its triangles, as Export cells writes them.${cellsReady ? ` ${fmt(cellsView!.count)} cells.` : ''}`}
             onClick={() => setMode(m)}>{m[0].toUpperCase() + m.slice(1)}</button>)}
         </div>
         <div className="floating-bar glass" role="group" aria-label="Compare and cut">
@@ -740,6 +743,7 @@ export default function App() {
         <ol><li><b>Open</b> an STL, OBJ or STEP, or use the sample.</li><li><b>Remesh</b> at a Triangle size in mm. Sharp edges and rims stay.</li><li><b>Send</b> it to Growth Studio, or export STL or OBJ.</li></ol>
         <button type="button" className="primary" data-tip="Hide the quick start. It comes back from ? in the top left." onClick={() => { localStorage.setItem(QUICK_START_KEY, '1'); setQuickStart(false) }}>Got it</button>
       </section>}
+      {mode === 'gap' && !editing && <GapLegend gaps={showingModel ? null : result?.view.gaps ?? null} hover={showingModel ? null : hoverFace} />}
       {section.on && section.cut && <SectionInset original={section.cut.original} result={showingModel ? null : section.cut.result}
         label={`Cut at ${fmt(section.at - cx, 1)} mm from the middle.${model?.wall ? ` Thinnest wall ${fmt(model.wall.thickness, 2)} mm.` : ''}`} />}
       <div className="dock">
@@ -781,7 +785,7 @@ export default function App() {
             <Row label={<span className="term" tabIndex={0} data-tip="Triangles whose smallest angle is under 20°. They grow poorly: Growth Studio splits edges by length, so a thin triangle stays thin.">Thin triangles</span>} a={pct(before.thinShare)} b={after && pct(after.thinShare)} />
             <Row label="Sharp loops" a={fmt(before.sharpLoops)} b={after && fmt(after.sharpLoops)} />
             <Row label="Rims" a={before.rims ? mm(before.rimLength) : 'none'} b={after && (after.rims ? mm(after.rimLength) : 'none')} />
-            {result && <Row label={<span className="term" tabIndex={0} data-tip="The farthest a new triangle's centre sits from the original, and the farthest the original sits from the new mesh.">Farthest apart</span>} a="" b={`${fmt(result.check.maxGap, 2)} / ${fmt(result.check.back, 2)} mm`} />}
+            {result && <Row label={<span className="term" tabIndex={0} data-tip="The farthest a new triangle sits from the original (at its centre, edge midpoints or corners, as the Gap view shows), and the farthest the original sits from the new mesh.">Farthest apart</span>} a="" b={`${fmt(result.check.maxGap, 2)} / ${fmt(result.check.back, 2)} mm`} />}
           </dl>}
         </section>
         {before && <section>

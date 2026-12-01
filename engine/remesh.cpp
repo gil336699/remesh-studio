@@ -47,7 +47,31 @@ static std::string last_error;
 static int out_features = 0;
 static int out_borders = 0;
 
+// Graded remesh, set by rs_graded before rs_remesh and cleared after it: pmp's adaptive remesh between the smallest
+// and largest edge length (aims, as for the even remesh), following curves within the error, with an optional size
+// factor per point (painted; 1 is none).
+static bool graded = false;
+static double graded_min = 0, graded_max = 0, graded_error = 0;
+static const double* graded_factor = nullptr;
+
+// Sharp edges given by the caller, set by rs_features for the next rs_remesh only: pairs of point indices, used instead
+// of finding them by angle (a stretched remesh finds them on the model before it is squeezed).
+static const uint32_t* given_features = nullptr;
+static int given_feature_count = 0;
+
 extern "C" {
+
+// Gives the next rs_remesh its sharp edges: n pairs of point indices. The caller keeps pairs alive until rs_remesh ends.
+EMSCRIPTEN_KEEPALIVE void rs_features(const uint32_t* pairs, int n)
+{
+    given_features = pairs, given_feature_count = n;
+}
+
+// Makes the next rs_remesh graded. factor: one per point, or null. The caller keeps factor alive until rs_remesh ends.
+EMSCRIPTEN_KEEPALIVE void rs_graded(double min_aim, double max_aim, double error, const double* factor)
+{
+    graded = true, graded_min = min_aim, graded_max = max_aim, graded_error = error, graded_factor = factor;
+}
 
 // lock: one byte per point. Bit 1: keep as it is. Bit 2: a rim corner.
 // cad: one CAD face number per triangle (−1 for none), or null to ignore CAD face borders.
@@ -63,6 +87,12 @@ EMSCRIPTEN_KEEPALIVE int rs_remesh(const double* pos, int nv, const uint32_t* id
     last_error.clear();
     out_features = 0;
     out_borders = 0;
+    // Graded applies to this call only, whatever happens.
+    const bool is_graded = graded;
+    graded = false;
+    const uint32_t* features = given_features;
+    const int feature_count = given_feature_count;
+    given_features = nullptr, given_feature_count = 0;
     if (nv < 3 || nf < 1 || !(aim > 0))
     {
         last_error = "There is no surface to remesh.";
@@ -90,7 +120,25 @@ EMSCRIPTEN_KEEPALIVE int rs_remesh(const double* pos, int nv, const uint32_t* id
     std::vector<bool> locked(nv, false);  // kept, or a corner: put back exactly afterwards
     std::vector<bool> kept(nv, false);
     bool any_keep = false;
-    if (sharp_deg > 0)
+    if (features)
+    {
+        auto vf = mesh.vertex_property<bool>("v:feature", false);
+        auto ef = mesh.edge_property<bool>("e:feature", false);
+        for (int k = 0; k < feature_count; ++k)
+        {
+            const uint32_t a = features[2 * k], b = features[2 * k + 1];
+            if ((int)a >= nv || (int)b >= nv)
+                continue;
+            const Edge e = mesh.find_edge(vs[a], vs[b]);
+            if (!e.is_valid())
+                continue;
+            if (mesh.is_boundary(e) || ef[e])
+                continue;
+            ef[e] = true, vf[vs[a]] = true, vf[vs[b]] = true;
+            ++out_features;
+        }
+    }
+    else if (sharp_deg > 0)
         out_features = (int)detect_features(mesh, (Scalar)sharp_deg);
     auto vfeature = mesh.vertex_property<bool>("v:feature", false);
     auto efeature = mesh.edge_property<bool>("e:feature", false);
@@ -137,7 +185,7 @@ EMSCRIPTEN_KEEPALIVE int rs_remesh(const double* pos, int nv, const uint32_t* id
                 vcorner[v] = true;
             locked[i] = true;
         }
-        if ((sharp_deg > 0 || cad) && dirs.size() == 2)
+        if (!features && (sharp_deg > 0 || cad) && dirs.size() == 2)
         {
             // A straight line has its two directions opposite (dot -1); a kink turns it away from that.
             if (-dot(dirs[0], dirs[1]) < cos_limit)
@@ -160,7 +208,18 @@ EMSCRIPTEN_KEEPALIVE int rs_remesh(const double* pos, int nv, const uint32_t* id
     remeshing = &mesh;
     try
     {
-        uniform_remeshing(mesh, (Scalar)aim, (unsigned)iterations, true);
+        if (is_graded)
+        {
+            if (graded_factor)
+            {
+                auto vf = mesh.add_vertex_property<Scalar>("v:size_factor", 1.0);
+                for (auto v : mesh.vertices())
+                    vf[v] = graded_factor[id[v]] > 0 ? (Scalar)graded_factor[id[v]] : 1.0;
+            }
+            adaptive_remeshing(mesh, (Scalar)graded_min, (Scalar)graded_max, (Scalar)graded_error, (unsigned)iterations, true);
+        }
+        else
+            uniform_remeshing(mesh, (Scalar)aim, (unsigned)iterations, true);
     }
     catch (const std::exception& e)
     {

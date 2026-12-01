@@ -4,8 +4,9 @@ import { type ComponentRef, useEffect, useLayoutEffect, useMemo, useRef } from '
 import { BufferAttribute, BufferGeometry, Color, type DirectionalLight, NeutralToneMapping, Plane, Quaternion, Vector3 } from 'three'
 import type { ViewMesh } from '../worker/messages'
 import type { Frame } from './frame'
+import { GAP_STOPS } from './gap'
 
-export type ViewMode = 'shaded' | 'triangles' | 'quality' | 'cells'
+export type ViewMode = 'shaded' | 'triangles' | 'quality' | 'cells' | 'gap'
 export type Pick = { face: number; point: [number, number, number]; kind: 'down' | 'move' | 'up'; alt: boolean }
 
 // Colours inside the 3D view. Rims are drawn thicker than sharp edges, and flags darker than thin triangles, so each
@@ -13,6 +14,15 @@ export type Pick = { face: number; point: [number, number, number]; kind: 'down'
 const CLAY = new Color('#e4e0da'), THIN = new Color('#ff9500'), FLAG = new Color('#c4271d')
 const SELECTED = new Color('#3d8bff'), KEPT = new Color('#9b7be0')
 const SHARP = '#0055c4', RIM = '#137038'
+const gapStops = GAP_STOPS.map(([g, c]) => [g, new Color(c)] as const)
+function gapColour(g: number, out: Color) {
+  if (g <= 0) return out.copy(gapStops[0][1])
+  for (let i = 1; i < gapStops.length; i++) {
+    const [g1, c1] = gapStops[i], [g0, c0] = gapStops[i - 1]
+    if (g <= g1) return out.copy(c0).lerp(c1, (g - g0) / (g1 - g0))
+  }
+  return out.copy(gapStops[gapStops.length - 1][1])
+}
 const RENDERER = { toneMapping: NeutralToneMapping, antialias: true }
 // Section cuts use per-material clipping planes, which the renderer has to allow.
 const allowClipping = ({ gl }: { gl: { localClippingEnabled: boolean } }) => { gl.localClippingEnabled = true }
@@ -20,10 +30,10 @@ const allowClipping = ({ gl }: { gl: { localClippingEnabled: boolean } }) => { g
 // The camera of the main view, copied each frame by the Compare view behind the split, so both show the same angle.
 const shared = { position: new Vector3(1.55, 1.15, 2.3), quaternion: new Quaternion() }
 
-type ModelProps = { view: ViewMesh; frame: Frame; mode: ViewMode; marks?: Uint8Array | null; clipX?: number | null; cells?: Float32Array | null; onPick?: (p: Pick) => void }
+type ModelProps = { view: ViewMesh; frame: Frame; mode: ViewMode; marks?: Uint8Array | null; clipX?: number | null; cells?: Float32Array | null; onPick?: (p: Pick) => void; onHover?: (face: number | null) => void }
 
 // The model drawn at unit size about its centre, Z up turned to the view's Y up, as Growth Studio does.
-function Model({ view, frame, mode, marks, clipX, cells, onPick }: ModelProps) {
+function Model({ view, frame, mode, marks, clipX, cells, onPick, onHover }: ModelProps) {
   const { center, scale } = frame
   // Each triangle gets its own corners, so it can be shaded flat and coloured on its own.
   const geometry = useMemo(() => {
@@ -37,10 +47,11 @@ function Model({ view, frame, mode, marks, clipX, cells, onPick }: ModelProps) {
     return g
   }, [view])
   useLayoutEffect(() => {
-    const col = geometry.getAttribute('color') as BufferAttribute, flags = view.flags
+    const col = geometry.getAttribute('color') as BufferAttribute, flags = view.flags, gaps = mode === 'gap' ? view.gaps : undefined
+    const g = new Color()
     for (let f = 0; f < flags.length; f++) {
       const m = marks?.[f] ?? 0
-      const c = m & 1 ? SELECTED : m & 2 ? KEPT : mode === 'quality' && flags[f] === 2 ? FLAG : mode === 'quality' && flags[f] === 1 ? THIN : CLAY
+      const c = m & 1 ? SELECTED : m & 2 ? KEPT : gaps ? gapColour(gaps[f], g) : mode === 'quality' && flags[f] === 2 ? FLAG : mode === 'quality' && flags[f] === 1 ? THIN : CLAY
       for (let k = 0; k < 3; k++) col.setXYZ(3 * f + k, c.r, c.g, c.b)
     }
     col.needsUpdate = true
@@ -71,7 +82,8 @@ function Model({ view, frame, mode, marks, clipX, cells, onPick }: ModelProps) {
   }
   return <group rotation={[-Math.PI / 2, 0, 0]} scale={scale}>
     <group position={[-center[0], -center[1], -center[2]]}>
-      <mesh geometry={geometry} onPointerDown={pick('down')} onPointerMove={e => { if (e.buttons) pick('move')(e) }} onPointerUp={pick('up')}>
+      <mesh geometry={geometry} onPointerDown={pick('down')} onPointerUp={pick('up')} onPointerOut={() => onHover?.(null)}
+        onPointerMove={e => { if (e.buttons) pick('move')(e); else if (onHover && e.faceIndex != null) onHover(e.faceIndex) }}>
         <meshStandardMaterial key={`${mode}-${planes.length}`} vertexColors flatShading roughness={0.72} metalness={0} side={2}
           clippingPlanes={planes} polygonOffset polygonOffsetFactor={1} polygonOffsetUnits={1} />
       </mesh>
@@ -121,12 +133,13 @@ function Follower() {
 export function Viewport(props: {
   view: ViewMesh | null; frame: Frame | null; mode: ViewMode; frameKey: number; orbit: boolean
   marks?: Uint8Array | null; clipX?: number | null; cells?: Float32Array | null; onPick?: (p: Pick) => void
+  onHover?: (face: number | null) => void
 }) {
   return <Canvas className="stage-canvas" camera={{ position: [1.55, 1.15, 2.3], fov: 40 }} gl={RENDERER} dpr={[1, 2]} onCreated={allowClipping}
     role="img" aria-label="3D view of the model. Drag to orbit, scroll to zoom.">
     <hemisphereLight args={['#ffffff', '#8b95a3', 1.25]} />
     <Lamp />
-    {props.view && props.frame && <Model view={props.view} frame={props.frame} mode={props.mode} marks={props.marks} clipX={props.clipX} cells={props.cells} onPick={props.onPick} />}
+    {props.view && props.frame && <Model view={props.view} frame={props.frame} mode={props.mode} marks={props.marks} clipX={props.clipX} cells={props.cells} onPick={props.onPick} onHover={props.onHover} />}
     <OrbitControls makeDefault enableDamping={false} enabled={props.orbit} />
     <Framer frameKey={props.frameKey} />
   </Canvas>

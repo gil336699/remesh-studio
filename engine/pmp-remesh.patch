@@ -1,5 +1,5 @@
 diff --git a/src/pmp/algorithms/remeshing.cpp b/src/pmp/algorithms/remeshing.cpp
-index 59040a56..566890d4 100644
+index 59040a56..81d10a4f 100644
 --- a/src/pmp/algorithms/remeshing.cpp
 +++ b/src/pmp/algorithms/remeshing.cpp
 @@ -18,6 +18,18 @@
@@ -111,7 +111,26 @@ index 59040a56..566890d4 100644
      }
  
      remove_caps();
-@@ -424,6 +498,9 @@ void Remeshing::preprocessing()
+@@ -377,6 +451,18 @@ void Remeshing::adaptive_remeshing(Scalar min_edge_length,
+         flip_edges();
+ 
+         tangential_smoothing(5);
++
++        // Remesh Studio: progress and the runaway caps, as in uniform_remeshing.
++        if (pmp_remesh_progress)
++            pmp_remesh_progress(i + 1, iterations);
++
++        if (pmp_remesh_pass_max_vertices && mesh_.n_vertices() > pmp_remesh_pass_max_vertices)
++        {
++            pmp_remesh_capped = true;
++            break;
++        }
++        if (pmp_remesh_capped)
++            break;
+     }
+ 
+     remove_caps();
+@@ -424,6 +510,9 @@ void Remeshing::preprocessing()
      }
  
      // lock feature corners
@@ -121,7 +140,7 @@ index 59040a56..566890d4 100644
      for (auto v : mesh_.vertices())
      {
          if (vfeature_[v])
-@@ -433,7 +510,7 @@ void Remeshing::preprocessing()
+@@ -433,7 +522,7 @@ void Remeshing::preprocessing()
                  if (efeature_[mesh_.edge(h)])
                      ++c;
  
@@ -130,7 +149,22 @@ index 59040a56..566890d4 100644
                  vlocked_[v] = true;
          }
      }
-@@ -597,6 +674,16 @@ void Remeshing::project_to_reference(Vertex v)
+@@ -548,6 +637,14 @@ void Remeshing::preprocessing()
+             // store target edge length
+             vsizing_[v] = h;
+         }
++
++        // Remesh Studio: a painted size factor per point (v:size_factor, 1 for none) scales the size from the
++        // curvature, still within the smallest and largest edge length. Done before the reference mesh copies the
++        // sizes, so points made later take the painted size from the triangle they land on.
++        auto vfactor = mesh_.get_vertex_property<Scalar>("v:size_factor");
++        if (vfactor)
++            for (auto v : mesh_.vertices())
++                vsizing_[v] = std::clamp(vsizing_[v] * vfactor[v], min_edge_length_, max_edge_length_);
+     }
+ 
+     if (use_projection_)
+@@ -597,6 +694,16 @@ void Remeshing::project_to_reference(Vertex v)
  
      // find closest triangle of reference mesh
      auto nn = kd_tree_->nearest(points_[v]);
@@ -147,7 +181,7 @@ index 59040a56..566890d4 100644
      const Point p = nn.nearest;
      const Face f = nn.face;
  
-@@ -643,6 +730,7 @@ void Remeshing::split_long_edges()
+@@ -643,6 +750,7 @@ void Remeshing::split_long_edges()
      Edge enew;
      bool ok, is_feature, is_boundary;
      int i;
@@ -155,7 +189,7 @@ index 59040a56..566890d4 100644
  
      for (ok = false, i = 0; !ok && i < 10; ++i)
      {
-@@ -653,6 +741,12 @@ void Remeshing::split_long_edges()
+@@ -653,6 +761,12 @@ void Remeshing::split_long_edges()
              v0 = mesh_.vertex(e, 0);
              v1 = mesh_.vertex(e, 1);
  
@@ -168,7 +202,7 @@ index 59040a56..566890d4 100644
              if (!elocked_[e] && is_too_long(v0, v1))
              {
                  const Point& p0 = points_[v0];
-@@ -664,6 +758,15 @@ void Remeshing::split_long_edges()
+@@ -664,6 +778,15 @@ void Remeshing::split_long_edges()
                  vnew = mesh_.add_vertex((p0 + p1) * 0.5f);
                  mesh_.split(e, vnew);
  

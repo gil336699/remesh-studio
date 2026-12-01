@@ -64,7 +64,7 @@ function view(m: Mesh, flagged: Iterable<number> = []): ViewMesh {
   for (const f of flagged) flags[f] = 2
   return { positions: Float32Array.from(P), indices: m.indices.slice(), sharp: Float32Array.from(sharp), rims: Float32Array.from(rims), flags }
 }
-const transferOf = (v: ViewMesh) => [v.positions.buffer, v.indices.buffer, v.sharp.buffer, v.rims.buffer, v.flags.buffer]
+const transferOf = (v: ViewMesh) => [v.positions.buffer, v.indices.buffer, v.sharp.buffer, v.rims.buffer, v.flags.buffer, ...(v.gaps ? [v.gaps.buffer] : [])]
 
 function opened(id: number, name: string, mesh: Mesh, source: Source, gap: number, extra: { cadFaces: number; bodies: number; readMs: number | null }) {
   const report = session.open(mesh, source, gap)
@@ -81,10 +81,10 @@ function editedReply(id: number, message: string): [Edited, Transferable[]] {
 }
 
 function remeshedReply(id: number, r: RemeshOutcome, size: number): [Remeshed, Transferable[]] {
-  const v = view(r.out.mesh, r.check.flagged)
+  const v = { ...view(r.out.mesh, r.check.flagged), gaps: r.gaps.slice() }
   return [{
     type: 'remeshed', id, measure: measure(r.out.mesh, sharpAngle), view: v, result: copy(r.out.mesh), ms: r.out.ms,
-    check: { flagged: r.check.flagged.length, crossings: r.crossings, facingAway: r.check.facingAway, far: r.check.far, maxGap: r.check.maxGap, limit: r.check.limit, back: r.back }, size, steps: structuredClone(session.steps), retried: r.retried, settings: r.settings,
+    check: { flagged: r.check.flagged.length, crossings: r.crossings, facingAway: r.check.facingAway, far: r.check.far, maxGap: r.gaps.reduce((a, g) => Math.max(a, g), 0), limit: r.check.limit, back: r.back }, size, steps: structuredClone(session.steps), retried: r.retried, settings: r.settings,
   }, transferOf(v)]
 }
 

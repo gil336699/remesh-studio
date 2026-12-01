@@ -7,7 +7,7 @@ import type { CleanReport } from '../mesh/clean'
 import { brush, centroid, deleteFaces, faceNeighbours, flatArea, grow, invert, keptPoints, selectionArea, shrink, splitKeptEdges, splitLongEdges, topFlatArea } from '../mesh/edit'
 import { meshHash } from '../mesh/hash'
 import { sizeRange } from '../mesh/export'
-import { backDistance, FaceGrid, faceNormal, measure, selfCrossings, wallCheck } from '../mesh/quality'
+import { backDistance, FaceGrid, faceNormal, gapMap, measure, selfCrossings, wallCheck } from '../mesh/quality'
 import { UNITS, type Pick, type Recipe, type Source, type Step, type Unit } from '../mesh/recipe'
 import { stepName } from '../mesh/recipe'
 import { checkSize, remesh, type RemeshResult, type RemeshSettings } from '../mesh/remesh'
@@ -19,7 +19,7 @@ export type SelectArgs = { point?: V3; radius?: number; add?: boolean; face?: nu
 export type SelectOp = 'brush' | 'flat' | 'cad' | 'grow' | 'shrink' | 'invert' | 'clear' | 'flagged'
 export type EditOp = 'delete' | 'keep' | 'unkeep' | 'openTop'
 // retried: the remesh ran away on long CAD triangles, so it split them first and ran again.
-export type RemeshOutcome = { out: RemeshResult; check: ReturnType<typeof wallCheck>; back: number; crossings: number; retried: boolean; settings: RemeshSettings }
+export type RemeshOutcome = { out: RemeshResult; check: ReturnType<typeof wallCheck>; back: number; crossings: number; retried: boolean; settings: RemeshSettings; gaps: Float32Array }
 export type RunReport = { ran: number; total: number; stoppedAt: number | null; reason: string | null; message: string; remeshed: RemeshOutcome | null }
 
 const fmtN = (n: number) => n.toLocaleString('en-US')
@@ -228,7 +228,9 @@ export class Session {
     // the check leaves it out (CAD needles' noisy normals would flag it as facing away).
     const I = out.mesh.indices, src = out.sources
     const keptCorner = (v: number) => !!locked && src[v] >= 0 && locked[src[v]] === 1
-    const check = wallCheck(m, out.mesh, settings.size, locked ? f => keptCorner(I[3 * f]) && keptCorner(I[3 * f + 1]) && keptCorner(I[3 * f + 2]) : undefined)
+    const keptFace = locked ? (f: number) => keptCorner(I[3 * f]) && keptCorner(I[3 * f + 1]) && keptCorner(I[3 * f + 2]) : undefined
+    const check = wallCheck(m, out.mesh, settings.size, keptFace)
+    const gaps = gapMap(m, out.mesh, keptFace)
     const back = backDistance(m, out.mesh)
     // Triangles that pass through each other are flagged too: Growth Studio won't grow a surface that crosses itself.
     const crossing = selfCrossings(out.mesh)
@@ -240,7 +242,7 @@ export class Session {
     // Remeshing again with other settings replaces the last remesh step, so trying sizes doesn't pile up steps.
     const step: Step = { type: 'remesh', settings: { ...settings } }
     this.steps = this.steps[this.steps.length - 1]?.type === 'remesh' ? [...this.steps.slice(0, -1), step] : [...this.steps, step]
-    return { out, check, back, crossings: crossing.length, retried, settings }
+    return { out, check, back, crossings: crossing.length, retried, settings, gaps }
   }
 
   // Finds a step's faces in the model as it is now. Returns why not, in plain words, when a pick can't be found.

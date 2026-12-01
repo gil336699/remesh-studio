@@ -12,6 +12,8 @@ export type { EditOp, SelectOp }
 // (pairs of points), and one flag per triangle (1 thin, 2 flagged by the check).
 export type ViewMesh = {
   positions: Float32Array; indices: Uint32Array; sharp: Float32Array; rims: Float32Array; flags: Uint8Array
+  // A remesh only: how far each triangle sits from the model as opened, in mm, for the Gap view.
+  gaps?: Float32Array
 }
 
 // A STEP file as read by the STEP worker: triangles with a CAD face number each.

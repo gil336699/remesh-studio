@@ -175,6 +175,31 @@ export function wallCheck(original: Mesh, remeshed: Mesh, size: number, skip?: (
   return { flagged, facingAway, far, maxGap, limit }
 }
 
+// The Gap view: how far each new triangle sits from the original surface, in mm, the most of its centre, its edge
+// midpoints and its corners (corners are usually on the original; the centre and midpoints show how far a flat
+// triangle cuts across a curve). skip names triangles to report as 0: those kept as they are.
+export function gapMap(original: Mesh, remeshed: Mesh, skip?: (face: number) => boolean): Float32Array {
+  const grid = new FaceGrid(original)
+  const P = remeshed.positions, F = remeshed.indices, nf = F.length / 3
+  const atPoint = new Float64Array(P.length / 3).fill(-1)
+  const point = (v: number) => atPoint[v] >= 0 ? atPoint[v] : (atPoint[v] = grid.nearest([P[3 * v], P[3 * v + 1], P[3 * v + 2]]).distance)
+  const mids = new Map<number, number>(), nv = P.length / 3
+  const mid = (a: number, b: number) => {
+    const key = a < b ? a * nv + b : b * nv + a
+    let d = mids.get(key)
+    if (d === undefined) mids.set(key, d = grid.nearest([0, 1, 2].map(k => (P[3 * a + k] + P[3 * b + k]) / 2) as V3).distance)
+    return d
+  }
+  const out = new Float32Array(nf)
+  for (let f = 0; f < nf; f++) {
+    if (skip?.(f)) continue
+    const a = F[3 * f], b = F[3 * f + 1], c = F[3 * f + 2]
+    const centre = grid.nearest([0, 1, 2].map(k => (P[3 * a + k] + P[3 * b + k] + P[3 * c + k]) / 3) as V3).distance
+    out[f] = Math.max(centre, mid(a, b), mid(b, c), mid(c, a), point(a), point(b), point(c))
+  }
+  return out
+}
+
 // The farthest any point or face centre of the original sits from the new mesh.
 export function backDistance(original: Mesh, remeshed: Mesh): number {
   const grid = new FaceGrid(remeshed)

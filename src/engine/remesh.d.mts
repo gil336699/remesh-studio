@@ -12,6 +12,8 @@ export type RemeshModule = {
   _rs_indices(): number
   _rs_sources(): number
   _rs_feature_count(): number
+  _rs_result_feature_count(): number
+  _rs_result_features(): number
   _rs_border_count(): number
   _rs_error(): number
   UTF8ToString(ptr: number): string

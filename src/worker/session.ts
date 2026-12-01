@@ -10,7 +10,8 @@ import { sizeRange } from '../mesh/export'
 import { backDistance, FaceGrid, faceNormal, gapMap, measure, selfCrossings, wallCheck } from '../mesh/quality'
 import { UNITS, type Pick, type Recipe, type Source, type Step, type Unit } from '../mesh/recipe'
 import { stepName } from '../mesh/recipe'
-import { checkSize, remesh, type RemeshResult, type RemeshSettings } from '../mesh/remesh'
+import { checkSize, remesh, type RemeshResult, type RemeshSettings, shapeOf } from '../mesh/remesh'
+import { scaleAlong, stretchDirection } from '../mesh/stretch'
 import { extendFactors, pointFactors } from '../mesh/sizes'
 import type { Mesh } from '../mesh/types'
 
@@ -79,9 +80,10 @@ export class Session {
   }
 
   // After Stop: the page gives back what it holds. The undo history starts again.
-  restore(s: { unit: Unit; opened: Mesh; model: Mesh; result: Mesh | null; flagged: number[]; keep: Uint8Array; sizes?: Int8Array; steps: Step[]; size: number; source: Source | null; gap: number }) {
+  restore(s: { unit: Unit; opened: Mesh; model: Mesh; result: Mesh | null; flagged: number[]; keep: Uint8Array; sizes?: Int8Array; steps: Step[]; size: number; source: Source | null; gap: number; resultSettings?: RemeshSettings | null }) {
     this.setModel(s.model, s.keep, s.sizes)
     this.opened = s.opened; this.result = s.result; this.resultFlagged = new Set(s.flagged); this.resultSize = s.size; this.steps = s.steps; this.source = s.source; this.gap = s.gap; this.unit = s.unit
+    this.resultSettings = s.result ? s.resultSettings ?? null : null
     // The file as read isn't given back; the opened model stands in for it, scaled back to mm.
     this.raw = s.unit === 'mm' ? s.opened : { ...s.opened, positions: s.opened.positions.map(x => x / UNITS[s.unit]) }
     this.history = []; this.future = []
@@ -174,6 +176,8 @@ export class Session {
       const sizes = this.sizes.slice(), d = op === 'finer' ? -1 : 1
       sel.forEach((s, f) => { if (s) sizes[f] = op === 'resetSize' ? 0 : Math.max(-SIZE_LEVELS, Math.min(SIZE_LEVELS, sizes[f] + d)) })
       this.sizes = sizes
+      // The last remesh no longer matches the sizes asked for, as after any edit (the page drops it too).
+      this.result = null; this.resultFlagged = new Set(); this.resultSettings = null
       // The selection stays, so a second press goes another step.
       this.steps = [...this.steps, step]
       if (op === 'resetSize') return `${faces(n)} back to the size from the curvature.`
@@ -220,12 +224,25 @@ export class Session {
 
   async remesh(asked: RemeshSettings, onProgress?: (pass: number, passes: number, retrying?: boolean) => void): Promise<RemeshOutcome> {
     const m = this.need()
-    checkSize(m, asked.size)
+    // A stretched remesh is even on the model squeezed along its direction, so its sizes are measured squeezed. A
+    // midpoint squeezes to the squeezed midpoint, so splits made squeezed are the same splits; the points the model
+    // already had are put back exactly, and the splits only add points at the end.
+    const st = shapeOf(asked) === 'stretched' ? asked.stretch! : null, dir = st ? stretchDirection(st) : null
+    const squeeze = (x: Mesh): Mesh => (st && dir ? { ...x, positions: scaleAlong(x.positions, dir, 1 / st.ratio) } : x)
+    const unsqueeze = (x: Mesh, from: Mesh): Mesh => {
+      if (!st || !dir) return x
+      const positions = scaleAlong(x.positions, dir, st.ratio)
+      positions.set(from.positions)
+      return { ...x, positions }
+    }
+    checkSize(squeeze(m), asked.size)
     const attempt = async (settings: RemeshSettings) => {
       // Long CAD triangles split first, if asked; then kept faces' long edges (see splitKeptEdges). Neither moves
       // the surface.
-      const long = settings.splitLong ? splitLongEdges(m, this.keep, settings.size) : { mesh: m, keep: this.keep }
-      const prep = splitKeptEdges(long.mesh, long.keep, settings.size)
+      const longSq = settings.splitLong ? splitLongEdges(squeeze(m), this.keep, settings.size) : null
+      const long = longSq ? { mesh: unsqueeze(longSq.mesh, m), keep: longSq.keep } : { mesh: m, keep: this.keep }
+      const prepSq = splitKeptEdges(squeeze(long.mesh), long.keep, settings.size)
+      const prep = { mesh: unsqueeze(prepSq.mesh, long.mesh), keep: prepSq.keep }
       const locked = keptPoints(prep.mesh, prep.keep)
       // Painted sizes count only in a Graded remesh; the splits above add points, which take their neighbours' factor.
       const painted = settings.graded ? pointFactors(m, this.sizes) : null

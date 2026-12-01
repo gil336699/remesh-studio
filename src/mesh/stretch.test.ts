@@ -51,9 +51,11 @@ describe('stretched remesh', () => {
     const out = await remesh(cup, { ...s, size: 4, stretch: { axis: 'x', angle: 0, ratio: 6 } })
     // The engine is given the cup's own sharp edges, not the squeezed wall's sides (38 when found after the squeeze).
     expect(out.sharpEdges).toBe(before.sharpEdges)
-    // Stretched back, long triangles on the round wall meet at more than 30° anyway, so count real edges at 60°.
-    const after = measure(out.mesh, 60)
-    expect(after.sharpLoops).toBe(measure(cup, 60).sharpLoops)
+    // Stretched back, long triangles on the round wall meet at more than 30°, so the result is measured with the sharp
+    // edges the engine kept: the same loops as the cup's (fails if counted by angle: 11 loops).
+    const after = measure(out.mesh, 30, out.features)
+    expect(after.sharpLoops).toBe(before.sharpLoops)
+    expect(measure(out.mesh, 30).sharpLoops).toBeGreaterThan(before.sharpLoops)
     expect(after.rims).toBe(before.rims)
   })
   it('puts kept faces back exactly', async () => {

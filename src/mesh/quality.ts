@@ -43,7 +43,9 @@ export type Measure = {
   radius: number; size: [number, number, number]; closed: boolean
 }
 
-export function measure(m: Mesh, sharpAngle: number): Measure {
+// sharp, if given: the sharp edges as pairs of points, instead of those bending more than the angle (a stretched remesh,
+// whose long triangles meet at angles that would read as sharp).
+export function measure(m: Mesh, sharpAngle: number, sharp?: Uint32Array): Measure {
   const P = m.positions, n = P.length / 3
   const { faces, open } = edgeUse(m.indices, n)
   const lengths: number[] = []
@@ -51,6 +53,8 @@ export function measure(m: Mesh, sharpAngle: number): Measure {
   const parent = new Map<number, number>()
   const find = (x: number): number => { while (parent.get(x) !== x) { parent.set(x, parent.get(parent.get(x)!)!); x = parent.get(x)! } return x }
   let sharpEdges = 0, sharpLength = 0
+  const given = sharp ? new Set<number>() : null
+  if (sharp && given) for (let k = 0; k < sharp.length; k += 2) { const a = sharp[k], b = sharp[k + 1]; given.add(a < b ? a * n + b : b * n + a) }
   for (const [key, list] of faces) {
     const a = Math.floor(key / n), b = key % n
     const l = len(sub(P, a, b))
@@ -58,7 +62,7 @@ export function measure(m: Mesh, sharpAngle: number): Measure {
     if (list.length !== 2) continue
     const n1 = faceNormal(m, list[0]), n2 = faceNormal(m, list[1])
     // A face with no area has no direction, so it never makes a sharp edge.
-    if ((n1[0] || n1[1] || n1[2]) && (n2[0] || n2[1] || n2[2]) && n1[0] * n2[0] + n1[1] * n2[1] + n1[2] * n2[2] < cos) {
+    if (given ? given.has(key) : (n1[0] || n1[1] || n1[2]) && (n2[0] || n2[1] || n2[2]) && n1[0] * n2[0] + n1[1] * n2[1] + n1[2] * n2[2] < cos) {
       sharpEdges++; sharpLength += l
       for (const v of [a, b]) if (!parent.has(v)) parent.set(v, v)
       parent.set(find(a), find(b))

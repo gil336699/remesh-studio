@@ -17,7 +17,12 @@ export const ITERATIONS = 10
 export type Graded = { minSize: number; error: number; factor?: Float64Array | null }
 // Stretched: triangles stretch times longer along one direction; size is then the size across it.
 export type RemeshSettings = { graded?: Graded | null; stretch?: Stretch | null; size: number; sharpAngle: number; keepSharp: boolean; keepRims: boolean; cadBorders?: boolean; splitLong?: boolean; guard?: boolean; maxPoints?: number }
-export type RemeshResult = { mesh: Mesh; sources: Int32Array; sharpEdges: number; borderEdges: number; ms: number }
+// features: the result's sharp edges as the engine kept them, pairs of points.
+export type RemeshResult = { mesh: Mesh; sources: Int32Array; sharpEdges: number; borderEdges: number; ms: number; features: Uint32Array }
+
+// How a remesh sizes its triangles. A stretch of 1 or less is even.
+export const shapeOf = (s: Pick<RemeshSettings, 'graded' | 'stretch'> | null | undefined): 'even' | 'graded' | 'stretched' =>
+  s?.graded ? 'graded' : s?.stretch && s.stretch.ratio > 1 ? 'stretched' : 'even'
 
 // About how many points an even mesh at this size has: one per a²·√3/2 of surface, a the aim.
 export function evenPoints(mesh: Mesh, size: number): number {
@@ -84,7 +89,7 @@ const capFor = (m: Mesh, s: RemeshSettings) => s.graded
 export function shapeNote(s: RemeshSettings | null): string | null {
   const mm = (x: number) => `${+x.toFixed(2)} mm`
   if (s?.graded) return `graded from ${mm(s.graded.minSize)} to ${mm(s.size)}, following curves within ${mm(s.graded.error)}`
-  if (s?.stretch && s.stretch.ratio > 1) return `stretched ${s.stretch.ratio} times along ${s.stretch.axis.toUpperCase()}${s.stretch.angle ? ` turned ${s.stretch.angle}°` : ''}, ${mm(s.size)} across`
+  if (s && shapeOf(s) === 'stretched' && s.stretch) return `stretched ${s.stretch.ratio} times along ${s.stretch.axis.toUpperCase()}${s.stretch.angle ? ` turned ${s.stretch.angle}°` : ''}, ${mm(s.size)} across`
   return null
 }
 
@@ -93,7 +98,7 @@ export const smallestSize = (s: RemeshSettings) => s.graded ? Math.min(s.size, s
 
 export async function remesh(mesh: Mesh, s: RemeshSettings, keep: Uint8Array | null = null,
   onProgress?: (pass: number, passes: number, points: number) => void): Promise<RemeshResult> {
-  const st = s.stretch && s.stretch.ratio > 1 ? s.stretch : null, dir = st ? stretchDirection(st) : null
+  const st = shapeOf(s) === 'stretched' ? s.stretch! : null, dir = st ? stretchDirection(st) : null
   // A stretched remesh works on the model squeezed along the direction, then stretches the result back.
   const work: Mesh = st && dir ? { ...mesh, positions: scaleAlong(mesh.positions, dir, 1 / st.ratio) } : mesh
   checkSize(work, s.size)
@@ -116,14 +121,14 @@ export async function remesh(mesh: Mesh, s: RemeshSettings, keep: Uint8Array | n
   const cad = pairs ? null : cadAll
   const factor = s.graded?.factor ?? null
   const pPos = m._malloc(nv * 24), pIdx = m._malloc(nf * 12), pLock = m._malloc(nv), pCad = cad ? m._malloc(nf * 4) : 0
-  const pFactor = factor ? m._malloc(nv * 8) : 0, pPairs = pairs && pairs.length ? m._malloc(pairs.length * 4) : 0
+  const pFactor = factor ? m._malloc(nv * 8) : 0, pPairs = pairs?.length ? m._malloc(pairs.length * 4) : 0
   try {
     m.HEAPF64.set(work.positions, pPos / 8)
     m.HEAPU32.set(mesh.indices, pIdx / 4)
     m.HEAPU8.set(lock, pLock)
     if (cad) m.HEAP32.set(cad, pCad / 4)
     if (factor) m.HEAPF64.set(factor, pFactor / 8)
-    if (pairs && pPairs) { m.HEAPU32.set(pairs, pPairs / 4); m._rs_features(pPairs, pairs.length / 2) }
+    if (pairs?.length) { m.HEAPU32.set(pairs, pPairs / 4); m._rs_features(pPairs, pairs.length / 2) }
     if (s.graded) m._rs_graded(smallestSize(s) * AIM_SHARE, s.size * AIM_SHARE, s.graded.error, pFactor)
     m.onProgress = onProgress
     const t0 = performance.now()
@@ -149,7 +154,9 @@ export async function remesh(mesh: Mesh, s: RemeshSettings, keep: Uint8Array | n
         if (src >= 0 && lock[src]) for (let k = 0; k < 3; k++) positions[3 * i + k] = mesh.positions[3 * src + k]
       }
     }
-    return { mesh: { positions, indices }, sources, sharpEdges: pairs ? pairs.length / 2 : m._rs_feature_count(), borderEdges: m._rs_border_count(), ms }
+    const features = m.HEAPU32.slice(m._rs_result_features() / 4, m._rs_result_features() / 4 + 2 * m._rs_result_feature_count())
+    // The engine counts the sharp edges it accepted, given or found.
+    return { mesh: { positions, indices }, sources, sharpEdges: m._rs_feature_count(), borderEdges: m._rs_border_count(), ms, features }
   } finally {
     m.onProgress = undefined
     m._free(pPos); m._free(pIdx); m._free(pLock); if (pCad) m._free(pCad); if (pFactor) m._free(pFactor); if (pPairs) m._free(pPairs)

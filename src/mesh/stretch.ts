@@ -1,7 +1,7 @@
 // Stretched triangles along one fixed direction. Squeeze the model along the direction d by the stretch k, remesh it
-// evenly, and stretch the result back: every even triangle of the squeezed model comes back k times longer along d and
-// the same across it, everywhere. For one fixed direction this is exactly an anisotropic remesh (its metric is the same
-// at every point); a direction that turns across the surface, such as a helix, can't be done this way.
+// evenly, and stretch the result back. The squeeze is linear, so this is exactly an even remesh in one constant metric:
+// on faces d runs along, triangles come back k times longer along d than across; on faces facing d they stay even, and
+// slanted faces get between. A direction that turns across the surface, such as a helix, can't be done this way.
 //
 // Squeezing changes the angles between faces, so sharp edges, their kinks and rim corners are found on the model before
 // it is squeezed and handed to the engine.

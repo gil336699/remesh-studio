@@ -17,6 +17,7 @@
 #include <pmp/algorithms/features.h>
 #include <pmp/algorithms/remeshing.h>
 #include <emscripten.h>
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <string>
@@ -43,6 +44,9 @@ static void on_progress(unsigned int pass, unsigned int passes) { js_progress((i
 static std::vector<double> out_positions;
 static std::vector<uint32_t> out_indices;
 static std::vector<int32_t> out_source;
+// The result's sharp edges as the engine kept them, pairs of result points: a stretched remesh draws these, since its
+// long triangles meet at angles that would read as sharp.
+static std::vector<uint32_t> out_feature_edges;
 static std::string last_error;
 static int out_features = 0;
 static int out_borders = 0;
@@ -84,6 +88,7 @@ EMSCRIPTEN_KEEPALIVE int rs_remesh(const double* pos, int nv, const uint32_t* id
     out_positions.clear();
     out_indices.clear();
     out_source.clear();
+    out_feature_edges.clear();
     last_error.clear();
     out_features = 0;
     out_borders = 0;
@@ -202,7 +207,9 @@ EMSCRIPTEN_KEEPALIVE int rs_remesh(const double* pos, int nv, const uint32_t* id
 
     pmp_remesh_facing_guard = guard != 0;
     pmp_remesh_pass_max_vertices = max_vertices > 0 ? (size_t)max_vertices : 0;
-    pmp_remesh_max_vertices = max_vertices > 0 ? (size_t)max_vertices * 8 : 0;
+    // While splitting, 8 times the cap, but never past 3 million points, about what fits in the 2 GB the engine may use:
+    // past that the browser would run out of memory before the cap's message.
+    pmp_remesh_max_vertices = max_vertices > 0 ? std::min<size_t>((size_t)max_vertices * 8, 3000000) : 0;
     pmp_remesh_capped = false;
     pmp_remesh_progress = on_progress;
     remeshing = &mesh;
@@ -254,6 +261,11 @@ EMSCRIPTEN_KEEPALIVE int rs_remesh(const double* pos, int nv, const uint32_t* id
     for (auto f : mesh.faces())
         for (auto v : mesh.vertices(f))
             out_indices.push_back(v.idx());
+    auto ef = mesh.get_edge_property<bool>("e:feature");
+    if (ef)
+        for (auto e : mesh.edges())
+            if (ef[e])
+                out_feature_edges.push_back(mesh.vertex(e, 0).idx()), out_feature_edges.push_back(mesh.vertex(e, 1).idx());
     return 0;
 }
 
@@ -262,6 +274,8 @@ EMSCRIPTEN_KEEPALIVE int rs_face_count() { return (int)(out_indices.size() / 3);
 EMSCRIPTEN_KEEPALIVE const double* rs_positions() { return out_positions.data(); }
 EMSCRIPTEN_KEEPALIVE const uint32_t* rs_indices() { return out_indices.data(); }
 EMSCRIPTEN_KEEPALIVE const int32_t* rs_sources() { return out_source.data(); }
+EMSCRIPTEN_KEEPALIVE int rs_result_feature_count() { return (int)(out_feature_edges.size() / 2); }
+EMSCRIPTEN_KEEPALIVE const uint32_t* rs_result_features() { return out_feature_edges.data(); }
 EMSCRIPTEN_KEEPALIVE int rs_feature_count() { return out_features; }
 EMSCRIPTEN_KEEPALIVE int rs_border_count() { return out_borders; }
 EMSCRIPTEN_KEEPALIVE const char* rs_error() { return last_error.c_str(); }

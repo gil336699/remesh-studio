@@ -7,7 +7,7 @@ const post = (m: unknown, t: Transferable[] = []) => (self as unknown as Worker)
 self.onmessage = async (e: MessageEvent<In>) => {
   try {
     const r = await remesh(e.data.mesh, e.data.settings, e.data.keep, (pass, passes, points) => post({ type: 'progress', pass, passes, points }))
-    post({ type: 'done', result: r }, [r.mesh.positions.buffer, r.mesh.indices.buffer, r.sources.buffer])
+    post({ type: 'done', result: r }, [r.mesh.positions.buffer, r.mesh.indices.buffer, r.sources.buffer, r.features.buffer])
   } catch (err) {
     post({ type: 'error', message: err instanceof Error ? err.message : String(err) })
   }

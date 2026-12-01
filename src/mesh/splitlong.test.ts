@@ -43,7 +43,7 @@ describe('split long triangles first', () => {
     const fake: Remesher = async (mesh, settings) => {
       calls.push(!!settings.splitLong)
       if (calls.length === 1) throw new Error('The remesh kept adding points, far past the 500 this model should need, and was stopped.')
-      return { mesh: { positions: mesh.positions, indices: mesh.indices }, sources: Int32Array.from({ length: mesh.positions.length / 3 }, (_, i) => i), sharpEdges: 0, borderEdges: 0, ms: 1 }
+      return { mesh: { positions: mesh.positions, indices: mesh.indices }, sources: Int32Array.from({ length: mesh.positions.length / 3 }, (_, i) => i), sharpEdges: 0, borderEdges: 0, ms: 1, features: new Uint32Array(0) }
     }
     const s = new Session(fake)
     s.open(await readStep('prism-a'), { name: 'p', kind: 'step', bytes: 0, hash: 'p', units: 'mm' }, 0.05)

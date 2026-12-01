@@ -6,17 +6,18 @@ import { Histogram } from './components/Histogram'
 import { Modal } from './components/Modal'
 import { SectionInset } from './components/SectionInset'
 import { GapLegend } from './components/GapLegend'
+import { setHoverFace } from './components/hover'
 import { TabPanel, Tabs } from './components/Tabs'
 import { TooltipLayer } from './components/Tooltip'
 import { frameOf } from './components/frame'
 import { CompareLayer, type Pick, Viewport, type ViewMode } from './components/Viewport'
 import { GAP_DEFAULT, type CleanReport } from './mesh/clean'
 import { makeRecipe, parseRecipe, stepName, UNITS, type Recipe, type Source, type Step, type Unit } from './mesh/recipe'
-import { growthRange, roundSize, sizeRange } from './mesh/export'
+import { growthRange, MOST_TRIANGLES_OFFERED, roundSize, sizeRange } from './mesh/export'
 import { selectionArea, splitKeptEdges } from './mesh/edit'
 import { estimateTriangles, sizeForTriangles } from './mesh/estimate'
 import { type Axis, squeezedArea, STRETCH_RANGE, type Stretch, stretchDirection, TURNS_TOWARD } from './mesh/stretch'
-import type { Graded } from './mesh/remesh'
+import { type Graded, type RemeshSettings as Settings, shapeOf } from './mesh/remesh'
 import type { Measure } from './mesh/quality'
 import { SHARP_DEFAULT, SHARP_RANGE, type RemeshSettings } from './mesh/remesh'
 import type { Mesh } from './mesh/types'
@@ -39,7 +40,7 @@ type Tool = 'orbit' | 'brush' | 'flat' | 'cad'
 type Busy = null | { kind: 'open' | 'remesh' | 'export' | 'edit' | 'run'; pass?: number; passes?: number; step?: number; steps?: number; retrying?: boolean }
 type Model = { name: string; report: CleanReport; measure: Measure; view: ViewMesh; original: Mesh; opened: Mesh; wall: Wall; source: Source; cadFaces: number; bodies: number; unit: Unit }
 // shape: how the remesh sized its triangles, for the Export tab's Growth Studio notes.
-type Result = { measure: Measure; view: ViewMesh; result: Mesh; ms: number; check: Remeshed['check']; size: number; shape: 'even' | 'graded' | 'stretched' }
+type Result = { measure: Measure; view: ViewMesh; result: Mesh; ms: number; check: Remeshed['check']; size: number; shape: 'even' | 'graded' | 'stretched'; settings: Settings }
 type Ask = null | { title: string; text: string; confirm: string; action: () => void }
 
 // Three significant figures, for estimates: 21,914 becomes 21,900.
@@ -144,8 +145,6 @@ export default function App() {
   const [savedSteps, setSavedSteps] = useState('[]')
   const [carryOn, setCarryOn] = useState<{ recipe: Recipe; from: number } | null>(null)
   const [mode, setMode] = useState<ViewMode>('triangles')
-  // The triangle under the pointer, for the Gap view's reading.
-  const [hoverFace, setHoverFace] = useState<number | null>(null)
   const [showOriginal, setShowOriginal] = useState(false)
   const [compare, setCompare] = useState(false)
   const [split, setSplit] = useState(50)
@@ -256,7 +255,7 @@ export default function App() {
   const onRemeshed = (r: Remeshed) => {
     // A runaway retried with long triangles split: the switch shows that it is now on.
     if (r.retried) setSettings(s => ({ ...s, splitLong: true }))
-    setResult({ measure: r.measure, view: r.view, result: r.result, ms: r.ms, check: r.check, size: r.size, shape: r.settings.graded ? 'graded' : r.settings.stretch ? 'stretched' : 'even' })
+    setResult({ measure: r.measure, view: r.view, result: r.result, ms: r.ms, check: r.check, size: r.size, shape: shapeOf(r.settings), settings: r.settings })
     setSteps(r.steps)
     setUnsaved(true)
     setShowOriginal(false)
@@ -272,7 +271,7 @@ export default function App() {
     setBusy(null)
     const flagged: number[] = []
     result?.view.flags.forEach((f, i) => { if (f === 2) flagged.push(i) })
-    if (model) await ask({ type: 'restore', unit: model.unit, opened: model.opened, original: model.original, result: result?.result ?? null, flagged, keep, sizes, steps, source: model.source, gap: GAP_DEFAULT, sharpAngle: settings.sharpAngle, size: result?.size ?? 0 })
+    if (model) await ask({ type: 'restore', unit: model.unit, opened: model.opened, original: model.original, result: result?.result ?? null, flagged, keep, sizes, resultSettings: result?.settings ?? null, steps, source: model.source, gap: GAP_DEFAULT, sharpAngle: settings.sharpAngle, size: result?.size ?? 0 })
     setHistory({ undo: false, redo: false })
     setSelection(s => ({ faces: new Uint8Array(s.faces.length), count: 0, area: 0 }))
     setStatus('Stopped. The mesh is as it was; undo starts again from here.')
@@ -498,7 +497,7 @@ export default function App() {
   const freeArea = model ? Math.max(0, model.measure.area - keptArea) : 0
   const freeShare = model && model.measure.area > 0 ? freeArea / model.measure.area : 1
   const lineLength = model ? ((settings.keepSharp ? model.measure.sharpLength : 0) + model.measure.rimLength) * freeShare : 0
-  const shape = settings.graded ? 'graded' : settings.stretch ? 'stretched' : 'even'
+  const shape = shapeOf(settings)
   // Stretched: even on the model squeezed along the direction, so the estimate uses the squeezed area.
   const stretchArea = useMemo(() => (model && settings.stretch ? squeezedArea(model.original, settings.stretch) : 0), [model, settings.stretch])
   const areaFor = shape === 'stretched' && model && model.measure.area > 0 ? freeArea * stretchArea / model.measure.area : freeArea
@@ -512,8 +511,16 @@ export default function App() {
     else if (to === 'stretched') setSettings(s => ({ ...s, graded: null, stretch: stretchDraft }))
     else setSettings(s => ({ ...s, graded: null, stretch: null }))
   }
-  const setGraded = (g: Partial<Graded>) => setSettings(s => { if (!s.graded) return s; const next = { ...s.graded, ...g }; setGradedDraft(next); return { ...s, graded: next } })
-  const setStretch = (t: Partial<Stretch>) => setSettings(s => { if (!s.stretch) return s; const next = { ...s.stretch, ...t }; setStretchDraft(next); return { ...s, stretch: next } })
+  const setGraded = (g: Partial<Graded>) => {
+    if (!settings.graded) return
+    const next = { ...settings.graded, ...g }
+    setGradedDraft(next); setSettings(s => ({ ...s, graded: next }))
+  }
+  const setStretch = (t: Partial<Stretch>) => {
+    if (!settings.stretch) return
+    const next = { ...settings.stretch, ...t }
+    setStretchDraft(next); setSettings(s => ({ ...s, stretch: next }))
+  }
   const stretchWallNote = model?.wall && settings.stretch && model.wall.thickness / settings.stretch.ratio < settings.size
     ? `Squeezed ${settings.stretch.ratio}×, the thinnest wall, ${fmt(model.wall.thickness, 2)} mm, is ${fmt(model.wall.thickness / settings.stretch.ratio, 2)} mm across the triangles if it lies across the direction: the remesh may cross it there. Check Quality afterwards, or use a smaller stretch.` : ''
   // The size field shows the size, or the estimated count in Count mode; it is set while you aren't typing in it.
@@ -660,7 +667,7 @@ export default function App() {
           </div>
           <div className="button-row three" role="group" aria-label="Painted sizes">
             <button type="button" aria-disabled={!selection.count || !!busy} data-tip={selection.count ? 'Half the triangle size on the selected faces in a Graded remesh, within its smallest size. Press again for a quarter.' : 'Select faces first.'} onClick={() => void edit('finer')}>Finer</button>
-            <button type="button" aria-disabled={!selection.count || !!busy} data-tip={selection.count ? 'Twice the triangle size on the selected faces in a Graded remesh, within its largest size. Press again for four times.' : 'Select faces first.'} onClick={() => void edit('coarser')}>Coarser</button>
+            <button type="button" aria-disabled={!selection.count || !!busy} data-tip={selection.count ? 'Twice the triangle size on the selected faces in a Graded remesh, within its largest size, so it works only where the surface bends: flat areas are already at the largest. Press again for four times.' : 'Select faces first.'} onClick={() => void edit('coarser')}>Coarser</button>
             <button type="button" aria-disabled={!selection.count || !!busy} data-tip={selection.count ? 'The selected faces go back to the size the curvature sets.' : 'Select faces first.'} onClick={() => void edit('resetSize')}>Reset size</button>
           </div>
           {(painted.finer > 0 || painted.coarser > 0) && <p className="hint">{[painted.finer ? `${fmt(painted.finer)} ${painted.finer === 1 ? 'face' : 'faces'} finer, in teal` : '', painted.coarser ? `${fmt(painted.coarser)} coarser, in sand` : ''].filter(Boolean).join('; ')}.{shape === 'graded' ? '' : ' Painted sizes count in a Graded remesh only.'}</p>}
@@ -703,7 +710,7 @@ export default function App() {
                 style={{ ['--fill' as string]: `${((Math.min(settings.graded.minSize, settings.size) - sizeMin) / Math.max(0.01, settings.size - sizeMin)) * 100}%` }}
                 onChange={e => setGraded({ minSize: +e.target.value })} />
             </label>
-            <label data-tip="How far a triangle may sit from the curved surface: smaller makes more, smaller triangles where it bends. Most triangles stay within it; a few, where a curve meets a flat, reach about twice it. The Gap view shows where.">
+            <label data-tip="How far a triangle may sit from the curved surface: smaller makes more, smaller triangles where it bends. Most triangles stay within it while the Smallest size allows: pmp lets edges run a third longer than it asks, so a few, where a curve meets a flat, reach nearly twice it, and where the Smallest size holds the triangles back, more. Details finer than the triangles aren't followed. The Gap view shows where.">
               <span>Follow curves within<b>{fmt(settings.graded.error, 2)} mm</b></span>
               <input type="range" min={0.01} max={0.2} step={0.01} value={settings.graded.error} disabled={!model || !!busy} aria-valuetext={`${fmt(settings.graded.error, 2)} mm`}
                 style={{ ['--fill' as string]: `${((settings.graded.error - 0.01) / 0.19) * 100}%` }}
@@ -720,14 +727,14 @@ export default function App() {
               <input type="range" min={-90} max={90} step={5} value={settings.stretch.angle} disabled={!model || !!busy} aria-valuetext={`${settings.stretch.angle}°`}
                 style={{ ['--fill' as string]: `${((settings.stretch.angle + 90) / 180) * 100}%` }} onChange={e => setStretch({ angle: +e.target.value })} />
             </label>
-            <label data-tip="How many times longer the triangles are along the direction than across it.">
+            <label data-tip="How many times longer the triangles are along the direction than across it, on faces the direction runs along. Faces facing the direction stay even; slanted faces get less.">
               <span>Stretch<b>{settings.stretch.ratio}×</b></span>
               <input type="range" min={1.5} max={STRETCH_RANGE[1]} step={0.5} value={settings.stretch.ratio} disabled={!model || !!busy} aria-valuetext={`${settings.stretch.ratio} times`}
                 style={{ ['--fill' as string]: `${((settings.stretch.ratio - 1.5) / (STRETCH_RANGE[1] - 1.5)) * 100}%` }} onChange={e => setStretch({ ratio: +e.target.value })} />
             </label>
           </>}
           {estimate > 0 && <p className="hint">{sizeNote || (settings.graded
-            ? `Between about ${fmt(roundTo3(estimate))} triangles (all at ${mm(settings.size)}) and ${fmt(roundTo3(gradedMost))} (all at ${mm(settings.graded.minSize)}, ${megabytes(stlBytes(gradedMost))} as STL); more where the surface bends${painted.finer ? ' or is painted finer' : ''}.`
+            ? `Between about ${fmt(roundTo3(estimate))} triangles (all at ${mm(settings.size)}) and ${fmt(roundTo3(gradedMost))} (all at ${mm(settings.graded.minSize)}, ${megabytes(stlBytes(gradedMost))} as STL); more where the surface bends${painted.finer ? ' or is painted finer' : ''}.${gradedMost > MOST_TRIANGLES_OFFERED ? ' If much of it bends, that is more than a browser holds well, and the remesh stops with a message; a larger Smallest size is safer.' : ''}`
             : `About ${fmt(roundTo3(estimate))} triangles at ${mm(settings.size)}${settings.stretch ? ` across, ${mm(settings.size * settings.stretch.ratio)} along ${settings.stretch.axis.toUpperCase()}${settings.stretch.angle ? ` turned ${settings.stretch.angle}°` : ''}` : ''}${settings.keepSharp ? '' : ' (rougher with Sharp edges off)'}, about ${megabytes(stlBytes(estimate))} as STL.`)}</p>}
           {stretchWallNote && <p className="hint">{stretchWallNote}</p>}
           {range && !model?.measure.closed && !inRange && <p className="hint">{`Outside the ${fmt(range.min, 1)}–${mm(range.max)} Growth Studio splits at on this model; sent there, it uses the nearest. Other uses aren’t limited.`}</p>}
@@ -785,7 +792,7 @@ export default function App() {
         <section>
           <h2>Growth Studio</h2>
           <p className="hint">{result ? `Sends the remesh with its split length, ${fmt(result.size, 1)} mm${result.shape === 'graded' ? ' (its largest size)' : result.shape === 'stretched' ? ' (its size across)' : ''}${result.shape === 'stretched' ? '.' : ', so Growth Studio leaves its triangles as they are.'}` : 'Sends the model as it is; remesh it first to send even triangles Growth Studio leaves as they are.'}</p>
-          {result?.shape === 'graded' && <p className="hint">Graded: Growth Studio splits edges longer than the split length, so the small triangles grow first.</p>}
+          {result?.shape === 'graded' && <p className="hint">Graded: Growth Studio splits any edge that grows past the split length, here the largest size, so the small triangles split later, once they have grown.</p>}
           {result?.shape === 'stretched' && <p className="hint">Stretched: Growth Studio splits the long edges along the stretch at once and grows evenly from there, so the stretch fades. Stretched is mainly for cells and patterns.</p>}
           <button type="button" className="wide primary" aria-disabled={!model || !!busy} data-tip={model ? 'Open the mesh in Growth Studio, in the tab already open or a new one. Growth Studio asks before replacing unsaved work.' : 'Open a model first.'} onClick={sendToGrowth}>Send to Growth Studio</button>
           <p className="hint">Needs Growth Studio 0.19.0 or later at the same address (gil336699.github.io). Export OBJ works anywhere.</p>
@@ -797,7 +804,7 @@ export default function App() {
       <div className="viewport-bars"><div className="viewport-bar-row">
         <div className="floating-bar glass" role="group" aria-label="View">
           {(['shaded', 'triangles', 'quality', 'cells', 'gap'] as ViewMode[]).map(m => <button key={m} type="button" aria-pressed={mode === m} data-key="V"
-            data-tip={m === 'shaded' ? 'The surface alone.' : m === 'triangles' ? 'The surface with its triangles.' : m === 'quality' ? 'Thin triangles light orange, flagged ones dark red.' : m === 'gap' ? 'How far each new triangle sits from the model as opened, in mm: light red at 0.05 mm, deep red at 0.2 mm and more.' : `Each point's cell: the polygon through the centres of its triangles, as Export cells writes them.${cellsReady ? ` ${fmt(cellsView!.count)} cells.` : ''}`}
+            data-tip={m === 'shaded' ? 'The surface alone.' : m === 'triangles' ? 'The surface with its triangles.' : m === 'quality' ? 'Thin triangles light orange, flagged ones dark red.' : m === 'gap' ? 'How far each new triangle sits from the model before the remesh, in mm: light red at 0.05 mm, deep red at 0.2 mm and more.' : `Each point's cell: the polygon through the centres of its triangles, as Export cells writes them.${cellsReady ? ` ${fmt(cellsView!.count)} cells.` : ''}`}
             onClick={() => setMode(m)}>{m[0].toUpperCase() + m.slice(1)}</button>)}
         </div>
         <div className="floating-bar glass" role="group" aria-label="Compare and cut">
@@ -823,7 +830,7 @@ export default function App() {
         <ol><li><b>Open</b> an STL, OBJ or STEP, or use the sample.</li><li><b>Remesh</b> at a Triangle size in mm. Sharp edges and rims stay.</li><li><b>Export</b> STL, OBJ or cells, or send it to Growth Studio.</li></ol>
         <button type="button" className="primary" data-tip="Hide the quick start. It comes back from ? in the top left." onClick={() => { localStorage.setItem(QUICK_START_KEY, '1'); setQuickStart(false) }}>Got it</button>
       </section>}
-      {mode === 'gap' && !editing && <GapLegend gaps={showingModel ? null : result?.view.gaps ?? null} hover={showingModel ? null : hoverFace} />}
+      {mode === 'gap' && !editing && <GapLegend gaps={showingModel ? null : result?.view.gaps ?? null} />}
       {section.on && section.cut && <SectionInset original={section.cut.original} result={showingModel ? null : section.cut.result}
         label={`Cut at ${fmt(section.at - cx, 1)} mm from the middle.${model?.wall ? ` Thinnest wall ${fmt(model.wall.thickness, 2)} mm.` : ''}`} />}
       <div className="dock">
@@ -862,7 +869,7 @@ export default function App() {
             <Row label="Triangles" a={fmt(before.triangles)} b={after && fmt(after.triangles)} />
             <Row label="Points" a={fmt(before.points)} b={after && fmt(after.points)} />
             <Row label="Edges" a={`${fmt(before.edgeMin, 1)}–${fmt(before.edgeMax, before.edgeMax < 10 ? 1 : 0)} mm`} b={after && `${fmt(after.edgeMin, 1)}–${fmt(after.edgeMax, 1)} mm`} />
-            <Row label={<span className="term" tabIndex={0} data-tip="Triangles whose smallest angle is under 20°. They shade and simulate poorly, make cells uneven, and grow poorly in Growth Studio, which splits edges by length, so a thin triangle stays thin.">Thin triangles</span>} a={pct(before.thinShare)} b={after && pct(after.thinShare)} />
+            <Row label={<span className="term" tabIndex={0} data-tip="Triangles whose smallest angle is under 20°. They shade and simulate poorly, make cells uneven, and grow poorly in Growth Studio, which splits edges by length, so a thin triangle stays thin. A stretched remesh is judged squeezed back, where its triangles are even.">{result?.shape === 'stretched' && !showingModel ? 'Thin, squeezed back' : 'Thin triangles'}</span>} a={pct(before.thinShare)} b={after && pct(after.thinShare)} />
             <Row label="Sharp loops" a={fmt(before.sharpLoops)} b={after && fmt(after.sharpLoops)} />
             <Row label="Rims" a={before.rims ? mm(before.rimLength) : 'none'} b={after && (after.rims ? mm(after.rimLength) : 'none')} />
             {result && <Row label={<span className="term" tabIndex={0} data-tip="The farthest a new triangle sits from the original (at its centre, edge midpoints or corners, as the Gap view shows), and the farthest the original sits from the new mesh.">Farthest apart</span>} a="" b={`${fmt(result.check.maxGap, 2)} / ${fmt(result.check.back, 2)} mm`} />}
@@ -904,7 +911,7 @@ export default function App() {
         <div><dt><kbd>?</kbd></dt><dd>This list</dd></div>
       </dl>
       <h2>Even, Graded, Stretched</h2>
-      <p className="hint"><b>Even</b> makes one size everywhere, the most even triangles, for printing, simulation, cells or growing. <b>Graded</b> makes triangles smaller where the surface bends, between its smallest and largest size, so most stay within the distance you set of its curves; paint Finer or Coarser on faces in the Edit tab to change it there. On CAD files with many small faces it can make more triangles cross. <b>Stretched</b> makes triangles longer along one straight direction, for cells and patterns: the model is squeezed along it, remeshed evenly and stretched back. A direction that turns across the surface, such as a helix, isn’t possible this way. Anything stacked along the direction, such as a saucer’s steps, comes closer while squeezed, so check Quality afterwards. The Gap view shows how far each triangle sits from the model as opened.</p>
+      <p className="hint"><b>Even</b> makes one size everywhere, the most even triangles, for printing, simulation, cells or growing. <b>Graded</b> makes triangles smaller where the surface bends, between its smallest and largest size, so most stay within the distance you set of its curves, as far as the Smallest size allows; paint Finer or Coarser on faces in the Edit tab to change it there. On CAD files with many small faces it can make more triangles cross. <b>Stretched</b> makes triangles longer along one straight direction, for cells and patterns: the model is squeezed along it, remeshed evenly and stretched back. Faces the direction runs along get the full stretch; faces facing it stay even. A direction that turns across the surface, such as a helix, isn’t possible this way. A stretch across a curve makes facets that cut it, so check the Gap view. Anything stacked along the direction, such as a saucer’s steps, comes closer while squeezed, so check Quality afterwards. The Gap view shows how far each triangle sits from the model before the remesh.</p>
       <p className="hint">Remesh Studio {version}. Everything runs in your browser; files stay on your computer. The remesh engine is pmp-library (MIT), with Eigen (MPL-2.0); the view uses three.js (MIT). STEP files are read by occt-import-js and Open CASCADE (LGPL-2.1), loaded separately and only for STEP; their source is on each <a href="https://github.com/gil336699/remesh-studio/releases" data-tip="The releases on GitHub, with the STEP reader’s source attached.">release</a>. See the <a href="THIRD-PARTY-NOTICES.txt" target="_blank" rel="noreferrer" data-tip="Every licence the app includes, in a new tab.">third-party notices</a>.</p>
       <div className="confirm-actions">
         <button type="button" onClick={() => { localStorage.removeItem(QUICK_START_KEY); setQuickStart(true); setHelp(false) }}>Show the quick start</button>
@@ -924,7 +931,7 @@ export default function App() {
 
 function remeshLine(r: Remeshed) {
   const flagged = r.check.flagged
-  return `${r.retried ? 'It ran away on long CAD triangles, so they were split first and it ran again; Split long triangles first is now on for this model. ' : ''}Remeshed in ${fmt(r.ms / 1000, 1)} s: ${fmt(r.measure.triangles)} triangles, edges ${fmt(r.measure.edgeMin, 1)}–${mm(r.measure.edgeMax)}, ${pct(r.measure.thinShare)} thin${r.settings.stretch ? ' squeezed back (stretched triangles are thin by design)' : ''}.`
+  return `${r.retried ? 'It ran away on long CAD triangles, so they were split first and it ran again; Split long triangles first is now on for this model. ' : ''}Remeshed in ${fmt(r.ms / 1000, 1)} s: ${fmt(r.measure.triangles)} triangles, edges ${fmt(r.measure.edgeMin, 1)}–${mm(r.measure.edgeMax)}, ${pct(r.measure.thinShare)} thin${shapeOf(r.settings) === 'stretched' ? ' judged squeezed back (stretched triangles are long, and thin from about 3×)' : ''}.`
     + (flagged ? ` ${fmt(flagged)} flagged${r.check.crossings ? `, ${fmt(r.check.crossings)} of them crossing each other` : ''}: see Quality.` : ` ${keptLine(r.measure)}`)
 }
 

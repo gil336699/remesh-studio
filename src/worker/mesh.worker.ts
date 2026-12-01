@@ -47,9 +47,9 @@ function currentCells(of: 'model' | 'result', angle: number | null): Cells {
 const post = (reply: Reply, transfer: Transferable[] = []) => (self as unknown as Worker).postMessage(reply, transfer)
 const copy = (m: Mesh): Mesh => ({ positions: m.positions.slice(), indices: m.indices.slice(), ...(m.cad ? { cad: m.cad.slice() } : {}) })
 
-// thinOf: the mesh whose angles say which triangles are thin, when not m itself (a stretched remesh, squeezed back).
+// angles: each triangle's smallest angle, when not m's own (a stretched remesh, see remeshedReply).
 // sharpPairs: the sharp edges to draw, instead of those bending more than the angle (a stretched remesh).
-function view(m: Mesh, flagged: Iterable<number> = [], thinOf: Mesh = m, sharpPairs?: Uint32Array): ViewMesh {
+function view(m: Mesh, flagged: Iterable<number> = [], angles: Float64Array = smallestAngles(m), sharpPairs?: Uint32Array): ViewMesh {
   const P = m.positions, n = P.length / 3
   const { faces } = edgeUse(m.indices, n)
   const cos = Math.cos(sharpAngle * Math.PI / 180)
@@ -67,7 +67,7 @@ function view(m: Mesh, flagged: Iterable<number> = [], thinOf: Mesh = m, sharpPa
     }
   }
   const flags = new Uint8Array(m.indices.length / 3)
-  smallestAngles(thinOf).forEach((a, f) => { if (a < THIN_DEG) flags[f] = 1 })
+  angles.forEach((a, f) => { if (a < THIN_DEG) flags[f] = 1 })
   for (const f of flagged) flags[f] = 2
   return { positions: Float32Array.from(P), indices: m.indices.slice(), sharp: Float32Array.from(sharp), rims: Float32Array.from(rims), flags }
 }
@@ -88,13 +88,24 @@ function editedReply(id: number, message: string): [Edited, Transferable[]] {
 }
 
 function remeshedReply(id: number, r: RemeshOutcome, size: number): [Remeshed, Transferable[]] {
-  // Stretched triangles are thin by design; they are judged squeezed back, where the remesh made them even.
+  // Stretched triangles are long by design, so a triangle counts as thin only if it is thin both as it is and squeezed
+  // back, where the remesh made it even: its smallest angle is the larger of the two. Kept faces, split evenly as they
+  // are, would look thin squeezed back.
   const st = shapeOf(r.settings) === 'stretched' ? r.settings.stretch! : null
-  const thinOf = st ? { positions: scaleAlong(r.out.mesh.positions, stretchDirection(st), 1 / st.ratio), indices: r.out.mesh.indices } : r.out.mesh
+  const own = smallestAngles(r.out.mesh)
+  const angles = st ? (() => {
+    const sq = smallestAngles({ positions: scaleAlong(r.out.mesh.positions, stretchDirection(st), 1 / st.ratio), indices: r.out.mesh.indices })
+    return own.map((a, f) => Math.max(a, sq[f]))
+  })() : own
   // Its sharp lines are the engine's: stretched back, long triangles on a round wall meet at angles that read as sharp.
-  const v = { ...view(r.out.mesh, r.check.flagged, thinOf, st ? r.out.features : undefined), gaps: r.gaps.slice() }
+  const v = { ...view(r.out.mesh, r.check.flagged, angles, st ? r.out.features : undefined), gaps: r.gaps.slice() }
   const m = measure(r.out.mesh, sharpAngle, st ? r.out.features : undefined)
-  if (st) { const q = measure(thinOf, sharpAngle); m.thinShare = q.thinShare; m.histogram = q.histogram }
+  if (st) {
+    const histogram = new Array(12).fill(0)
+    let thin = 0
+    for (const a of angles) { histogram[Math.min(11, Math.floor(a / 5))]++; if (a < THIN_DEG) thin++ }
+    m.thinShare = angles.length ? thin / angles.length : 0; m.histogram = histogram.map(h => h / (angles.length || 1))
+  }
   return [{
     type: 'remeshed', id, measure: m, view: v, result: copy(r.out.mesh), ms: r.out.ms,
     check: { flagged: r.check.flagged.length, crossings: r.crossings, facingAway: r.check.facingAway, far: r.check.far, maxGap: r.gaps.reduce((a, g) => Math.max(a, g), 0), limit: r.check.limit, back: r.back }, size, steps: structuredClone(session.steps), retried: r.retried, settings: r.settings,

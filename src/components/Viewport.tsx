@@ -1,6 +1,6 @@
 import { Line, OrbitControls } from '@react-three/drei'
 import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber'
-import { type ComponentRef, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import { type ComponentRef, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { BufferAttribute, BufferGeometry, Color, type DirectionalLight, NeutralToneMapping, Plane, Quaternion, Vector3 } from 'three'
 import type { ViewMesh } from '../worker/messages'
 import type { Frame } from './frame'
@@ -13,8 +13,9 @@ export type Pick = { face: number; point: [number, number, number]; kind: 'down'
 // pair also differs without colour (found in the drawing set's grayscale check). Selected faces are blue, kept purple.
 const CLAY = new Color('#e4e0da'), THIN = new Color('#ff9500'), FLAG = new Color('#c4271d')
 const SELECTED = new Color('#3d8bff'), KEPT = new Color('#9b7be0')
-// Painted sizes: finer teal, coarser sand, lighter than selected and kept, which they sit under.
-const FINER = new Color('#5fb7a8'), COARSER = new Color('#d8b46a')
+// Painted sizes: finer dark teal (3.9:1 on clay), coarser gold, between clay and teal in lightness so the three differ
+// in grayscale too.
+const FINER = new Color('#237a6e'), COARSER = new Color('#c08a1e')
 const ARROW = '#0a6cf0'
 const SHARP = '#0055c4', RIM = '#137038'
 const gapStops = GAP_STOPS.map(([g, c]) => [g, new Color(c)] as const)
@@ -86,7 +87,7 @@ function Model({ view, frame, mode, marks, clipX, cells, onPick, onHover, arrow 
   }
   return <group rotation={[-Math.PI / 2, 0, 0]} scale={scale}>
     <group position={[-center[0], -center[1], -center[2]]}>
-      <mesh geometry={geometry} onPointerDown={pick('down')} onPointerUp={pick('up')} onPointerOut={() => onHover?.(null)}
+      <mesh geometry={geometry} onPointerDown={e => { if (onHover && e.faceIndex != null) onHover(e.faceIndex); pick('down')(e) }} onPointerUp={pick('up')} onPointerOut={() => onHover?.(null)}
         onPointerMove={e => { if (e.buttons) pick('move')(e); else if (onHover && e.faceIndex != null) onHover(e.faceIndex) }}>
         <meshStandardMaterial key={`${mode}-${planes.length}`} vertexColors flatShading roughness={0.72} metalness={0} side={2}
           clippingPlanes={planes} polygonOffset polygonOffsetFactor={1} polygonOffsetUnits={1} />
@@ -99,18 +100,37 @@ function Model({ view, frame, mode, marks, clipX, cells, onPick, onHover, arrow 
       </mesh>}
       {sharp.length > 0 && clipX == null && <Line points={sharp} segments color={SHARP} lineWidth={1.6} raycast={() => null} />}
       {rims.length > 0 && clipX == null && <Line points={rims} segments color={RIM} lineWidth={3.6} raycast={() => null} />}
-      {arrow && <StretchArrow d={arrow} center={center} radius={0.62 / scale} />}
+      {arrow && <StretchArrow d={arrow} center={center} radius={0.62 / scale} scale={scale} positions={view.positions} />}
     </group>
   </group>
 }
 
-// The stretch direction: a line beside the model with a head at each end, since a stretch has no sign.
-function StretchArrow({ d, center, radius }: { d: [number, number, number]; center: number[]; radius: number }) {
-  // Any direction square to d, for the heads' barbs.
-  const side = Math.abs(d[2]) < 0.9 ? [d[1], -d[0], 0] : [0, d[2], -d[1]]
-  const l = Math.hypot(side[0], side[1], side[2]) || 1
-  // Beside the model rather than through it, so its walls don't hide it.
-  const at = (t: number, w = 0): [number, number, number] => [0, 1, 2].map(k => center[k] + d[k] * t + side[k] / l * (w + 1.6 * radius)) as [number, number, number]
+// The stretch direction: a line beside the model, on the side square to both the direction and the view, so it is
+// seen whichever way the camera looks. A head at each end, since a stretch has no sign. It follows the camera as it
+// orbits, moving only when the view has turned by more than about 15°.
+function StretchArrow({ d, center, radius, scale, positions }: { d: [number, number, number]; center: number[]; radius: number; scale: number; positions: Float32Array }) {
+  const camera = useThree(s => s.camera)
+  const sideOf = (): [number, number, number] => {
+    // The camera seen from the model's centre, in its millimetres: the model group turns Z up to Y up, (x, y, z) to
+    // (x, z, −y), scales, and sits with its centre at the origin the camera orbits.
+    const c = camera.position, v = [c.x / scale, -c.z / scale, c.y / scale]
+    let s = [d[1] * v[2] - d[2] * v[1], d[2] * v[0] - d[0] * v[2], d[0] * v[1] - d[1] * v[0]]
+    if (Math.hypot(s[0], s[1], s[2]) < 1e-6) s = Math.abs(d[2]) < 0.9 ? [d[1], -d[0], 0] : [0, d[2], -d[1]]
+    const l = Math.hypot(s[0], s[1], s[2]) || 1
+    return [s[0] / l, s[1] / l, s[2] / l]
+  }
+  const [side, setSide] = useState(sideOf)
+  useFrame(() => {
+    const n = sideOf()
+    if (n[0] * side[0] + n[1] * side[1] + n[2] * side[2] < Math.cos(Math.PI / 12)) setSide(n)
+  })
+  // Just past the model's outline on that side, so it stays near the model rather than under a panel.
+  const reach = useMemo(() => {
+    let most = 0
+    for (let i = 0; i < positions.length; i += 3) most = Math.max(most, (positions[i] - center[0]) * side[0] + (positions[i + 1] - center[1]) * side[1] + (positions[i + 2] - center[2]) * side[2])
+    return most
+  }, [positions, center, side])
+  const at = (t: number, w = 0): [number, number, number] => [0, 1, 2].map(k => center[k] + d[k] * t + side[k] * (w + reach + 0.12 * radius)) as [number, number, number]
   const head = (t: number) => { const back = t - Math.sign(t) * 0.12 * radius; return [at(t), at(back, 0.07 * radius), at(t), at(back, -0.07 * radius)] }
   return <Line points={[at(-radius), at(radius), ...head(radius), ...head(-radius)]} segments color={ARROW} lineWidth={2.4} raycast={() => null} />
 }

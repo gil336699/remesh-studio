@@ -170,11 +170,15 @@ export class Session {
       this.steps = [...this.steps, step]
       return `Deleted ${faces(n)}, ${cm2(a)}. Remesh again to rebuild the triangles.`
     }
-    this.remember()
     const sel = this.selection, picks = this.picks
     if (op === 'finer' || op === 'coarser' || op === 'resetSize') {
       const sizes = this.sizes.slice(), d = op === 'finer' ? -1 : 1
       sel.forEach((s, f) => { if (s) sizes[f] = op === 'resetSize' ? 0 : Math.max(-SIZE_LEVELS, Math.min(SIZE_LEVELS, sizes[f] + d)) })
+      // Nothing changes past the limit: no undo step, no recipe step.
+      if (sizes.every((l, f) => l === this.sizes[f])) {
+        throw new Error(op === 'resetSize' ? 'These faces have no painted size.' : `These faces are already ${op === 'finer' ? 'at the finest, a quarter of the size' : 'at the coarsest, four times the size'}.`)
+      }
+      this.remember()
       this.sizes = sizes
       // The last remesh no longer matches the sizes asked for, as after any edit (the page drops it too).
       this.result = null; this.resultFlagged = new Set(); this.resultSettings = null
@@ -184,6 +188,7 @@ export class Session {
       const level = Math.round(sel.reduce((a, s, f) => a + (s ? sizes[f] : 0), 0) / n)
       return `${faces(n)} ${op === 'finer' ? 'finer' : 'coarser'}: ${level === 0 ? 'as the curvature sets them' : level < 0 ? `${2 ** -level} times smaller` : `${2 ** level} times larger`} in a Graded remesh, within its smallest and largest size.`
     }
+    this.remember()
     const next = this.keep.slice()
     sel.forEach((s, f) => { if (s) next[f] = op === 'keep' ? 1 : 0 })
     this.setModel(m, next, this.sizes)

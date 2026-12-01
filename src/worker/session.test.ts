@@ -288,4 +288,12 @@ describe('1.2: painted sizes, Graded and Stretched in recipes', () => {
     expect(r.out.mesh.indices.length).toBeGreaterThan(0)
     expect(r.check.flagged.length).toBe(0)
   }, 60_000)
+  it('records nothing when Finer is pressed past the finest (fails if each press adds a step)', async () => {
+    const s = await session('prism-a')
+    s.select('cad', { face: topFace(s.model!) }); s.edit('finer'); s.edit('finer')
+    const steps = s.steps.length, undos = s.history.length
+    expect(() => s.edit('finer')).toThrow(/already at the finest/)
+    expect(s.steps.length).toBe(steps)
+    expect(s.history.length).toBe(undos)
+  })
 })

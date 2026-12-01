@@ -12,7 +12,7 @@ import { frameOf } from './components/frame'
 import { CompareLayer, type Pick, Viewport, type ViewMode } from './components/Viewport'
 import { GAP_DEFAULT, type CleanReport } from './mesh/clean'
 import { makeRecipe, parseRecipe, stepName, UNITS, type Recipe, type Source, type Step, type Unit } from './mesh/recipe'
-import { growthRange, sizeRange } from './mesh/export'
+import { growthRange, roundSize, sizeRange } from './mesh/export'
 import { selectionArea, splitKeptEdges } from './mesh/edit'
 import { estimateTriangles, sizeForTriangles } from './mesh/estimate'
 import { type Axis, squeezedArea, STRETCH_RANGE, type Stretch, stretchDirection, TURNS_TOWARD } from './mesh/stretch'
@@ -29,12 +29,16 @@ import { GROWTH_URL, makeRecord, watchGrowth } from './lib/send'
 const SPLIT_MIN = 25, SPLIT_MAX = 75
 const QUICK_START_KEY = 'remesh-studio:quick-start-dismissed'
 const GROWTH_SLOW = 30_000
+const SLIDER_STEPS = 400
+// A binary STL is 84 bytes plus 50 per triangle.
+const stlBytes = (triangles: number) => 84 + 50 * triangles
+const megabytes = (b: number) => (b < 1e5 ? `${fmt(b / 1e3, 0)}\u00a0KB` : `${fmt(b / 1e6, b < 1e7 ? 1 : 0)}\u00a0MB`)
 type Tab = 'edit' | 'remesh' | 'send'
 type Side = 'mesh' | 'growth'
 type Tool = 'orbit' | 'brush' | 'flat' | 'cad'
 type Busy = null | { kind: 'open' | 'remesh' | 'export' | 'edit' | 'run'; pass?: number; passes?: number; step?: number; steps?: number; retrying?: boolean }
 type Model = { name: string; report: CleanReport; measure: Measure; view: ViewMesh; original: Mesh; opened: Mesh; wall: Wall; source: Source; cadFaces: number; bodies: number; unit: Unit }
-// shape: how the remesh sized its triangles, for the Send tab's notes.
+// shape: how the remesh sized its triangles, for the Export tab's Growth Studio notes.
 type Result = { measure: Measure; view: ViewMesh; result: Mesh; ms: number; check: Remeshed['check']; size: number; shape: 'even' | 'graded' | 'stretched' }
 type Ask = null | { title: string; text: string; confirm: string; action: () => void }
 
@@ -43,9 +47,9 @@ const roundTo3 = (n: number) => { if (!(n > 0)) return 0; const p = 10 ** Math.m
 const fmt = (n: number, digits = 0) => n.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })
 // Units stay on the same line as their numbers.
 const pct = (x: number) => `${Math.round(x * 100)}\u00a0%`
-const mm = (x: number) => `${fmt(x, x < 10 ? 1 : 0)}\u00a0mm`
+const mm = (x: number) => `${fmt(x, x < 1 ? 2 : x < 10 ? 1 : 0)}\u00a0mm`
 const cm2 = (a: number) => `${fmt(a / 100, a < 1000 ? 2 : 1)}\u00a0cm²`
-// A starting size: about 1/16 of the model's radius, a little above Growth Studio's smallest split length.
+// A starting size: about 1/16 of the model's radius, a fine but light mesh for most uses.
 const startSize = (radius: number) => Math.max(0.5, Math.round(radius * 0.0625 * 10) / 10)
 const isStep = (name: string) => /\.(step|stp)$/i.test(name)
 const STEP_VENDOR = () => new URL('vendor/occt-import-js/', document.baseURI).href
@@ -324,7 +328,7 @@ export default function App() {
   const onEdited = (r: Edited) => {
     setModel(m => (m ? { ...m, measure: r.measure, view: r.view, original: r.original, wall: r.wall, unit: r.unit, opened: r.opened, report: r.report ?? m.report } : m))
     // After a change of scale (units, or undo and redo across one) a size outside the new range starts again.
-    const [lo, hi] = sizeRange(r.measure.radius)
+    const [lo, hi] = sizeRange(r.measure)
     setSettings(s => (s.size < lo - 1e-9 || s.size > hi + 1e-9 ? { ...s, size: startSize(r.measure.radius) } : s))
     setSizeNote('')
     setSteps(r.steps)
@@ -447,7 +451,10 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey)
   })
 
-  const [sizeMin, sizeMax] = model ? sizeRange(model.measure.radius) : [0.5, 16]
+  const [sizeMin, sizeMax] = model ? sizeRange(model.measure) : [0.5, 16]
+  // The slider is logarithmic, so each step is the same share bigger over the wide range: 0 to SLIDER_STEPS.
+  const toSlider = (x: number) => Math.round(SLIDER_STEPS * Math.log(Math.max(sizeMin, Math.min(sizeMax, x)) / sizeMin) / Math.log(sizeMax / sizeMin || 2))
+  const fromSlider = (t: number) => Math.min(sizeMax, Math.max(sizeMin, roundSize(sizeMin * (sizeMax / sizeMin) ** (t / SLIDER_STEPS))))
   const showingModel = editing || showOriginal || !result
   const shown = showingModel ? model?.view ?? null : result!.view
   // The Cells view's walls, asked for when the view is on and the mesh shown changes.
@@ -510,7 +517,7 @@ export default function App() {
   const stretchWallNote = model?.wall && settings.stretch && model.wall.thickness / settings.stretch.ratio < settings.size
     ? `Squeezed ${settings.stretch.ratio}×, the thinnest wall, ${fmt(model.wall.thickness, 2)} mm, is ${fmt(model.wall.thickness / settings.stretch.ratio, 2)} mm across the triangles if it lies across the direction: the remesh may cross it there. Check Quality afterwards, or use a smaller stretch.` : ''
   // The size field shows the size, or the estimated count in Count mode; it is set while you aren't typing in it.
-  const fieldShown = sizeBy === 'size' ? settings.size.toFixed(1) : fmt(roundTo3(estimate))
+  const fieldShown = sizeBy === 'size' ? settings.size.toFixed(settings.size < 1 ? 2 : 1) : fmt(roundTo3(estimate))
   useEffect(() => { if (!fieldFocused.current) setFieldText(fieldShown) }, [fieldShown])
   const commitField = () => {
     // Leaving the field without changing it changes nothing (a rounded count would otherwise move the size).
@@ -520,13 +527,13 @@ export default function App() {
     if (!model || busy || !(value > 0) || !Number.isFinite(value)) { setFieldText(fieldShown); return }
     const wanted = sizeBy === 'size' ? value : sizeForTriangles(areaFor, lineLength, Math.max(1, value - keptTriangles), settings.keepSharp)
     if (!Number.isFinite(wanted)) { setFieldText(fieldShown); return }
-    const size = Math.round(Math.min(sizeMax, Math.max(sizeMin, wanted)) * 10) / 10
+    const size = Math.min(sizeMax, Math.max(sizeMin, roundSize(wanted)))
     setSettings(s => ({ ...s, size }))
     const clipped = Math.abs(size - wanted) > 0.05
     setSizeNote(!clipped ? '' : sizeBy === 'size'
       ? `${fmt(value, 1)} mm is outside this model’s range, so it is ${mm(size)}.`
       : `${fmt(value)} triangles needs about ${mm(wanted)}; the ${wanted < size ? 'smallest' : 'largest'} size here is ${mm(size)}, about ${fmt(roundTo3(estimateTriangles(areaFor, lineLength, size, settings.keepSharp) + keptTriangles))} triangles.`)
-    setFieldText(sizeBy === 'size' ? size.toFixed(1) : fmt(roundTo3(estimateTriangles(areaFor, lineLength, size, settings.keepSharp) + keptTriangles)))
+    setFieldText(sizeBy === 'size' ? size.toFixed(size < 1 ? 2 : 1) : fmt(roundTo3(estimateTriangles(areaFor, lineLength, size, settings.keepSharp) + keptTriangles)))
     // A Graded remesh's smallest size stays under its largest.
     if (settings.graded && settings.graded.minSize > size) setGraded({ minSize: size })
   }
@@ -616,7 +623,7 @@ export default function App() {
       <Tabs<Tab> label="Steps" idBase="steps" value={tab} onChange={t => { setTab(t); if (t !== 'edit') setTool('orbit') }} tabs={[
         { id: 'edit', label: 'Edit', title: 'Select faces, then delete them or keep them as they are.' },
         { id: 'remesh', label: 'Remesh', title: 'Rebuild the triangles evenly.' },
-        { id: 'send', label: 'Send', title: 'Send to Growth Studio, or export STL or OBJ for a slicer or CAD.' }]} />
+        { id: 'send', label: 'Export', title: 'Export STL or OBJ for a slicer, CAD or another app, cells for patterns, or send to Growth Studio.' }]} />
       <TabPanel idBase="steps" id="edit" value={tab}>
         <section>
           <h2>Select</h2>
@@ -668,15 +675,15 @@ export default function App() {
         <section>
           <h2>Triangles</h2>
           <div className="button-row three" role="group" aria-label="How triangles are sized">
-            <button type="button" aria-pressed={shape === 'even'} aria-disabled={!!busy} data-tip="One size everywhere: what Growth Studio grows best from." onClick={() => setShape('even')}>Even</button>
+            <button type="button" aria-pressed={shape === 'even'} aria-disabled={!!busy} data-tip="One size everywhere: the most even triangles, for printing, simulation, cells or growing." onClick={() => setShape('even')}>Even</button>
             <button type="button" aria-pressed={shape === 'graded'} aria-disabled={!!busy} data-tip="Smaller where the surface bends, so the triangles follow its curves, and where you paint Finer in the Edit tab; larger where it is flat." onClick={() => setShape('graded')}>Graded</button>
-            <button type="button" aria-pressed={shape === 'stretched'} aria-disabled={!!busy} data-tip="Longer along one straight direction, for cells and patterns that run one way. Growth Studio grows evenly, so the stretch fades as it grows." onClick={() => setShape('stretched')}>Stretched</button>
+            <button type="button" aria-pressed={shape === 'stretched'} aria-disabled={!!busy} data-tip="Longer along one straight direction, for cells and patterns that run one way." onClick={() => setShape('stretched')}>Stretched</button>
           </div>
           <div className="button-row" role="group" aria-label="Set the Triangle size by">
             <button type="button" aria-pressed={sizeBy === 'size'} data-tip="Set the Triangle size in mm, with the slider or by typing it." onClick={() => { setSizeBy('size'); setSizeNote('') }}>Size</button>
-            <button type="button" aria-pressed={sizeBy === 'count'} aria-disabled={shape === 'graded'} data-tip={shape === 'graded' ? 'A Graded remesh’s count depends on how the surface bends, so set its sizes instead.' : 'Type how many triangles you want; the Triangle size is worked out from the estimate. Growth Studio slows over 30,000.'} onClick={() => { setSizeBy('count'); setSizeNote('') }}>Count</button>
+            <button type="button" aria-pressed={sizeBy === 'count'} aria-disabled={shape === 'graded'} data-tip={shape === 'graded' ? 'A Graded remesh’s count depends on how the surface bends, so set its sizes instead.' : 'Type how many triangles you want; the Triangle size is worked out from the estimate.'} onClick={() => { setSizeBy('count'); setSizeNote('') }}>Count</button>
           </div>
-          <div className="size-row" data-tip={sizeBy === 'size' ? 'The longest edge you want, which is also the length at which Growth Studio splits an edge as it grows. Most edges come out a little shorter. Type a size and press Enter.' : 'Type a number of triangles and press Enter: the Triangle size is set to make about that many.'}>
+          <div className="size-row" data-tip={sizeBy === 'size' ? 'The longest edge you want; most edges come out a little shorter. Drag, or type a size and press Enter.' : 'Type a number of triangles and press Enter: the Triangle size is set to make about that many.'}>
             <label htmlFor="size-range">{shape === 'graded' ? 'Largest size' : shape === 'stretched' ? 'Size across' : 'Triangle size'}</label>
             <span className="unit-field">
               <input type="text" inputMode="decimal" aria-label={sizeBy === 'size' ? 'Triangle size in mm' : 'Number of triangles'} aria-disabled={!model || !!busy}
@@ -686,14 +693,14 @@ export default function App() {
               {sizeBy === 'size' ? 'mm' : 'triangles'}
             </span>
           </div>
-          <input id="size-range" type="range" min={sizeMin} max={sizeMax} step={0.1} value={settings.size} disabled={!model || !!busy} aria-valuetext={`${fmt(settings.size, 1)} mm`}
-            style={{ ['--fill' as string]: `${((settings.size - sizeMin) / (sizeMax - sizeMin)) * 100}%` }}
-            onChange={e => { setSizeNote(''); setSettings(s => ({ ...s, size: +e.target.value })) }} />
+          <input id="size-range" type="range" min={0} max={SLIDER_STEPS} step={1} value={toSlider(settings.size)} disabled={!model || !!busy} aria-valuetext={mm(settings.size)}
+            style={{ ['--fill' as string]: `${(toSlider(settings.size) / SLIDER_STEPS) * 100}%` }}
+            onChange={e => { setSizeNote(''); const size = fromSlider(+e.target.value); setSettings(s => ({ ...s, size, graded: s.graded && s.graded.minSize > size ? { ...s.graded, minSize: size } : s.graded })) }} />
           {settings.graded && <>
             <label data-tip="The smallest triangles a Graded remesh makes, where the surface bends most or where you paint Finer.">
               <span>Smallest size<b>{mm(settings.graded.minSize)}</b></span>
-              <input type="range" min={0.1} max={Math.max(0.2, settings.size)} step={0.1} value={Math.min(settings.graded.minSize, settings.size)} disabled={!model || !!busy} aria-valuetext={mm(settings.graded.minSize)}
-                style={{ ['--fill' as string]: `${((Math.min(settings.graded.minSize, settings.size) - 0.1) / Math.max(0.1, settings.size - 0.1)) * 100}%` }}
+              <input type="range" min={sizeMin} max={Math.max(sizeMin + 0.01, settings.size)} step={sizeMin < 1 ? 0.01 : 0.1} value={Math.min(settings.graded.minSize, settings.size)} disabled={!model || !!busy} aria-valuetext={mm(settings.graded.minSize)}
+                style={{ ['--fill' as string]: `${((Math.min(settings.graded.minSize, settings.size) - sizeMin) / Math.max(0.01, settings.size - sizeMin)) * 100}%` }}
                 onChange={e => setGraded({ minSize: +e.target.value })} />
             </label>
             <label data-tip="How far a triangle may sit from the curved surface: smaller makes more, smaller triangles where it bends. Most triangles stay within it; a few, where a curve meets a flat, reach about twice it. The Gap view shows where.">
@@ -720,10 +727,10 @@ export default function App() {
             </label>
           </>}
           {estimate > 0 && <p className="hint">{sizeNote || (settings.graded
-            ? `Between about ${fmt(roundTo3(estimate))} triangles (all at ${mm(settings.size)}) and ${fmt(roundTo3(gradedMost))} (all at ${mm(settings.graded.minSize)}); more where the surface bends${painted.finer ? ' or is painted finer' : ''}.`
-            : `About ${fmt(roundTo3(estimate))} triangles at ${mm(settings.size)}${settings.stretch ? ` across, ${mm(settings.size * settings.stretch.ratio)} along ${settings.stretch.axis.toUpperCase()}${settings.stretch.angle ? ` turned ${settings.stretch.angle}°` : ''}` : ''}${settings.keepSharp ? '' : ' (rougher with Sharp edges off)'}, ${estimate > GROWTH_SLOW ? 'over' : 'under'} the ${fmt(GROWTH_SLOW)} where Growth Studio slows.`)}</p>}
+            ? `Between about ${fmt(roundTo3(estimate))} triangles (all at ${mm(settings.size)}) and ${fmt(roundTo3(gradedMost))} (all at ${mm(settings.graded.minSize)}, ${megabytes(stlBytes(gradedMost))} as STL); more where the surface bends${painted.finer ? ' or is painted finer' : ''}.`
+            : `About ${fmt(roundTo3(estimate))} triangles at ${mm(settings.size)}${settings.stretch ? ` across, ${mm(settings.size * settings.stretch.ratio)} along ${settings.stretch.axis.toUpperCase()}${settings.stretch.angle ? ` turned ${settings.stretch.angle}°` : ''}` : ''}${settings.keepSharp ? '' : ' (rougher with Sharp edges off)'}, about ${megabytes(stlBytes(estimate))} as STL.`)}</p>}
           {stretchWallNote && <p className="hint">{stretchWallNote}</p>}
-          {range && !model?.measure.closed && <p className="hint">{inRange ? `Growth Studio can split at this size on this model (${fmt(range.min, 1)}–${mm(range.max)}).` : `Growth Studio splits only from ${mm(range.min)} to ${mm(range.max)} on this model, so it will use the nearest of those.`}</p>}
+          {range && !model?.measure.closed && !inRange && <p className="hint">{`Outside the ${fmt(range.min, 1)}–${mm(range.max)} Growth Studio splits at on this model; sent there, it uses the nearest. Other uses aren’t limited.`}</p>}
         </section>
         <section>
           <h2>Keep</h2>
@@ -731,7 +738,7 @@ export default function App() {
             <span>Sharp edges</span>
             <input type="checkbox" checked={settings.keepSharp} disabled={!!busy} onChange={e => setSettings(s => ({ ...s, keepSharp: e.target.checked }))} />
           </label>
-          <label data-tip={settings.keepSharp ? 'How sharply an edge must bend to count as sharp. 30° is Growth Studio’s default.' : 'Turn on Sharp edges first.'}>
+          <label data-tip={settings.keepSharp ? 'How sharply an edge must bend to count as sharp. 30° by default.' : 'Turn on Sharp edges first.'}>
             <span>Bending more than<b>{settings.sharpAngle}°</b></span>
             <input type="range" min={SHARP_RANGE[0]} max={SHARP_RANGE[1]} step={1} value={settings.sharpAngle} disabled={!settings.keepSharp || !!busy}
               style={{ ['--fill' as string]: `${((settings.sharpAngle - SHARP_RANGE[0]) / (SHARP_RANGE[1] - SHARP_RANGE[0])) * 100}%` }}
@@ -759,7 +766,7 @@ export default function App() {
             ? `Thinnest wall ${fmt(model.wall.thickness, 2)} mm${model.wall.thickness < settings.size ? ', thinner than the triangles: the engine keeps points on their own side, and the check below shows anything left.' : '.'}`
             : model.measure.closed ? 'No wall thinner than 10 mm.' : 'No two faces closer than 10 mm, as on a single sheet: no wall to cross.'}</p>}
           <p className="hint">{result ? (flaggedCount
-            ? `${fmt(flaggedCount)} ${flaggedCount === 1 ? 'triangle' : 'triangles'} flagged, dark red in Quality: they reach across a thin wall, are bigger than a fine detail under them, or cross another triangle.${result.check.crossings ? ` ${fmt(result.check.crossings)} cross each other, where details are finer than the triangles, such as a saucer’s steps. Growth Studio grows a surface that crosses itself only when you choose Grow anyway there; keeping those faces as they are reduces the crossings but doesn’t always clear them.` : ''}`
+            ? `${fmt(flaggedCount)} ${flaggedCount === 1 ? 'triangle' : 'triangles'} flagged, dark red in Quality: they reach across a thin wall, are bigger than a fine detail under them, or cross another triangle.${result.check.crossings ? ` ${fmt(result.check.crossings)} cross each other, where details are finer than the triangles, such as a saucer’s steps. A surface that crosses itself can break slicers’ and simulations’ inside tests, and Growth Studio grows it only with Grow anyway; keeping those faces as they are reduces the crossings but doesn’t always clear them.` : ''}`
             : `Nothing flagged: no triangle reaches across a wall, and every centre is within ${mm(result.check.limit)} of the original.`)
             : 'After each remesh, triangles that reach across a thin wall or miss a fine detail are flagged.'}</p>
           {flaggedCount > 0 && <button type="button" className="wide" aria-disabled={!!busy} data-tip="Select the model’s faces under the flagged triangles, to keep them as they are." onClick={() => void select('flagged')}>Select flagged</button>}
@@ -770,8 +777,8 @@ export default function App() {
           <h2>Export</h2>
           <p className="hint">{result ? 'The remeshed mesh, at real size in millimetres.' : 'The model as opened and edited; remesh it first to export even triangles.'}</p>
           <div className="button-row">
-            <button type="button" aria-disabled={!model || !!busy} data-tip="Binary STL: opens in Growth Studio, slicers and CAD." onClick={() => void exportAs('stl')}>Export STL</button>
-            <button type="button" aria-disabled={!model || !!busy} data-tip="OBJ with a first line naming its split length, which Growth Studio 0.19.0 and later read to keep its triangles." onClick={() => void exportAs('obj')}>Export OBJ</button>
+            <button type="button" aria-disabled={!model || !!busy} data-tip="Binary STL, at real size in mm: opens in slicers, CAD and most 3D apps." onClick={() => void exportAs('stl')}>Export STL</button>
+            <button type="button" aria-disabled={!model || !!busy} data-tip="OBJ, at real size in mm, for 3D apps that read OBJ. Its first line names the Triangle size, which Growth Studio 0.19.0 and later read to keep its triangles." onClick={() => void exportAs('obj')}>Export OBJ</button>
           </div>
           <button type="button" className="wide" aria-disabled={!model || !!busy} data-tip={result && !showingModel ? 'The cells of the remesh as an OBJ, one polygon per cell, in millimetres, as the Cells view shows them: a pattern for later tools. Rims and sharp edges are kept.' : 'The cells of the model as it is now, edits included. Remesh it first for even cells.'} onClick={() => void exportAs('cells')}>Export cells (OBJ)</button>
         </section>
@@ -813,7 +820,7 @@ export default function App() {
       </div>
       {quickStart && <section className="quick-start glass" aria-labelledby="quick-start-title">
         <h2 id="quick-start-title">Quick start</h2>
-        <ol><li><b>Open</b> an STL, OBJ or STEP, or use the sample.</li><li><b>Remesh</b> at a Triangle size in mm. Sharp edges and rims stay.</li><li><b>Send</b> it to Growth Studio, or export STL or OBJ.</li></ol>
+        <ol><li><b>Open</b> an STL, OBJ or STEP, or use the sample.</li><li><b>Remesh</b> at a Triangle size in mm. Sharp edges and rims stay.</li><li><b>Export</b> STL, OBJ or cells, or send it to Growth Studio.</li></ol>
         <button type="button" className="primary" data-tip="Hide the quick start. It comes back from ? in the top left." onClick={() => { localStorage.setItem(QUICK_START_KEY, '1'); setQuickStart(false) }}>Got it</button>
       </section>}
       {mode === 'gap' && !editing && <GapLegend gaps={showingModel ? null : result?.view.gaps ?? null} hover={showingModel ? null : hoverFace} />}
@@ -831,13 +838,13 @@ export default function App() {
             <div className="timeline-status" role="status" data-error={!busy && isError(status)}>{busy?.kind === 'remesh' && busy.passes ? (busy.retrying ? `It ran away on long CAD triangles; splitting them and running again${busy.pass ? `: pass ${busy.pass} of ${busy.passes}` : ''}…` : busy.pass ? `Remeshing: pass ${busy.pass} of ${busy.passes}…` : kept ? 'Preparing: splitting the long edges of kept faces, then the first pass…' : 'Remeshing: first pass…') : busy?.kind === 'run' ? `Running the recipe: step ${busy.step} of ${busy.steps}${busy.passes ? `, remesh pass ${busy.pass} of ${busy.passes}` : ''}…` : status}</div>
             {result && !busy && <div className="next-step" role="group" aria-label="Next step">
               {flaggedCount > 0 && <button type="button" data-tip="Select the model’s faces under the flagged triangles, to keep them as they are." onClick={() => void select('flagged')}>Select {fmt(flaggedCount)} flagged</button>}
-              <button type="button" data-tip="Open the remesh in Growth Studio, in the tab already open or a new one." onClick={sendToGrowth}>Send to Growth Studio</button>
               <span className="menu-anchor" ref={menuRef} onBlur={e => { if (!menuRef.current?.contains(e.relatedTarget as Node)) setExportMenu(false) }}>
                 <button type="button" ref={exportButton} aria-haspopup="menu" aria-expanded={exportMenu} data-tip="Save the remesh as STL or OBJ, or its cells as OBJ." onClick={() => setExportMenu(o => !o)}>Export ▾</button>
                 {exportMenu && <span className="menu glass" role="menu" onKeyDown={menuKeys}>
-                  {(['stl', 'obj', 'cells'] as const).map(f => <button key={f} type="button" role="menuitem" autoFocus={f === 'stl'} onClick={() => { setExportMenu(false); exportButton.current?.focus(); void exportAs(f) }}>{f === 'stl' ? 'STL' : f === 'obj' ? 'OBJ, with its split length' : 'Cells (OBJ)'}</button>)}
+                  {(['stl', 'obj', 'cells'] as const).map(f => <button key={f} type="button" role="menuitem" autoFocus={f === 'stl'} onClick={() => { setExportMenu(false); exportButton.current?.focus(); void exportAs(f) }}>{f === 'stl' ? 'STL' : f === 'obj' ? 'OBJ' : 'Cells (OBJ)'}</button>)}
                 </span>}
               </span>
+              <button type="button" data-tip="Open the remesh in Growth Studio, in the tab already open or a new one." onClick={sendToGrowth}>Send to Growth Studio</button>
             </div>}
           </div>
           {busy?.kind === 'run' && busy.steps && <progress className="remesh-progress" max={busy.steps} value={(busy.step ?? 1) - 1 + (busy.passes ? (busy.pass ?? 0) / busy.passes : 0)} aria-label="Recipe progress" />}
@@ -855,7 +862,7 @@ export default function App() {
             <Row label="Triangles" a={fmt(before.triangles)} b={after && fmt(after.triangles)} />
             <Row label="Points" a={fmt(before.points)} b={after && fmt(after.points)} />
             <Row label="Edges" a={`${fmt(before.edgeMin, 1)}–${fmt(before.edgeMax, before.edgeMax < 10 ? 1 : 0)} mm`} b={after && `${fmt(after.edgeMin, 1)}–${fmt(after.edgeMax, 1)} mm`} />
-            <Row label={<span className="term" tabIndex={0} data-tip="Triangles whose smallest angle is under 20°. They grow poorly: Growth Studio splits edges by length, so a thin triangle stays thin.">Thin triangles</span>} a={pct(before.thinShare)} b={after && pct(after.thinShare)} />
+            <Row label={<span className="term" tabIndex={0} data-tip="Triangles whose smallest angle is under 20°. They shade and simulate poorly, make cells uneven, and grow poorly in Growth Studio, which splits edges by length, so a thin triangle stays thin.">Thin triangles</span>} a={pct(before.thinShare)} b={after && pct(after.thinShare)} />
             <Row label="Sharp loops" a={fmt(before.sharpLoops)} b={after && fmt(after.sharpLoops)} />
             <Row label="Rims" a={before.rims ? mm(before.rimLength) : 'none'} b={after && (after.rims ? mm(after.rimLength) : 'none')} />
             {result && <Row label={<span className="term" tabIndex={0} data-tip="The farthest a new triangle sits from the original (at its centre, edge midpoints or corners, as the Gap view shows), and the farthest the original sits from the new mesh.">Farthest apart</span>} a="" b={`${fmt(result.check.maxGap, 2)} / ${fmt(result.check.back, 2)} mm`} />}
@@ -897,7 +904,7 @@ export default function App() {
         <div><dt><kbd>?</kbd></dt><dd>This list</dd></div>
       </dl>
       <h2>Even, Graded, Stretched</h2>
-      <p className="hint"><b>Even</b> makes one size everywhere, what Growth Studio grows best from. <b>Graded</b> makes triangles smaller where the surface bends, between its smallest and largest size, so most stay within the distance you set of its curves; paint Finer or Coarser on faces in the Edit tab to change it there. On CAD files with many small faces it can make more triangles cross. <b>Stretched</b> makes triangles longer along one straight direction, for cells and patterns: the model is squeezed along it, remeshed evenly and stretched back. A direction that turns across the surface, such as a helix, isn’t possible this way. Anything stacked along the direction, such as a saucer’s steps, comes closer while squeezed, so check Quality afterwards. The Gap view shows how far each triangle sits from the model as opened.</p>
+      <p className="hint"><b>Even</b> makes one size everywhere, the most even triangles, for printing, simulation, cells or growing. <b>Graded</b> makes triangles smaller where the surface bends, between its smallest and largest size, so most stay within the distance you set of its curves; paint Finer or Coarser on faces in the Edit tab to change it there. On CAD files with many small faces it can make more triangles cross. <b>Stretched</b> makes triangles longer along one straight direction, for cells and patterns: the model is squeezed along it, remeshed evenly and stretched back. A direction that turns across the surface, such as a helix, isn’t possible this way. Anything stacked along the direction, such as a saucer’s steps, comes closer while squeezed, so check Quality afterwards. The Gap view shows how far each triangle sits from the model as opened.</p>
       <p className="hint">Remesh Studio {version}. Everything runs in your browser; files stay on your computer. The remesh engine is pmp-library (MIT), with Eigen (MPL-2.0); the view uses three.js (MIT). STEP files are read by occt-import-js and Open CASCADE (LGPL-2.1), loaded separately and only for STEP; their source is on each <a href="https://github.com/gil336699/remesh-studio/releases" data-tip="The releases on GitHub, with the STEP reader’s source attached.">release</a>. See the <a href="THIRD-PARTY-NOTICES.txt" target="_blank" rel="noreferrer" data-tip="Every licence the app includes, in a new tab.">third-party notices</a>.</p>
       <div className="confirm-actions">
         <button type="button" onClick={() => { localStorage.removeItem(QUICK_START_KEY); setQuickStart(true); setHelp(false) }}>Show the quick start</button>

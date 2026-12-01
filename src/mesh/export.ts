@@ -35,11 +35,21 @@ const fmt = (x: number) => (Math.abs(x) < 1e-12 ? '0' : String(+x.toPrecision(10
 // from 0.05 to 0.25 of that radius (diskProject.ts); its default is 0.145.
 // The Triangle size slider's range on a model: from half Growth Studio's smallest split length (but at least 0.5 mm)
 // to its largest. Recipes keep to it too: much finer, CAD slivers make the remesh run away.
-export function sizeRange(radius: number): [number, number] {
-  const r = growthRange(radius)
-  const hi = Math.max(0.1, Math.round(r.max * 10) / 10)
-  // A model only millimetres across (likely in the wrong units) still gets a range that makes sense.
-  return [Math.min(hi, Math.max(0.5, Math.round(r.min * 5) / 10)), hi]
+// The Triangle sizes offered for a model, set by what the browser can hold, not by any one app: from the size that
+// makes about a million even triangles (no smaller than 0.05 mm) to half the model's radius. Growth Studio's own range
+// is growthRange, shown as a hint only.
+export const MOST_TRIANGLES_OFFERED = 1_000_000
+export function sizeRange(m: { radius: number; area: number }): [number, number] {
+  // An even mesh at size s has about 1.13 × area / ((¾ s)² · √3/4) triangles (see estimate.ts).
+  const smallest = Math.sqrt(1.13 * m.area / (MOST_TRIANGLES_OFFERED * 0.5625 * Math.sqrt(3) / 4))
+  const lo = Math.max(0.05, roundSize(smallest, 'up'))
+  return [lo, Math.max(lo, roundSize(0.5 * m.radius))]
+}
+
+// Sizes are kept to 0.1 mm, or 0.01 mm under 1 mm.
+export function roundSize(x: number, how: 'near' | 'up' = 'near'): number {
+  const step = x < 1 ? 100 : 10, f = how === 'up' ? Math.ceil : Math.round
+  return f(x * step - 1e-9) / step
 }
 
 export function growthRange(radius: number) {

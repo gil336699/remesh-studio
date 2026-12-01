@@ -331,7 +331,7 @@ export class Session {
           if (step.type === 'openTop') this.edit('openTop')
           else if (step.type === 'units') this.setUnits(step.unit)
           else if (step.type === 'remesh') {
-            const [lo, hi] = sizeRange(measure(this.model!, step.settings.sharpAngle).radius)
+            const [lo, hi] = sizeRange(measure(this.model!, step.settings.sharpAngle))
             if (step.settings.size < lo - 1e-9) return stop(i, `${step.settings.size} mm is below the smallest Triangle size for this model, ${lo} mm.`)
             if (step.settings.size > hi + 1e-9) return stop(i, `${step.settings.size} mm is above the largest Triangle size for this model, ${hi} mm.`)
             remeshed = await this.remesh(step.settings, (p, ps) => onProgress?.(i + 1, total, p, ps))

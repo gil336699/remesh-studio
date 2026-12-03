@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Scaffold**, a new tab after Remesh: pipes built round curves from the mesh, as Rhino's MultiPipe builds them. **Cells** puts a pipe along every wall of the remesh's Voronoi-like cells, rims and sharp edges kept; **Woven** weaves those cells over and under the triangles' edges, after a Delaunay–Voronoi interweave made in Blender; **Inside** fills a closed model with a 3D Voronoi lattice. Set the Node, Strut and End sizes (or fit them to the cells), build, and export STL, OBJ (a weave's two nets as two objects) or STEP (NURBS, closed solids).
+- The pipes are Vessel Studio 3D's MultiPipe (Forks: Rhino, 1.20.2), used from its repository as a git submodule, so an update there comes here with `git submodule update --remote`.
+
 ## 1.2.0 2026-11-30
 
 Graded and stretched triangles, and a Gap view.

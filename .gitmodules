@@ -1,0 +1,5 @@
+[submodule "vendor/vessel-studio-3d"]
+	path = vendor/vessel-studio-3d
+	url = https://github.com/gil336699/vessel-studio-3d.git
+	shallow = true
+	branch = main

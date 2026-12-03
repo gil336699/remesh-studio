@@ -1,0 +1,113 @@
+import { describe, expect, it } from 'vitest'
+import { makeCells } from '../mesh/cells'
+import { edgeUse } from '../mesh/meshCheck'
+import { remesh } from '../mesh/remesh'
+import { cadCup, openSquareSheet } from '../mesh/samples'
+import type { Mesh } from '../mesh/types'
+import { buildScaffold, netCounts, SCAFFOLD_DEFAULTS } from './build'
+import { Inside } from './inside'
+import { cellsNet, wovenNet } from './nets'
+import { netRadii, PIPE, tubeMeshes, tubeStep } from './tubes'
+import { Rng } from './random'
+import { voronoiEdges, type Vec3 } from './voronoi'
+
+const box = (w: number, d: number, h: number): Mesh => ({
+  positions: Float64Array.from([0, 0, 0, w, 0, 0, w, d, 0, 0, d, 0, 0, 0, h, w, 0, h, w, d, h, 0, d, h]),
+  indices: Uint32Array.from([0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7]),
+})
+const closed = (p: { positions: ArrayLike<number>; indices: Uint32Array }) => { let bad = 0; for (const [, f] of edgeUse(p.indices, p.positions.length / 3).faces) if (f.length !== 2) bad++; return bad }
+
+describe('Scaffold curves', () => {
+  it('Cells: one pipe curve along every wall of the remesh’s cells, shared walls once', async () => {
+    const m = (await remesh(cadCup({ radius: 20, height: 30, wall: 0 }), { size: 6, sharpAngle: 30, keepSharp: true, keepRims: true })).mesh
+    const c = makeCells(m, 30), net = cellsNet(c)
+    const sides = c.cells.reduce((n, cell) => n + cell.length, 0)
+    // Every inner wall is a side of two cells; rim walls of one.
+    expect(net.edges.length / 2).toBeGreaterThan(sides / 2 - 1)
+    expect(net.edges.length / 2).toBeLessThan(sides)
+    const keys = new Set<string>()
+    for (let e = 0; e < net.edges.length; e += 2) { const k = [net.edges[e], net.edges[e + 1]].sort((a, b) => a - b).join(); expect(keys.has(k)).toBe(false); keys.add(k) }
+    // Cell corners where three walls meet: the triangle centres.
+    expect(netCounts(net).nodes).toBeGreaterThan(m.indices.length / 3 * 0.9)
+  })
+
+  it('Woven: every inner edge crosses its dual once, one strand over and one under, twice the depth apart', () => {
+    const sheet = openSquareSheet(40, 8)
+    const nf = sheet.indices.length / 3
+    const { net, stats } = wovenNet(sheet, 0.3, 4)
+    const edges = new Set<number>(), nv = sheet.positions.length / 3, uses = new Map<number, number>()
+    for (let f = 0; f < nf; f++) for (let k = 0; k < 3; k++) { const a = sheet.indices[f * 3 + k], b = sheet.indices[f * 3 + (k + 1) % 3], key = Math.min(a, b) * nv + Math.max(a, b); edges.add(key); uses.set(key, (uses.get(key) ?? 0) + 1) }
+    const inner = [...uses.values()].filter(u => u === 2).length
+    expect(stats.crossings).toBe(inner)
+    // The sheet lies in z = 0: each crossing's two peaks sit at ±depth × edge, one over and one under.
+    const h = 0.3 * stats.edge
+    let over = 0, under = 0
+    for (let i = 0; i < net.z.length; i++) { if (Math.abs(net.z[i] - h) < 1e-9) over++; else if (Math.abs(net.z[i] + h) < 1e-9) under++; else expect(Math.abs(net.z[i])).toBeLessThan(1e-9) }
+    expect(over + under).toBe(2 * inner)
+    expect(over).toBe(under)
+    // Over and under come from a fair coin: system 0 goes over about half the time.
+    const aOver = net.z.filter((z, i) => net.sys[i] === 0 && z > 0).length
+    expect(aOver / inner).toBeGreaterThan(0.35)
+    expect(aOver / inner).toBeLessThan(0.65)
+  })
+
+  it('Voronoi edges lie where three seeds are nearest at once, or on the box', () => {
+    const lo: Vec3 = [0, 0, 0], hi: Vec3 = [30, 30, 30], r = new Rng(3), n = 50
+    const p = Float64Array.from({ length: n * 3 }, () => r.next() * 30)
+    const g = voronoiEdges(p, lo, hi)
+    const onBox = (q: number[]) => q.some((v, a) => Math.abs(v - lo[a]) < 1e-6 || Math.abs(v - hi[a]) < 1e-6)
+    for (let e = 0; e < g.edges.length; e += 2) {
+      const a = g.edges[e], b = g.edges[e + 1], m = [(g.x[a] + g.x[b]) / 2, (g.y[a] + g.y[b]) / 2, (g.z[a] + g.z[b]) / 2]
+      const d = Array.from({ length: n }, (_, i) => Math.hypot(p[i * 3] - m[0], p[i * 3 + 1] - m[1], p[i * 3 + 2] - m[2])).sort((u, v) => u - v)
+      expect(d[2] - d[0] < 1e-5 || onBox(m)).toBe(true)
+    }
+  })
+
+  it('Inside: tells inside from outside, and keeps the clearance', () => {
+    const inside = new Inside(box(40, 30, 20))
+    expect(inside.contains(20, 15, 10)).toBe(true)
+    expect(inside.contains(41, 15, 10)).toBe(false)
+    expect(inside.contains(20, 15, -1)).toBe(false)
+    expect(inside.keeps(20, 15, 1.5, 2)).toBe(false)
+    expect(inside.keeps(20, 15, 2.5, 2)).toBe(true)
+  })
+})
+
+describe('Scaffold pipes', () => {
+  it('Node, Strut and End sizes: nodes and open ends keep theirs, struts ease to theirs', () => {
+    // A star of three long arms, points 1 mm apart.
+    const net = { x: [0], y: [0], z: [0], edges: [] as number[], sys: [0] }
+    for (const [dx, dy] of [[1, 0], [-0.5, 0.866], [-0.5, -0.866]]) {
+      let last = 0
+      for (let i = 1; i <= 20; i++) { net.x.push(dx * i); net.y.push(dy * i); net.z.push(0); net.sys.push(0); net.edges.push(last, net.x.length - 1); last = net.x.length - 1 }
+    }
+    const r = netRadii(net, { node: 1, strut: 0.5, end: 0.3 })
+    expect(r[0]).toBe(1)
+    expect(r[20]).toBe(0.3)
+    expect(r[10]).toBeCloseTo(0.5, 6)
+    expect(r[1]).toBeGreaterThan(0.5)
+  })
+
+  it('builds closed Rhino MultiPipe pipes round the cells, and a STEP of closed solids', async () => {
+    expect(PIPE.forks).toBe('rhino')
+    const m = (await remesh(cadCup({ radius: 15, height: 20, wall: 0 }), { size: 6, sharpAngle: 30, keepSharp: true, keepRims: true })).mesh
+    const b = buildScaffold({ ...SCAFFOLD_DEFAULTS, kind: 'cells', sizes: { node: 0.6, strut: 0.5, end: 0.5 } }, m, m, 30)
+    const { parts } = tubeMeshes(b.nets, 1)
+    for (const p of parts) expect(closed(p)).toBe(0)
+    const step = tubeStep(b.nets, 'cup')
+    expect(step.stats.solids).toBeGreaterThanOrEqual(1)
+    expect(step.chunks.join('')).toMatch(/B_SPLINE_SURFACE/)
+  })
+
+  it('Woven builds two nets, each its own closed part', () => {
+    const b = buildScaffold({ ...SCAFFOLD_DEFAULTS, kind: 'woven', sizes: { node: 0.4, strut: 0.3, end: 0.3 } }, openSquareSheet(40, 6), openSquareSheet(40, 6), null)
+    expect(b.nets.map(n => n.name)).toEqual(['Triangles', 'Cells'])
+    for (const p of tubeMeshes(b.nets, 1).parts) expect(closed(p)).toBe(0)
+  })
+
+  it('Inside fills a closed box with struts, cut the clearance inside its skin', () => {
+    const b = buildScaffold({ ...SCAFFOLD_DEFAULTS, kind: 'inside', cells: 60, clearance: 1, sizes: { node: 0.8, strut: 0.6, end: 0.6 } }, box(40, 30, 20), box(40, 30, 20), null)
+    expect(b.stats.struts).toBeGreaterThan(150)
+    expect(b.stats.nodes).toBeGreaterThan(80)
+  })
+})

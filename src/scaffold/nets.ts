@@ -1,0 +1,105 @@
+// The curves a scaffold's pipes are built round, as one network: points, segments between them (pairs), and the system
+// each point belongs to (0, or 1 for Woven's second net). Three kinds:
+// - Cells: the walls of the remesh's Voronoi-like cells (mesh/cells), so the even triangles' cells become a lattice of
+//   pipes over the surface, its rims and sharp edges kept as the cells keep them.
+// - Woven: those cells' walls (system 1) and the triangles' edges (system 0), woven over and under each other, after a
+//   Delaunay–Voronoi interweave made in Blender's Geometry Nodes (VDInterweave).
+// - Inside: the edges of 3D Voronoi cells filling a closed model (scaffold/voronoi).
+import type { Cells } from '../mesh/cells'
+import type { Mesh } from '../mesh/types'
+import { Rng } from './random'
+import type { Graph } from './voronoi'
+
+export type Net = { x: number[]; y: number[]; z: number[]; edges: number[]; sys: number[] }
+
+/** The cells' walls: every side of every cell, once, each shared wall one segment. */
+export function cellsNet(c: Cells): Net {
+  const n = c.points.length / 3
+  const net: Net = { x: [], y: [], z: [], edges: [], sys: [] }
+  const id = new Int32Array(n).fill(-1)
+  const node = (i: number) => {
+    if (id[i] < 0) { id[i] = net.x.length; net.x.push(c.points[i * 3]); net.y.push(c.points[i * 3 + 1]); net.z.push(c.points[i * 3 + 2]); net.sys.push(0) }
+    return id[i]
+  }
+  const seen = new Set<number>()
+  for (const cell of c.cells) for (let k = 0; k < cell.length; k++) {
+    const a = cell[k], b = cell[(k + 1) % cell.length]
+    if (a === b) continue
+    const key = a < b ? a * n + b : b * n + a
+    if (seen.has(key)) continue
+    seen.add(key)
+    net.edges.push(node(a), node(b))
+  }
+  return net
+}
+
+/** A graph (Inside's struts) as a network of one system. */
+export const graphNet = (g: Graph): Net => ({ ...g, sys: g.x.map(() => 0) })
+
+// Each point's normal: the area-weighted normals of its triangles.
+function pointNormals(m: Mesh): Float64Array {
+  const P = m.positions, F = m.indices, N = new Float64Array(P.length)
+  for (let f = 0; f < F.length; f += 3) {
+    const a = F[f] * 3, b = F[f + 1] * 3, c = F[f + 2] * 3
+    const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2], vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2]
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx
+    for (const v of [a, b, c]) { N[v] += nx; N[v + 1] += ny; N[v + 2] += nz }
+  }
+  for (let i = 0; i < N.length; i += 3) { const l = Math.hypot(N[i], N[i + 1], N[i + 2]) || 1; N[i] /= l; N[i + 1] /= l; N[i + 2] /= l }
+  return N
+}
+
+export type WovenStats = { crossings: number; edge: number }
+
+/** The triangles' edges (system 0) and their dual, from each triangle's centre to its neighbours' (system 1), woven:
+ * at each crossing a seeded coin sends one strand `depth` × the mean edge out along the surface's normal and the other
+ * as far in. Each strand is two straight pieces, node to crossing to node, as the Blender study resamples them to
+ * three points: MultiPipe's smooth surface rounds the bend at the crossing, as the study's fillet does. Rim edges, which
+ * cross nothing, lie on the surface. */
+export function wovenNet(m: Mesh, depth: number, seed: number): { net: Net; stats: WovenStats } {
+  const P = m.positions, F = m.indices, nv = P.length / 3, nf = F.length / 3
+  const N = pointNormals(m)
+  const faces = new Map<number, number[]>()
+  const key = (a: number, b: number) => (a < b ? a * nv + b : b * nv + a)
+  for (let f = 0; f < nf; f++) for (let k = 0; k < 3; k++) {
+    const e = key(F[f * 3 + k], F[f * 3 + (k + 1) % 3]), list = faces.get(e)
+    if (list) list.push(f); else faces.set(e, [f])
+  }
+  let total = 0
+  for (const e of faces.keys()) { const a = Math.floor(e / nv), b = e % nv; total += Math.hypot(P[a * 3] - P[b * 3], P[a * 3 + 1] - P[b * 3 + 1], P[a * 3 + 2] - P[b * 3 + 2]) }
+  const edge = faces.size ? total / faces.size : 0, h = depth * edge
+  const net: Net = { x: [], y: [], z: [], edges: [], sys: [] }
+  const add = (x: number, y: number, z: number, s: number) => { net.x.push(x); net.y.push(y); net.z.push(z); net.sys.push(s); return net.x.length - 1 }
+  const vert = new Int32Array(nv).fill(-1), mid = new Int32Array(nf).fill(-1)
+  const centre = (f: number): number[] => [0, 1, 2].map(k => (P[F[f * 3] * 3 + k] + P[F[f * 3 + 1] * 3 + k] + P[F[f * 3 + 2] * 3 + k]) / 3)
+  const A = (v: number) => (vert[v] >= 0 ? vert[v] : (vert[v] = add(P[v * 3], P[v * 3 + 1], P[v * 3 + 2], 0)))
+  const B = (f: number) => { if (mid[f] < 0) { const c = centre(f); mid[f] = add(c[0], c[1], c[2], 1) } return mid[f] }
+  // A strand from node `from` to node `to` through the point `at`, lifted by `lift` off the surface.
+  const strand = (from: number, to: number, at: number[], lift: number[], s: number) => {
+    const peak = add(at[0] + lift[0], at[1] + lift[1], at[2] + lift[2], s)
+    net.edges.push(from, peak, peak, to)
+  }
+  const rng = new Rng(seed)
+  let crossings = 0
+  for (const e of [...faces.keys()].sort((p, q) => p - q)) {
+    const a = Math.floor(e / nv), b = e % nv, fs = faces.get(e)!
+    const pa = [P[a * 3], P[a * 3 + 1], P[a * 3 + 2]], pb = [P[b * 3], P[b * 3 + 1], P[b * 3 + 2]]
+    const lerp = (u: number[], v: number[], t: number) => [u[0] + (v[0] - u[0]) * t, u[1] + (v[1] - u[1]) * t, u[2] + (v[2] - u[2]) * t]
+    if (fs.length !== 2) { net.edges.push(A(a), A(b)); continue }
+    const c1 = centre(fs[0]), c2 = centre(fs[1])
+    // Where the dual strand passes the edge: the point of a–b nearest the line between the two centres.
+    const u = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]], v = [c2[0] - c1[0], c2[1] - c1[1], c2[2] - c1[2]], w = [pa[0] - c1[0], pa[1] - c1[1], pa[2] - c1[2]]
+    const dot = (x: number[], y: number[]) => x[0] * y[0] + x[1] * y[1] + x[2] * y[2]
+    const uu = dot(u, u), uv = dot(u, v), vv = dot(v, v), den = uu * vv - uv * uv
+    const tc = Math.min(0.8, Math.max(0.2, den > 1e-12 * uu * vv ? (uv * dot(v, w) - vv * dot(u, w)) / den : 0.5))
+    const pc = lerp(pa, pb, tc)
+    const nAt = (t: number) => { const n = lerp([N[a * 3], N[a * 3 + 1], N[a * 3 + 2]], [N[b * 3], N[b * 3 + 1], N[b * 3 + 2]], t); const l = Math.hypot(n[0], n[1], n[2]) || 1; return [n[0] / l, n[1] / l, n[2] / l] }
+    const nc = nAt(tc)
+    const over = rng.next() < 0.5 ? 1 : -1
+    strand(A(a), A(b), pc, [nc[0] * over * h, nc[1] * over * h, nc[2] * over * h], 0)
+    // The dual strand: centre, crossing, centre, passing the other way at the same point.
+    strand(B(fs[0]), B(fs[1]), pc, [-nc[0] * over * h, -nc[1] * over * h, -nc[2] * over * h], 1)
+    crossings++
+  }
+  return { net, stats: { crossings, edge } }
+}

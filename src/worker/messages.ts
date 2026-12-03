@@ -4,6 +4,7 @@ import type { Measure } from '../mesh/quality'
 import type { Recipe, Source, Step, Unit } from '../mesh/recipe'
 import type { RemeshSettings } from '../mesh/remesh'
 import type { Mesh } from '../mesh/types'
+import type { ScaffoldSettings, ScaffoldStats } from '../scaffold/build'
 import type { EditOp, SelectOp } from './session'
 
 export type { EditOp, SelectOp }
@@ -32,7 +33,8 @@ export type Request =
   | { id: number; type: 'section'; offset: number }
   | { id: number; type: 'remesh'; settings: RemeshSettings }
   | { id: number; type: 'run'; recipe: Recipe; from: number }
-  | { id: number; type: 'export'; format: 'stl' | 'obj' | 'cells'; name: string; version: string; of?: 'model' | 'result'; sharpAngle?: number | null }
+  | { id: number; type: 'scaffold'; settings: ScaffoldSettings; of: 'model' | 'result'; sharpAngle: number | null }
+  | { id: number; type: 'export'; format: 'stl' | 'obj' | 'cells' | 'scaffold-stl' | 'scaffold-obj' | 'scaffold-step'; levels?: number; name: string; version: string; of?: 'model' | 'result'; sharpAngle?: number | null }
   | { id: number; type: 'cells'; of: 'model' | 'result'; sharpAngle: number | null }
 
 // A request without its id, kept as a union, so each type keeps its own fields.
@@ -70,7 +72,12 @@ export type Ran = {
 export type Progress = { type: 'progress'; id: number; pass: number; passes: number; step?: number; steps?: number; retrying?: boolean }
 // The cells of the mesh shown (the remesh, or the model as edited): their walls as line segments, for the Cells view.
 export type CellsView = { type: 'cells'; id: number; walls: Float32Array; count: number }
-export type Exported = { type: 'exported'; id: number; data: ArrayBuffer | string; filename: string; cells?: number }
+// A scaffold's pipes, as the view draws them (subdivided once, within a budget), and what its curves are made of.
+export type ScaffoldPart = { name: string; positions: Float32Array; indices: Uint32Array }
+export type Scaffolded = { type: 'scaffolded'; id: number; parts: ScaffoldPart[]; stats: ScaffoldStats; quads: number; ms: number; source: 'model' | 'result' }
+export type Exported = { type: 'exported'; id: number; data: ArrayBuffer | string | string[]; filename: string; cells?: number
+  // A scaffold: what the file holds, for the status.
+  note?: string }
 export type Failed = { type: 'error'; id: number; message: string }
 export type Done = { type: 'done'; id: number }
-export type Reply = Opened | Remeshed | Progress | Exported | Failed | Done | Selection | Edited | Section | Ran | CellsView
+export type Reply = Scaffolded | Opened | Remeshed | Progress | Exported | Failed | Done | Selection | Edited | Section | Ran | CellsView

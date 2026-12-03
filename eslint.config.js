@@ -5,7 +5,7 @@ import reactRefresh from 'eslint-plugin-react-refresh'
 import tseslint from 'typescript-eslint'
 
 export default tseslint.config(
-  { ignores: ['dist', 'coverage', 'local', 'engine', 'public', 'src/engine/remesh.mjs'] },
+  { ignores: ['dist', 'coverage', 'local', 'engine', 'public', 'vendor', 'src/engine/remesh.mjs'] },
   {
     extends: [js.configs.recommended, ...tseslint.configs.recommended],
     files: ['**/*.{ts,tsx}'],

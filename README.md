@@ -1,6 +1,6 @@
 # Remesh Studio
 
-Remesh Studio is a browser app that prepares meshes for whatever comes next: 3D printing, CAD, simulation, cell and lattice patterns, other 3D apps, or growing in [Growth Studio](https://gil336699.github.io/growth-studio/). Open an STL, OBJ or STEP file, and it cleans the mesh, then rebuilds the triangles at a size you choose in millimetres: evenly, graded (smaller where the surface bends), or stretched along one direction. Sharp edges and open rims stay where they were designed, and a check flags any triangle that reaches across a thin wall. Export STL, OBJ or the cells, or send it straight to Growth Studio. Every step is recorded as a recipe you can run again when the CAD file changes.
+Remesh Studio is a browser app that prepares meshes for whatever comes next: 3D printing, CAD, simulation, cell and lattice patterns, other 3D apps, or growing in [Growth Studio](https://gil336699.github.io/growth-studio/). Open an STL, OBJ or STEP file, and it cleans the mesh, then rebuilds the triangles at a size you choose in millimetres: evenly, graded (smaller where the surface bends), or stretched along one direction. Sharp edges and open rims stay where they were designed, and a check flags any triangle that reaches across a thin wall. Build a **scaffold** round the remesh's cells with Rhino's MultiPipe, from Vessel Studio 3D: pipes along the cell walls, the cells woven over and under the triangles, or a 3D Voronoi lattice filling a solid. Export STL, OBJ or the cells, or send it straight to Growth Studio. Every step is recorded as a recipe you can run again when the CAD file changes.
 
 **Use it online:** https://gil336699.github.io/remesh-studio/
 
@@ -30,7 +30,7 @@ Each push to `main` builds the app and publishes it to GitHub Pages through `.gi
 The 3D view fills the window, and the controls float above it on glass, as in Growth Studio. The look follows the system's light or dark appearance, and its Reduce transparency and Increase contrast settings.
 
 - **Top left.** The app name, and **?** for shortcuts, the quick start and credits.
-- **Left panel.** The model card: its size, the **Units** an STL or OBJ is read in (mm, cm, m or inch; the file is scaled to mm and cleaned again; a STEP file says it is in mm), and badges for what Clean found, with the full sentence in their tooltip. **Open file** (STL, OBJ or STEP) and **Sample**. Under them the **Recipe**: the steps recorded so far, **Run recipe** and **Save recipe**, with a dot while it has unsaved steps. Then three steps as tabs: **Edit** (pick faces, delete them, open the top, keep faces as they are, paint sizes, undo), **Remesh** and **Export** (STL, OBJ, cells, and Send to Growth Studio).
+- **Left panel.** The model card: its size, the **Units** an STL or OBJ is read in (mm, cm, m or inch; the file is scaled to mm and cleaned again; a STEP file says it is in mm), and badges for what Clean found, with the full sentence in their tooltip. **Open file** (STL, OBJ or STEP) and **Sample**. Under them the **Recipe**: the steps recorded so far, **Run recipe** and **Save recipe**, with a dot while it has unsaved steps. Then four steps as tabs: **Edit** (pick faces, delete them, open the top, keep faces as they are, paint sizes, undo), **Remesh**, **Scaffold** (pipes round curves from the mesh, and their exports) and **Export** (STL, OBJ, cells, and Send to Growth Studio).
 - **Top of the 3D view.** **Shaded**, **Triangles**, **Quality**, **Cells** and **Gap** views; **Original** shows the model as opened; **Compare** splits the view, the model as opened on the left and the remesh on the right, with a divider you drag (or move with the arrow keys) and one camera for both; **Section** cuts the model across, with a slider for where, and draws the cut at real size with a 10 mm bar, flagged spots in red; **Frame** turns the view back.
 - **Bottom.** **Remesh** (Space), its progress and **Stop**, and the status. After a remesh, a row of next steps: **Select flagged** (when there are flags), **Export** (STL, OBJ or cells) and **Send to Growth Studio**.
 - **Right panel.** **Mesh**: the numbers before and after, and a chart of the smallest angle in each triangle. **Growth Studio**: the split length, the range Growth Studio allows for this model, and the triangle count against the 30,000 where Growth Studio slows down.
@@ -56,6 +56,22 @@ On tablets the 3D view sits on top with the panels below; on phones everything i
 Sending needs both apps at the same address, the same origin (https://gil336699.github.io): the mesh waits in the browser's storage (IndexedDB) until Growth Studio reads it and deletes it, and records older than a day are removed. If the browser blocks the new tab, the status says so; export OBJ instead.
 
 The app asks before opening another model would discard a remesh you haven't exported.
+
+## Scaffold
+
+The **Scaffold** tab builds pipes round curves taken from the mesh, with MultiPipe as Rhino's builds it (the Grasshopper component): an all-quad SubD net round the curves, smoothed into closed pipes. It is Vessel Studio 3D's MultiPipe (Forks: Rhino), used straight from its repository, so it follows every update there (see Development). Only these smooth pipes are made, no voxel tubes.
+
+| Curves | What the pipes follow |
+| --- | --- |
+| Cells | The remesh's Voronoi-like cells, as the Cells view shows them: a pipe along every cell wall, kept along rims and sharp edges. The Triangle size sets the cells' size. |
+| Woven | The triangles' edges and the cells' walls, woven, after a Delaunay–Voronoi interweave made in Blender's Geometry Nodes. Each edge crosses one wall: a seeded coin lifts one strand along the surface's normal by the **Weave depth** (a share of the mean edge) and sinks the other as far, so they pass twice the depth apart. Each strand runs node, crossing, node, and the pipes' smooth surface rounds the crossing. The two nets are two parts, pale and deep green. |
+| Inside | A closed model only: seeds scattered through it (**Cells**, **Even** or **Random**), and the edges of their 3D Voronoi cells, cut the **Edge clearance** inside the skin, short edges joined and loose pieces dropped: a lattice like a bone scaffold. |
+
+**Node size**, **Strut size** and **End size** are the pipes' radii at nodes (three curves or more), along the struts and at open ends; along a strut the radius eases from its ends' sizes to the strut's within twice the larger. **Fit sizes to the cells** sets them from the cells' size: a strut a tenth of it in radius (a weave's 6 %, an Inside lattice's 7 %), nodes a fifth wider. **Build scaffold** shows the pipes, subdivided once, with the model faint behind them; a change to a setting or the mesh asks for a build again.
+
+Exports: **STL** (both nets in one closed mesh, subdivided twice), **OBJ** (each net its own object) and **STEP** (each quad of the net as a bicubic NURBS face, each closed piece a solid; a weave makes two interlocked solids).
+
+On the sample vase remeshed at 7.1 mm (1,978 triangles): Cells makes 3,149 struts round 2,087 nodes in 0.1 s; its STL has 1,971,584 triangles, closed, and its STEP 1 closed solid of 61,612 NURBS faces. Woven makes 5,862 struts with 2,931 crossings in 0.3 s. A fine remesh makes a heavy weave: at 8 mm a 60 mm cup's weave is 213,062 NURBS faces, 327 MB of STEP, so weave at a large Triangle size. Inside fills a 50 × 35 × 25 mm box with 977 struts round 400 nodes from 150 cells in 0.2 s.
 
 ## Remesh settings
 
@@ -137,6 +153,8 @@ Measured in the Code tab's browser (Chromium) on an M1 Max, 30 November 2026:
 ## Development
 
 ```bash
+git clone --recurse-submodules https://github.com/gil336699/remesh-studio.git
+git submodule update --remote vendor/vessel-studio-3d   # takes Vessel Studio 3D's latest MultiPipe
 npm run lint
 npm test
 npm run build
@@ -150,6 +168,8 @@ Every GitHub release must carry the STEP reader's exact source, as LGPL-2.1 requ
 - `src/mesh/`: the engine, free of React: reading files (`read.ts`, `step.ts`), Clean (`clean.ts`, with Growth Studio's `meshCheck.ts`), CAD faces (`cad.ts`), editing (`edit.ts`), recipes (`recipe.ts`), the remesh binding (`remesh.ts`), numbers and checks (`quality.ts`), exports (`export.ts`) and the sample shapes (`samples.ts`).
 - `src/lib/`: the handoff to Growth Studio (`handoff.ts`, the same file as in Growth Studio, and `send.ts`).
 - `src/worker/`: the mesh worker, its state (`session.ts`, tested without a worker) and messages, and the STEP worker.
+- `src/scaffold/`: the Scaffold tab's curves (`nets.ts`: cells and the weave; `voronoi.ts` and `inside.ts`: the 3D lattice), the pipes (`tubes.ts`) and the build (`build.ts`).
+- `vendor/vessel-studio-3d/`: Vessel Studio 3D, as a git submodule. Its `src/lib/subd.ts` (MultiPipe) and `step.ts` (NURBS STEP) build the scaffold's pipes, unchanged; after `git submodule update --remote`, run the tests and commit the new pin.
 - `test-fixtures/`: STEP test models written by `make_prism_step.py`.
 - `scripts/copy-vendor.mjs`: copies occt-import-js into `public/vendor/` before `dev` and `build`.
 - `src/engine/`: the built WebAssembly engine. `engine/` holds its C++ wrapper (`remesh.cpp`), the patch to pmp-library (`pmp-remesh.patch`) and the build script.

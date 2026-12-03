@@ -11,6 +11,8 @@ import { TabPanel, Tabs } from './components/Tabs'
 import { TooltipLayer } from './components/Tooltip'
 import { frameOf } from './components/frame'
 import { CompareLayer, type Pick, Viewport, type ViewMode } from './components/Viewport'
+import { ScaffoldPanel } from './components/ScaffoldPanel'
+import { SCAFFOLD_DEFAULTS, type ScaffoldSettings } from './scaffold/build'
 import { GAP_DEFAULT, type CleanReport } from './mesh/clean'
 import { makeRecipe, parseRecipe, stepName, UNITS, type Recipe, type Source, type Step, type Unit } from './mesh/recipe'
 import { growthRange, MOST_TRIANGLES_OFFERED, roundSize, sizeRange } from './mesh/export'
@@ -21,7 +23,7 @@ import { type Graded, type RemeshSettings as Settings, shapeOf } from './mesh/re
 import type { Measure } from './mesh/quality'
 import { SHARP_DEFAULT, SHARP_RANGE, type RemeshSettings } from './mesh/remesh'
 import type { Mesh } from './mesh/types'
-import type { CellsView, Edited, Opened, Ran, Remeshed, Reply, Request, RequestBody, Section, Selection, SelectOp, StepRead, ViewMesh, Wall } from './worker/messages'
+import type { CellsView, Scaffolded, Edited, Opened, Ran, Remeshed, Reply, Request, RequestBody, Section, Selection, SelectOp, StepRead, ViewMesh, Wall } from './worker/messages'
 import { version } from '../package.json'
 import { deleteRecord, putRecord } from './lib/handoff'
 import { GROWTH_URL, makeRecord, watchGrowth } from './lib/send'
@@ -34,10 +36,10 @@ const SLIDER_STEPS = 400
 // A binary STL is 84 bytes plus 50 per triangle.
 const stlBytes = (triangles: number) => 84 + 50 * triangles
 const megabytes = (b: number) => (b < 1e5 ? `${fmt(b / 1e3, 0)}\u00a0KB` : `${fmt(b / 1e6, b < 1e7 ? 1 : 0)}\u00a0MB`)
-type Tab = 'edit' | 'remesh' | 'send'
+type Tab = 'edit' | 'remesh' | 'scaffold' | 'send'
 type Side = 'mesh' | 'growth'
 type Tool = 'orbit' | 'brush' | 'flat' | 'cad'
-type Busy = null | { kind: 'open' | 'remesh' | 'export' | 'edit' | 'run'; pass?: number; passes?: number; step?: number; steps?: number; retrying?: boolean }
+type Busy = null | { kind: 'open' | 'remesh' | 'export' | 'edit' | 'run' | 'scaffold'; pass?: number; passes?: number; step?: number; steps?: number; retrying?: boolean }
 type Model = { name: string; report: CleanReport; measure: Measure; view: ViewMesh; original: Mesh; opened: Mesh; wall: Wall; source: Source; cadFaces: number; bodies: number; unit: Unit }
 // shape: how the remesh sized its triangles, for the Export tab's Growth Studio notes.
 type Result = { measure: Measure; view: ViewMesh; result: Mesh; ms: number; check: Remeshed['check']; size: number; shape: 'even' | 'graded' | 'stretched'; settings: Settings }
@@ -68,9 +70,10 @@ function readStepFile(name: string, buffer: ArrayBuffer): Promise<StepRead> {
   })
 }
 
-function download(data: BlobPart, filename: string, type: string) {
+// data: one part, or many (a large STEP comes in chunks, longer together than one string can be).
+function download(data: BlobPart | BlobPart[], filename: string, type: string) {
   const a = document.createElement('a')
-  a.href = URL.createObjectURL(new Blob([data], { type })); a.download = filename; a.click()
+  a.href = URL.createObjectURL(new Blob(Array.isArray(data) ? data : [data], { type })); a.download = filename; a.click()
   setTimeout(() => URL.revokeObjectURL(a.href), 2000)
 }
 
@@ -459,6 +462,54 @@ export default function App() {
   // The Cells view's walls, asked for when the view is on and the mesh shown changes.
   // Cells split at sharp edges at the Sharp edges angle, or only at rims with Sharp edges off.
   const cellAngle = settings.keepSharp ? settings.sharpAngle : null
+  // Scaffold: its settings, the last build, and what it was built from, so a change marks it stale.
+  const [scaffold, setScaffold] = useState<ScaffoldSettings>({ ...SCAFFOLD_DEFAULTS, sizes: { node: 0.6, strut: 0.5, end: 0.5 } })
+  const [scaffoldBuilt, setScaffoldBuilt] = useState<Scaffolded | null>(null)
+  const [builtFor, setBuiltFor] = useState<{ key: string; mesh: unknown } | null>(null)
+  const scaffoldSurface = result && !showingModel ? result.result : model?.original ?? null
+  const scaffoldKey = JSON.stringify(scaffold) + (scaffold.kind === 'cells' ? `|${cellAngle}` : '')
+  const scaffoldStale = !builtFor || builtFor.key !== scaffoldKey || builtFor.mesh !== (scaffold.kind === 'inside' ? model?.original : scaffoldSurface)
+  // The length the sliders and sizes follow: the remesh's Triangle size, or a tenth of the model's radius; for Inside,
+  // the cells' size.
+  const cellSize = (kind: ScaffoldSettings['kind'], cells = scaffold.cells) => {
+    if (!model) return 1
+    if (kind === 'inside') { const [x, y, z] = model.measure.size; return Math.cbrt((0.5 * x * y * z) / Math.max(1, cells)) }
+    return result && !showingModel ? result.size : model.measure.radius / 10
+  }
+  const scaffoldScale = cellSize(scaffold.kind)
+  const fitScaffold = (kind: ScaffoldSettings['kind'], patch: Partial<ScaffoldSettings> = {}) => {
+    const L = cellSize(kind, patch.cells ?? scaffold.cells), r = (v: number) => Math.max(0.05, Math.round(v * 20) / 20)
+    // A strut a tenth of the cells' size in radius; a weave's thinner, as each edge makes two strands that pass close.
+    const k = kind === 'inside' ? 0.07 : kind === 'woven' ? 0.06 : 0.1
+    setScaffold(s => ({ ...s, ...patch, kind, sizes: { node: r(1.2 * k * L), strut: r(k * L), end: r(k * L) } }))
+  }
+  const setScaffoldPatch = (patch: Partial<ScaffoldSettings>) => {
+    if (patch.kind && patch.kind !== scaffold.kind) fitScaffold(patch.kind, patch)
+    else setScaffold(s => ({ ...s, ...patch }))
+  }
+  const buildScaffold = async () => {
+    if (!model || busy) return
+    setBusy({ kind: 'scaffold' })
+    setStatus('Building the scaffold…')
+    try {
+      const r = await ask<Scaffolded>({ type: 'scaffold', settings: scaffold, of: result && !showingModel ? 'result' : 'model', sharpAngle: cellAngle })
+      setScaffoldBuilt(r)
+      setBuiltFor({ key: scaffoldKey, mesh: scaffold.kind === 'inside' ? model.original : scaffoldSurface })
+      setStatus(`Scaffold built: ${fmt(r.stats.struts)} struts round ${fmt(r.stats.nodes)} nodes, in ${fmt(r.ms / 1000, 1)} s.`)
+    } catch (e) { setStatus(`Couldn’t build the scaffold. ${(e as Error).message}`) }
+    finally { setBusy(null) }
+  }
+  const exportScaffold = async (format: 'scaffold-stl' | 'scaffold-obj' | 'scaffold-step') => {
+    if (!model || busy) return
+    setBusy({ kind: 'export' })
+    try {
+      const r = await ask<Extract<Reply, { type: 'exported' }>>({ type: 'export', format, name: model.name, version, levels: 2 })
+      download(r.data, r.filename, format === 'scaffold-stl' ? 'model/stl' : format === 'scaffold-obj' ? 'model/obj' : 'model/step')
+      setStatus(`Saved ${r.filename}, in millimetres${r.note ? `: ${r.note}` : ''}.`)
+    } catch (e) { setStatus(`Couldn’t export. ${(e as Error).message}`) }
+    finally { setBusy(null) }
+  }
+
   const [cellsView, setCellsView] = useState<{ for: ViewMesh; angle: number | null; walls: Float32Array; count: number } | null>(null)
   const cellsReady = cellsView?.for === shown && cellsView?.angle === cellAngle
   useEffect(() => {
@@ -558,7 +609,7 @@ export default function App() {
   const blockUnavailable = (e: React.SyntheticEvent) => {
     if ((e.target as HTMLElement).closest('button[aria-disabled="true"]')) { e.preventDefault(); e.stopPropagation() }
   }
-  const busyName = busy ? { open: 'file opens', remesh: 'remesh', export: 'export', edit: 'edit', run: 'recipe run' }[busy.kind] : undefined
+  const busyName = busy ? { open: 'file opens', remesh: 'remesh', export: 'export', edit: 'edit', run: 'recipe run', scaffold: 'scaffold build' }[busy.kind] : undefined
   return <main className="studio" data-busy={busyName} onClickCapture={blockUnavailable} onDragOver={e => e.preventDefault()} onDrop={e => {
     e.preventDefault()
     const file = e.dataTransfer.files[0]
@@ -566,7 +617,7 @@ export default function App() {
   }}>
     <TooltipLayer />
     <div className="stage" ref={stage}>
-      <Viewport view={shown} frame={frame} mode={editing && mode === 'quality' ? 'triangles' : mode} frameKey={frameKey} orbit={!editing || tool === 'orbit'} marks={marks} clipX={clipX} cells={cellsShown} onPick={onPick} onHover={mode === 'gap' ? setHoverFace : undefined}
+      <Viewport view={shown} frame={frame} mode={editing && mode === 'quality' ? 'triangles' : mode} frameKey={frameKey} orbit={!editing || tool === 'orbit'} marks={marks} clipX={clipX} cells={cellsShown} onPick={onPick} onHover={mode === 'gap' ? setHoverFace : undefined} pipes={tab === 'scaffold' && scaffoldBuilt ? scaffoldBuilt.parts : null}
         arrow={tab === 'remesh' && settings.stretch ? stretchDirection(settings.stretch) : null} />
       {compare && result && !showingModel && model && frame && <>
         <CompareLayer view={model.view} frame={frame} mode={mode} split={split} clipX={clipX} />
@@ -630,6 +681,7 @@ export default function App() {
       <Tabs<Tab> label="Steps" idBase="steps" value={tab} onChange={t => { setTab(t); if (t !== 'edit') setTool('orbit') }} tabs={[
         { id: 'edit', label: 'Edit', title: 'Select faces, then delete them, keep them as they are, or paint sizes for a Graded remesh.' },
         { id: 'remesh', label: 'Remesh', title: 'Rebuild the triangles: evenly, graded or stretched.' },
+        { id: 'scaffold', label: 'Scaffold', title: 'Pipes round curves from the mesh, as Rhino’s MultiPipe builds them: the remesh’s cells, a weave, or a lattice filling the model.' },
         { id: 'send', label: 'Export', title: 'Export STL or OBJ for a slicer, CAD or another app, cells for patterns, or send to Growth Studio.' }]} />
       <TabPanel idBase="steps" id="edit" value={tab}>
         <section>
@@ -779,6 +831,10 @@ export default function App() {
             : 'After each remesh, triangles that reach across a thin wall or miss a fine detail are flagged.'}</p>
           {flaggedCount > 0 && <button type="button" className="wide" aria-disabled={!!busy} data-tip="Select the model’s faces under the flagged triangles, to keep them as they are." onClick={() => void select('flagged')}>Select flagged</button>}
         </section>
+      </TabPanel>
+      <TabPanel idBase="steps" id="scaffold" value={tab}>
+        <ScaffoldPanel s={scaffold} set={setScaffoldPatch} scale={scaffoldScale} closed={!!model?.measure.closed} remeshed={!!result && !showingModel} busy={!!busy || !model}
+          built={scaffoldBuilt} stale={scaffoldStale} onBuild={() => void buildScaffold()} onExport={f => void exportScaffold(f)} onFit={() => fitScaffold(scaffold.kind)} />
       </TabPanel>
       <TabPanel idBase="steps" id="send" value={tab}>
         <section>

@@ -16,6 +16,8 @@ import type { Mesh } from '../mesh/types'
 import type { Edited, Remeshed, Reply, Request, ViewMesh } from './messages'
 import { Session, type RemeshOutcome, type Remesher } from './session'
 import type { RemeshResult } from '../mesh/remesh'
+import { buildScaffold, type Built } from '../scaffold/build'
+import { tubeMeshes, tubeStep, type TubePart } from '../scaffold/tubes'
 
 // The engine runs in a worker of its own. Stop ends it, and the remesh waiting on it fails with "Stopped.", while this
 // worker keeps the model and its undo history.
@@ -42,6 +44,32 @@ function currentCells(of: 'model' | 'result', angle: number | null): Cells {
   if (!mesh) throw new Error('Open a model first.')
   if (!cached || cached.mesh !== mesh || cached.angle !== angle) cached = { mesh, angle, cells: makeCells(mesh, angle) }
   return cached.cells
+}
+
+// The last scaffold built: its pipes' nets, which the exports subdivide (or write as NURBS) at their own detail.
+let scaffold: (Built & { base: string }) | null = null
+// The view draws a scaffold within this many triangles, subdividing once or not at all.
+const VIEW_TRIANGLES = 1_200_000
+
+// Parts as one mesh, for STL.
+function joined(parts: TubePart[]): Mesh {
+  const nv = parts.reduce((n, p) => n + p.positions.length / 3, 0), nf = parts.reduce((n, p) => n + p.indices.length / 3, 0)
+  const positions = new Float64Array(nv * 3), indices = new Uint32Array(nf * 3)
+  let v = 0, f = 0
+  for (const p of parts) { positions.set(p.positions, v * 3); for (let i = 0; i < p.indices.length; i++) indices[f * 3 + i] = p.indices[i] + v; v += p.positions.length / 3; f += p.indices.length / 3 }
+  return { positions, indices }
+}
+// Parts as an OBJ, each its own object, in mm.
+function partsObj(parts: TubePart[], version: string): string {
+  const out = [`# Remesh Studio ${version}, scaffold pipes (MultiPipe)`, '# units mm, Z up']
+  let base = 1
+  for (const p of parts) {
+    out.push(`o ${p.name}`)
+    for (let i = 0; i < p.positions.length; i += 3) out.push(`v ${+p.positions[i].toPrecision(8)} ${+p.positions[i + 1].toPrecision(8)} ${+p.positions[i + 2].toPrecision(8)}`)
+    for (let i = 0; i < p.indices.length; i += 3) out.push(`f ${p.indices[i] + base} ${p.indices[i + 1] + base} ${p.indices[i + 2] + base}`)
+    base += p.positions.length / 3
+  }
+  return out.join('\n') + '\n'
 }
 
 const post = (reply: Reply, transfer: Transferable[] = []) => (self as unknown as Worker).postMessage(reply, transfer)
@@ -158,6 +186,28 @@ self.onmessage = async (event: MessageEvent<Request>) => {
     } else if (req.type === 'cells') {
       const c = currentCells(req.of, req.sharpAngle), walls = cellWalls(c)
       post({ type: 'cells', id: req.id, walls, count: c.cells.length }, [walls.buffer])
+    } else if (req.type === 'scaffold') {
+      if (!session.model) throw new Error('Open a model first.')
+      const source = req.of === 'result' && session.result ? 'result' : 'model'
+      const surface = source === 'result' ? session.result! : session.model
+      const built = buildScaffold(req.settings, surface, session.model, req.sharpAngle)
+      const quads = built.nets.reduce((n, p) => n + p.net.quads.length / 4, 0)
+      const { parts } = tubeMeshes(built.nets, quads * 8 <= VIEW_TRIANGLES ? 1 : 0, VIEW_TRIANGLES)
+      scaffold = { ...built, base: '' }
+      post({ type: 'scaffolded', id: req.id, parts, stats: built.stats, quads, ms: built.ms, source }, parts.flatMap(p => [p.positions.buffer, p.indices.buffer]))
+    } else if (req.type === 'export' && req.format.startsWith('scaffold')) {
+      if (!scaffold) throw new Error('Build the scaffold first.')
+      const name = `${req.name.replace(/\.(stl|obj|step|stp)$/i, '')} scaffold`
+      if (req.format === 'scaffold-step') {
+        const { chunks, stats } = tubeStep(scaffold.nets, name)
+        post({ type: 'exported', id: req.id, data: chunks, filename: `${name}.step`, note: `${stats.faces.toLocaleString('en-US')} NURBS faces in ${stats.solids} closed ${stats.solids === 1 ? 'solid' : 'solids'}` })
+      } else {
+        const { parts, levels } = tubeMeshes(scaffold.nets, req.levels ?? 2)
+        const triangles = parts.reduce((n, p) => n + p.indices.length / 3, 0)
+        const note = `${triangles.toLocaleString('en-US')} triangles, subdivided ${levels === 1 ? 'once' : `${levels} times`}`
+        if (req.format === 'scaffold-stl') { const data = exportStl(joined(parts), name); post({ type: 'exported', id: req.id, data, filename: `${name}.stl`, note }, [data]) }
+        else post({ type: 'exported', id: req.id, data: partsObj(parts, req.version), filename: `${name}.obj`, note })
+      }
     } else if (req.type === 'export') {
       const mesh = session.result ?? session.model
       if (!mesh) throw new Error('Open a model first.')

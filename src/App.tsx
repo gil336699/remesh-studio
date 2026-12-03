@@ -496,7 +496,7 @@ export default function App() {
         p => p.type === 'progress' && setBusy({ kind: 'scaffold', pass: p.pass, passes: p.passes }))
       setScaffoldBuilt(r)
       setBuiltFor({ key: JSON.stringify(asked) + scaffoldKey.slice(JSON.stringify(scaffold).length), mesh: scaffoldFrom })
-      const warn = r.stats.touching ? ` The two nets’ pipes touch in ${fmt(r.stats.touching)} ${r.stats.touching === 1 ? 'place' : 'places'}: thinner struts or a deeper weave part them.` : r.stats.outside ? ` ${fmt(r.stats.outside)} points of the pipes lie outside the skin: a larger Edge clearance keeps them in.` : ''
+      const warn = r.stats.touching ? ` The two nets’ pipes touch in ${fmt(r.stats.touching)} ${r.stats.touching === 1 ? 'place' : 'places'}: ${r.stats.thin ? 'thinner struts part them, as the wall is too thin there to weave deeper' : 'thinner struts or a deeper weave part them'}.` : r.stats.outside ? ` ${fmt(r.stats.outside)} points of the pipes lie outside the skin: a larger Edge clearance keeps them in.` : ''
       setStatus(`Scaffold built: ${fmt(r.stats.struts)} struts round ${fmt(r.stats.nodes)} joints, in ${fmt(r.ms / 1000, 1)} s.${r.source === 'own' ? ` Its cells come from their own remesh of ${fmt(r.cellTriangles)} triangles; the remesh you export is as it was.` : ''}${warn}`)
     } catch (e) { const m = (e as Error).message; setStatus(m === 'Stopped.' ? 'Stopped. The scaffold is as it was.' : `Couldn’t build the scaffold. ${m}`) }
     finally { setBusy(null) }

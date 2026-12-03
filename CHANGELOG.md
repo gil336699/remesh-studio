@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.2 2026-12-03
+
+- **Woven pipes no longer meet inside thin walls.** Each crossing lifted one strand out of the surface and sank the other in, both by the Weave depth, so in a wall thinner than twice that the strands sunk from its two faces met in the middle: a cup with a 3 mm wall and floor at 7 mm triangles had 1,340 touching places. Now a strand goes in no farther than 2.5 pipe radii short of the middle between its face and the wall's other face, a side wall beside a narrow rim, or the wall at an inside corner. Its partner keeps the depth, going farther only if the two would pass closer than 2.5 radii. That cup now touches in 6 places; at 5, 8 and 10 mm triangles, 1,574 → 142, 1,228 → 11 and 784 → 4, and the weave keeps its struts (open ends at 5 mm 138 → 0). A solid model is woven as before but beside its sharp edges, where strands sunk from the two faces meet inside it: on a solid cup at 7 mm, 128 of its 2,175 crossings are woven shallower there.
+- Woven's second net keeps its points 2.5 pipe radii off sharp edges and rims where the triangle allows, and the strands' normals count every triangle round a point the same, so fewer pipes meet along sharp edges (a solid cup at 5 mm: 46 → 32).
+- When the pipes still touch where a wall is thin, the status says thinner struts part them, not a deeper weave.
+- A wall thinner than about four pipe radii still can't be woven from both faces: a 1.5 mm wall touches nearly everywhere, as before.
+
 ## 1.5.1 2026-12-03
 
 - The pipes come from Vessel Studio 3D 1.21.1. Its MultiPipe now keeps every point of a joint within 6 times the joint's radius, so struts leaving a joint almost side by side, or folding back, no longer throw a spike, even before Remesh Studio tidies the curves. Rhino-style joints are otherwise built as before, and joints of four or more struts get their side points as Rhino adds them (from Vessel Studio 3D 1.20.4).

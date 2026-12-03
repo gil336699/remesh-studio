@@ -85,7 +85,7 @@ export function ScaffoldPanel({ s, set, scale, sizeRange, remeshSize, closed, re
       </div>
       {built && <p className="hint" role="status" data-tip={`MultiPipe’s net: ${fmt(built.quads)} quads, smoothed into the pipes.`}>{stale ? 'Changed since it was built: build again to see it. ' : ''}
         {fmt(built.stats.nodes)} joints, {fmt(built.stats.struts)} struts{built.stats.ends ? `, ${fmt(built.stats.ends)} open ends` : ''}{built.stats.crossings ? `, ${fmt(built.stats.crossings)} crossings` : ''}, built in {fmt(built.ms / 1000, 1)} s.
-        {built.stats.touching ? ` The two nets’ pipes touch in ${fmt(built.stats.touching)} ${built.stats.touching === 1 ? 'place' : 'places'}: thinner struts or a deeper weave part them.` : ''}
+        {built.stats.touching ? ` The two nets’ pipes touch in ${fmt(built.stats.touching)} ${built.stats.touching === 1 ? 'place' : 'places'}: ${built.stats.thin ? 'thinner struts part them, as the wall is too thin there to weave deeper' : 'thinner struts or a deeper weave part them'}.` : ''}
         {built.stats.outside ? ` ${fmt(built.stats.outside)} points of the pipes lie outside the skin: a larger Edge clearance keeps them in.` : ''}
         {sizes && !stale ? ` Files: STL about ${mb(sizes.stl)}${sizes.stlLevels === 1 ? ' (smoothed once, to keep it small enough)' : ''}; STEP about ${mb(sizes.step)}${built.quads > MAX_STEP_FACES ? ', too large to export' : ''}. Export from the bottom bar or the Export tab.` : ''}</p>}
     </section>

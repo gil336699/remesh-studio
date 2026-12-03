@@ -22,9 +22,10 @@ export type ScaffoldSettings = {
 export type OwnCells = { size: number; stretch: Stretch | null }
 export const SCAFFOLD_DEFAULTS: Omit<ScaffoldSettings, 'sizes'> = { kind: 'cells', depth: 0.4, seed: 1, cells: 150, clearance: 1, even: true, cellsFrom: 'remesh', own: { size: 6, stretch: null } }
 
-// touching: Woven, places where the two nets' pipes run into each other. outside: Inside, points of the pipes' net that
+// touching: Woven, places where the two nets' pipes run into each other; thin: its crossings woven less than the full
+// depth, as the wall or another part of the surface was near. outside: Inside, points of the pipes' net that
 // lie outside the model's skin. reach: how far MultiPipe's net strays from the curves, in radii (about 1.5 when sound).
-export type ScaffoldStats = { nodes: number; struts: number; ends: number; crossings: number; dropped: number; touching?: number; outside?: number; reach?: number }
+export type ScaffoldStats = { nodes: number; struts: number; ends: number; crossings: number; dropped: number; touching?: number; thin?: number; outside?: number; reach?: number }
 
 // MultiPipe's quads for each curve segment, measured: about 20 on cells and weaves, 40 on Inside's 4- to 8-way nodes.
 const QUADS_PER_SEGMENT = { cells: 22, woven: 20, inside: 45 }
@@ -50,8 +51,8 @@ export function scaffoldNet(s: ScaffoldSettings, surface: Mesh, solid: Mesh, sha
     return { net, stats: { ...netCounts(net), crossings: 0, dropped: 0 } }
   }
   if (s.kind === 'woven') {
-    const { net, stats } = wovenNet(surface, s.depth, s.seed, sharpAngle)
-    return { net, stats: { ...netCounts(net), crossings: stats.crossings, dropped: 0 } }
+    const { net, stats } = wovenNet(surface, s.depth, s.seed, sharpAngle, Math.max(s.sizes.node, s.sizes.strut, s.sizes.end))
+    return { net, stats: { ...netCounts(net), crossings: stats.crossings, thin: stats.thin, dropped: 0 } }
   }
   const inside = new Inside(solid)
   const seeds = scatterSeeds(inside, s.cells, s.clearance, s.even, s.seed)

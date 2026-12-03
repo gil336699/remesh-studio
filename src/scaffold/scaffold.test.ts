@@ -7,7 +7,7 @@ import type { Mesh } from '../mesh/types'
 import { buildScaffold, netCounts, SCAFFOLD_DEFAULTS } from './build'
 import { Inside } from './inside'
 import { cellsNet, wovenNet } from './nets'
-import { netRadii, pipeNets, PIPE, tubeMeshes, tubeStep } from './tubes'
+import { netRadii, netsTouch, pipeNets, PIPE, tidyNet, tubeMeshes, tubeStep, widenForks } from './tubes'
 import { Rng } from './random'
 import { voronoiEdges, type Vec3 } from './voronoi'
 
@@ -161,3 +161,22 @@ describe('Scaffold fixes after the 1.4 QA', () => {
   })
 })
 
+
+describe('Woven on thin walls', () => {
+  it('keeps the strands woven into a thin wall from its two faces apart, and weaves a solid shallower only beside its sharp edges', async () => {
+    // A cup with a 3 mm wall and floor at 7 mm triangles: each strand going in went 1.9 mm in, so those from the two faces
+    // met inside the wall (1,340 touching places).
+    const sizes = { node: 0.5, strut: 0.4, end: 0.4 }
+    const walled = (await remesh(cadCup({ radius: 30, height: 60, wall: 3 }), { size: 7, sharpAngle: 30, keepSharp: true, keepRims: true })).mesh
+    const w = wovenNet(walled, 0.4, 1, 30, sizes.node)
+    expect(netsTouch(w.net, sizes).places).toBeLessThan(20)
+    expect(w.stats.thin).toBeGreaterThan(0)
+    // No strand so sharply peaked that the hairpin rule drops it: the weave keeps its struts, with few open ends.
+    expect(netCounts(widenForks(tidyNet(w.net, sizes).net).net).ends).toBeLessThan(20)
+    const solid = (await remesh(cadCup({ radius: 30, height: 60, wall: 0 }), { size: 7, sharpAngle: 30, keepSharp: true, keepRims: true })).mesh
+    const s = wovenNet(solid, 0.4, 1, 30, sizes.node)
+    expect(netsTouch(s.net, sizes).places).toBe(0)
+    // Only beside its sharp base and rim edges, where strands sunk from the two faces meet inside: 128 of 2,175 crossings.
+    expect(s.stats.thin).toBeLessThan(s.stats.crossings * 0.1)
+  })
+})

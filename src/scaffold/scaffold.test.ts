@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { makeCells } from '../mesh/cells'
 import { edgeUse } from '../mesh/meshCheck'
 import { remesh } from '../mesh/remesh'
-import { cadCup, openSquareSheet } from '../mesh/samples'
+import { cadCup, openSquareSheet, sampleVase } from '../mesh/samples'
 import type { Mesh } from '../mesh/types'
 import { buildScaffold, netCounts, SCAFFOLD_DEFAULTS } from './build'
 import { Inside } from './inside'
@@ -178,5 +178,19 @@ describe('Woven on thin walls', () => {
     expect(netsTouch(s.net, sizes).places).toBe(0)
     // Only beside its sharp base and rim edges, where strands sunk from the two faces meet inside: 128 of 2,175 crossings.
     expect(s.stats.thin).toBeLessThan(s.stats.crossings * 0.1)
+  })
+})
+
+describe('Woven Voronoi net', () => {
+  it('stays whole through the clean-up before MultiPipe: no strand dropped as a hairpin', async () => {
+    // The sample vase at 7.1 mm: beside its rims and sharp base edge, Voronoi points with two strands folded sharper than
+    // 45° were dropped as hairpins, with the strands on either side, leaving 14 open ends.
+    const sizes = { node: 0.5, strut: 0.45, end: 0.45 }
+    const m = (await remesh(sampleVase(), { size: 7.1, sharpAngle: 30, keepSharp: true, keepRims: true })).mesh
+    const { net } = wovenNet(m, 0.4, 1, 30, sizes.node)
+    const clean = widenForks(tidyNet(net, sizes).net).net
+    const voronoi = (n: typeof net) => { const d = new Map<number, number>(); let segs = 0; for (let e = 0; e < n.edges.length; e += 2) if (n.sys[n.edges[e]] === 1) { segs++; for (const v of [n.edges[e], n.edges[e + 1]]) d.set(v, (d.get(v) ?? 0) + 1) } return { segs, ends: [...d.values()].filter(c => c === 1).length } }
+    expect(voronoi(clean).ends).toBe(0)
+    expect(voronoi(clean).segs).toBe(voronoi(net).segs)
   })
 })

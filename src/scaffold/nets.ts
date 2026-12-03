@@ -13,6 +13,10 @@ import type { Graph } from './voronoi'
 
 export type Net = { x: number[]; y: number[]; z: number[]; edges: number[]; sys: number[] }
 
+// The sharpest a Woven strand may fold at its peak: well clear of the 45° under which the pipes' clean-up drops a point
+// as a hairpin (tubes.ts, FOLD).
+const PEAK = (60 * Math.PI) / 180
+
 /** The cells' walls: every side of every cell, once, each shared wall one segment. */
 export function cellsNet(c: Cells): Net {
   const n = c.points.length / 3
@@ -53,7 +57,7 @@ function pointNormals(m: Mesh): Float64Array {
 }
 
 // thin: crossings with a strand woven less than the full depth, as another part of the surface was near.
-export type WovenStats = { crossings: number; edge: number; thin: number }
+export type WovenStats = { crossings: number; edge: number; thin: number; lowered: number }
 
 /** The triangles' edges (system 0) and their dual, from each triangle's centre to its neighbours' (system 1), woven:
  * at each crossing a seeded coin sends one strand `depth` × the mean edge out along the surface's normal and the other
@@ -82,8 +86,10 @@ export function wovenNet(m: Mesh, depth: number, seed: number, sharpAngle: numbe
   const centre = (f: number): number[] => [0, 1, 2].map(k => (P[F[f * 3] * 3 + k] + P[F[f * 3 + 1] * 3 + k] + P[F[f * 3 + 2] * 3 + k]) / 3)
   const A = (v: number) => (vert[v] >= 0 ? vert[v] : (vert[v] = add(P[v * 3], P[v * 3 + 1], P[v * 3 + 2], 0)))
   // A strand from node `from` to node `to` through the point `at`, lifted by `lift` off the surface.
+  const base = new Map<number, { at: number[]; lift: number[] }>()
   const strand = (from: number, to: number, at: number[], lift: number[], s: number) => {
     const peak = add(at[0] + lift[0], at[1] + lift[1], at[2] + lift[2], s)
+    base.set(peak, { at, lift })
     net.edges.push(from, peak, peak, to)
   }
   const fn = (f: number) => {
@@ -145,6 +151,21 @@ export function wovenNet(m: Mesh, depth: number, seed: number, sharpAngle: numbe
     }
     return t
   }
+  // The most a strand from point u to point w through pc may be lifted along dir × n, up to twice the depth, so the angle
+  // at its peak stays at least PEAK. The angle only narrows as the lift grows, so a bisection finds it.
+  const peakAngle = (pc: number[], n: number[], H: number, u: number, w: number) => {
+    const q = [pc[0] + n[0] * H, pc[1] + n[1] * H, pc[2] + n[2] * H]
+    const x = [net.x[u] - q[0], net.y[u] - q[1], net.z[u] - q[2]], y = [net.x[w] - q[0], net.y[w] - q[1], net.z[w] - q[2]]
+    const c = (x[0] * y[0] + x[1] * y[1] + x[2] * y[2]) / (Math.hypot(x[0], x[1], x[2]) * Math.hypot(y[0], y[1], y[2]) || 1)
+    return Math.acos(Math.max(-1, Math.min(1, c)))
+  }
+  const peakLift = (pc: number[], n: number[], dir: number, u: number, w: number) => {
+    const most = 2 * h, m = [n[0] * dir, n[1] * dir, n[2] * dir]
+    if (peakAngle(pc, m, most, u, w) >= PEAK) return most
+    let lo = 0, hi = most
+    for (let k = 0; k < 24; k++) { const mid = (lo + hi) / 2; if (peakAngle(pc, m, mid, u, w) >= PEAK) lo = mid; else hi = mid }
+    return lo
+  }
   let crossings = 0, thin = 0
   for (const e of [...faces.keys()].sort((p, q) => p - q)) {
     const a = Math.floor(e / nv), b = e % nv, fs = faces.get(e)!
@@ -161,16 +182,42 @@ export function wovenNet(m: Mesh, depth: number, seed: number, sharpAngle: numbe
     const nAt = (t: number) => { const n = lerp([N[a * 3], N[a * 3 + 1], N[a * 3 + 2]], [N[b * 3], N[b * 3 + 1], N[b * 3 + 2]], t); const l = Math.hypot(n[0], n[1], n[2]) || 1; return [n[0] / l, n[1] / l, n[2] / l] }
     const nc = nAt(tc)
     const over = rng.next() < 0.5 ? 1 : -1
-    // The strand going in goes in no farther than the wall allows. The one going out goes the depth, or farther only where
-    // the two would otherwise pass closer than 2.5 radii: deeper, its peak would fold so sharply that the hairpin rule drops
-    // the strand.
-    const hin = room(pc, nc, -1, h), hout = room(pc, nc, 1, Math.max(h, gap - hin))
+    // The strand going in goes in no farther than the wall allows; the one going out takes the rest of twice the depth.
+    // Neither is lifted so far that its peak folds sharper than PEAK: in a narrow triangle the cell centres sit close to
+    // the crossing, and a peak folded under 45° was dropped as a hairpin before MultiPipe, cutting the Voronoi net.
+    const ia = A(a), ib = A(b), ja = B(fs[0]), jb = B(fs[1])
+    const cap0 = peakLift(pc, nc, over, ia, ib), cap1 = peakLift(pc, nc, -over, ja, jb)
+    const capIn = over > 0 ? cap1 : cap0, capOut = over > 0 ? cap0 : cap1
+    const hin = Math.min(capIn, room(pc, nc, -1, h)), hout = Math.min(capOut, room(pc, nc, 1, 2 * h - hin))
     if (hin < h || hout < h) thin++
     const l0 = over > 0 ? hout : -hin, l1 = over > 0 ? -hin : hout
-    strand(A(a), A(b), pc, [nc[0] * l0, nc[1] * l0, nc[2] * l0], 0)
+    strand(ia, ib, pc, [nc[0] * l0, nc[1] * l0, nc[2] * l0], 0)
     // The dual strand: centre, crossing, centre, passing the other way at the same point.
-    strand(B(fs[0]), B(fs[1]), pc, [nc[0] * l1, nc[1] * l1, nc[2] * l1], 1)
+    strand(ja, jb, pc, [nc[0] * l1, nc[1] * l1, nc[2] * l1], 1)
     crossings++
   }
-  return { net, stats: { crossings, edge, thin } }
+  // A Voronoi point beside a sharp edge or rim has two strands only. Where both rise steeply to their peaks, they leave
+  // it folded sharper than PEAK, and the clean-up dropped both as a hairpin, leaving the net open there. Lower the two
+  // peaks together, as little as gives PEAK.
+  const adj = new Map<number, number[]>()
+  for (let e = 0; e < net.edges.length; e += 2) for (const [u, w] of [[net.edges[e], net.edges[e + 1]], [net.edges[e + 1], net.edges[e]]]) { const l = adj.get(u); if (l) l.push(w); else adj.set(u, [w]) }
+  const angleAt = (v: number, p: number, q: number) => {
+    const x = [net.x[p] - net.x[v], net.y[p] - net.y[v], net.z[p] - net.z[v]], y = [net.x[q] - net.x[v], net.y[q] - net.y[v], net.z[q] - net.z[v]]
+    const c = (x[0] * y[0] + x[1] * y[1] + x[2] * y[2]) / (Math.hypot(x[0], x[1], x[2]) * Math.hypot(y[0], y[1], y[2]) || 1)
+    return Math.acos(Math.max(-1, Math.min(1, c)))
+  }
+  const place = (p: number, f: number) => { const b = base.get(p)!; net.x[p] = b.at[0] + b.lift[0] * f; net.y[p] = b.at[1] + b.lift[1] * f; net.z[p] = b.at[2] + b.lift[2] * f }
+  let lowered = 0
+  for (const [v, ns] of adj) {
+    if (net.sys[v] !== 1 || base.has(v) || ns.length !== 2 || !base.has(ns[0]) || !base.has(ns[1]) || angleAt(v, ns[0], ns[1]) >= PEAK) continue
+    const [p, q] = ns
+    // Each peak's present lift, as a share of the lift it was given (it may have been lowered for a neighbour already).
+    const share = (r: number) => { const b = base.get(r)!, l = Math.hypot(...b.lift); return l ? Math.hypot(net.x[r] - b.at[0], net.y[r] - b.at[1], net.z[r] - b.at[2]) / l : 0 }
+    const sp = share(p), sq = share(q)
+    let lo = 0, hi = 1
+    for (let k = 0; k < 24; k++) { const mid = (lo + hi) / 2; place(p, sp * mid); place(q, sq * mid); if (angleAt(v, p, q) >= PEAK) lo = mid; else hi = mid }
+    place(p, sp * lo); place(q, sq * lo)
+    lowered++
+  }
+  return { net, stats: { crossings, edge, thin, lowered } }
 }

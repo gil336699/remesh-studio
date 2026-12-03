@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.3 2026-12-03
+
+- **Woven's Voronoi net stays joined.** Before MultiPipe, the curves are cleaned, and a point where a curve folds back sharper than 45° is dropped as a hairpin, with both its segments. Woven made such points: a peak lifted high over a narrow triangle, and a Voronoi point beside a sharp edge or rim, which has two strands only, both rising steeply. Dropping them left Voronoi strands hanging as round-ended stubs: 14 on the sample vase at 7.1 mm, 22 at 5 mm, and 228 with its cells stretched 3× up Z. Now no strand is lifted so far that it folds sharper than 60° at its peak, and the two peaks beside such a Voronoi point come down together until its strands open to 60°. Every Voronoi strand reaches its joints: 0 open ends on all three.
+- The strand going out at a thin wall again goes farther, to keep its crossing twice the depth apart, now that its peak can't fold sharp enough to be dropped: the cup with a 3 mm wall touches in 7 places at 7 mm triangles and 123 at 5 mm (142 in 1.5.2).
+
 ## 1.5.2 2026-12-03
 
 - **Woven pipes no longer meet inside thin walls.** Each crossing lifted one strand out of the surface and sank the other in, both by the Weave depth, so in a wall thinner than twice that the strands sunk from its two faces met in the middle: a cup with a 3 mm wall and floor at 7 mm triangles had 1,340 touching places. Now a strand goes in no farther than 2.5 pipe radii short of the middle between its face and the wall's other face, a side wall beside a narrow rim, or the wall at an inside corner. Its partner keeps the depth, going farther only if the two would pass closer than 2.5 radii. That cup now touches in 6 places; at 5, 8 and 10 mm triangles, 1,574 → 142, 1,228 → 11 and 784 → 4, and the weave keeps its struts (open ends at 5 mm 138 → 0). A solid model is woven as before but beside its sharp edges, where strands sunk from the two faces meet inside it: on a solid cup at 7 mm, 128 of its 2,175 crossings are woven shallower there.

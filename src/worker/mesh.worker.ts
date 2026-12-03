@@ -48,8 +48,9 @@ function currentCells(of: 'model' | 'result', angle: number | null): Cells {
 
 // The last scaffold built: its pipes' nets, which the exports subdivide (or write as NURBS) at their own detail.
 let scaffold: (Built & { base: string }) | null = null
-// The view draws a scaffold within this many triangles, subdividing once or not at all.
-const VIEW_TRIANGLES = 1_200_000
+// The view always subdivides a scaffold's net at least once (the bare net's limit points are lumpy at the joints), and
+// twice when that stays within this many triangles.
+const VIEW_TRIANGLES = 2_500_000
 
 // Parts as one mesh, for STL.
 function joined(parts: TubePart[]): Mesh {
@@ -192,7 +193,7 @@ self.onmessage = async (event: MessageEvent<Request>) => {
       const surface = source === 'result' ? session.result! : session.model
       const built = buildScaffold(req.settings, surface, session.model, req.sharpAngle)
       const quads = built.nets.reduce((n, p) => n + p.net.quads.length / 4, 0)
-      const { parts } = tubeMeshes(built.nets, quads * 8 <= VIEW_TRIANGLES ? 1 : 0, VIEW_TRIANGLES)
+      const { parts } = tubeMeshes(built.nets, quads * 32 <= VIEW_TRIANGLES ? 2 : 1, Infinity)
       scaffold = { ...built, base: '' }
       post({ type: 'scaffolded', id: req.id, parts, stats: built.stats, quads, ms: built.ms, source }, parts.flatMap(p => [p.positions.buffer, p.indices.buffer]))
     } else if (req.type === 'export' && req.format.startsWith('scaffold')) {

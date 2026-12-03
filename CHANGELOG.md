@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.1 2026-12-03
+
+- **Scaffold pipes look smooth in the view.** A scaffold of more than 150,000 quads was drawn as its bare MultiPipe net, so its joints looked flat and lumpy; now the view always subdivides it at least once (twice when that stays under 2.5 million triangles). The exports were already subdivided twice.
+- **Woven weaves deeper to start**: Weave depth 0.5 of an edge rather than 0.3, so the strands arch clearly over and under, as in the Blender study (about 0.6).
+- The model's triangles are no longer drawn behind the pipes in the Triangles and Quality views.
+
 ## 1.3.0 2026-12-03
 
 Scaffolds: pipes round the remesh's cells, as Rhino's MultiPipe builds them.

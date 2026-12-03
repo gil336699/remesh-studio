@@ -96,7 +96,7 @@ function Model({ view, frame, mode, marks, clipX, cells, onPick, onHover, arrow,
       {mode === 'cells' && walls && <lineSegments geometry={walls} raycast={() => null}>
         <lineBasicMaterial color="#1d2633" transparent opacity={0.75} clippingPlanes={planes} />
       </lineSegments>}
-      {(mode === 'triangles' || mode === 'quality') && <mesh geometry={geometry} raycast={() => null}>
+      {(mode === 'triangles' || mode === 'quality') && !pipes && <mesh geometry={geometry} raycast={() => null}>
         <meshBasicMaterial key={planes.length} color="#1d2633" wireframe transparent opacity={0.32} clippingPlanes={planes} />
       </mesh>}
       {sharp.length > 0 && clipX == null && !pipes && <Line points={sharp} segments color={SHARP} lineWidth={1.6} raycast={() => null} />}

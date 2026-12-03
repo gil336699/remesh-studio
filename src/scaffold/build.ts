@@ -15,7 +15,7 @@ export type ScaffoldSettings = {
   // Inside: how many cells, how far inside the skin the struts are cut (mm), and seeds even or random.
   cells: number; clearance: number; even: boolean
 }
-export const SCAFFOLD_DEFAULTS: Omit<ScaffoldSettings, 'sizes'> = { kind: 'cells', depth: 0.3, seed: 1, cells: 150, clearance: 1, even: true }
+export const SCAFFOLD_DEFAULTS: Omit<ScaffoldSettings, 'sizes'> = { kind: 'cells', depth: 0.5, seed: 1, cells: 150, clearance: 1, even: true }
 
 export type ScaffoldStats = { nodes: number; struts: number; ends: number; crossings: number; dropped: number }
 

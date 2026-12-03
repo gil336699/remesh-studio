@@ -468,12 +468,16 @@ export default function App() {
   const [builtFor, setBuiltFor] = useState<{ key: string; mesh: unknown } | null>(null)
   const scaffoldSurface = result && !showingModel ? result.result : model?.original ?? null
   const scaffoldKey = JSON.stringify(scaffold) + (scaffold.kind === 'cells' ? `|${cellAngle}` : '')
-  const scaffoldStale = !builtFor || builtFor.key !== scaffoldKey || builtFor.mesh !== (scaffold.kind === 'inside' ? model?.original : scaffoldSurface)
+  // Inside, and cells of their own, are made from the model as edited; the rest from the mesh shown.
+  const ownCells = scaffold.kind !== 'inside' && scaffold.cellsFrom === 'own'
+  const scaffoldFrom = scaffold.kind === 'inside' || ownCells ? model?.original : scaffoldSurface
+  const scaffoldStale = !builtFor || builtFor.key !== scaffoldKey || builtFor.mesh !== scaffoldFrom
   // The length the sliders and sizes follow: the remesh's Triangle size, or a tenth of the model's radius; for Inside,
   // the cells' size.
   const cellSize = (kind: ScaffoldSettings['kind'], cells = scaffold.cells) => {
     if (!model) return 1
     if (kind === 'inside') { const [x, y, z] = model.measure.size; return Math.cbrt((0.5 * x * y * z) / Math.max(1, cells)) }
+    if (scaffold.cellsFrom === 'own') return scaffold.own.size
     return result && !showingModel ? result.size : model.measure.radius / 10
   }
   const scaffoldScale = cellSize(scaffold.kind)
@@ -492,10 +496,11 @@ export default function App() {
     setBusy({ kind: 'scaffold' })
     setStatus('Building the scaffold…')
     try {
-      const r = await ask<Scaffolded>({ type: 'scaffold', settings: scaffold, of: result && !showingModel ? 'result' : 'model', sharpAngle: cellAngle })
+      const cellRemesh = ownCells ? { sharpAngle: settings.sharpAngle, keepSharp: settings.keepSharp, keepRims: settings.keepRims, cadBorders: settings.cadBorders, graded: null, size: scaffold.own.size, stretch: scaffold.own.stretch } : null
+      const r = await ask<Scaffolded>({ type: 'scaffold', settings: scaffold, of: result && !showingModel ? 'result' : 'model', sharpAngle: cellAngle, cellRemesh })
       setScaffoldBuilt(r)
-      setBuiltFor({ key: scaffoldKey, mesh: scaffold.kind === 'inside' ? model.original : scaffoldSurface })
-      setStatus(`Scaffold built: ${fmt(r.stats.struts)} struts round ${fmt(r.stats.nodes)} nodes, in ${fmt(r.ms / 1000, 1)} s.`)
+      setBuiltFor({ key: scaffoldKey, mesh: scaffoldFrom })
+      setStatus(`Scaffold built: ${fmt(r.stats.struts)} struts round ${fmt(r.stats.nodes)} nodes, in ${fmt(r.ms / 1000, 1)} s.${r.source === 'own' ? ` Its cells come from their own remesh of ${fmt(r.cellTriangles)} triangles; the remesh you export is as it was.` : ''}`)
     } catch (e) { setStatus(`Couldn’t build the scaffold. ${(e as Error).message}`) }
     finally { setBusy(null) }
   }
@@ -833,7 +838,7 @@ export default function App() {
         </section>
       </TabPanel>
       <TabPanel idBase="steps" id="scaffold" value={tab}>
-        <ScaffoldPanel s={scaffold} set={setScaffoldPatch} scale={scaffoldScale} closed={!!model?.measure.closed} remeshed={!!result && !showingModel} busy={!!busy || !model}
+        <ScaffoldPanel s={scaffold} set={setScaffoldPatch} scale={scaffoldScale} sizeRange={[sizeMin, sizeMax]} remeshSize={result?.size ?? null} closed={!!model?.measure.closed} remeshed={!!result && !showingModel} busy={!!busy || !model}
           built={scaffoldBuilt} stale={scaffoldStale} onBuild={() => void buildScaffold()} onExport={f => void exportScaffold(f)} onFit={() => fitScaffold(scaffold.kind)} />
       </TabPanel>
       <TabPanel idBase="steps" id="send" value={tab}>

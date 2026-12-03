@@ -33,7 +33,8 @@ export type Request =
   | { id: number; type: 'section'; offset: number }
   | { id: number; type: 'remesh'; settings: RemeshSettings }
   | { id: number; type: 'run'; recipe: Recipe; from: number }
-  | { id: number; type: 'scaffold'; settings: ScaffoldSettings; of: 'model' | 'result'; sharpAngle: number | null }
+  // cellRemesh: the remesh the cells are made from, for Cells and Woven's own cells (the result stays as it is).
+  | { id: number; type: 'scaffold'; settings: ScaffoldSettings; of: 'model' | 'result'; sharpAngle: number | null; cellRemesh?: RemeshSettings | null }
   | { id: number; type: 'export'; format: 'stl' | 'obj' | 'cells' | 'scaffold-stl' | 'scaffold-obj' | 'scaffold-step'; levels?: number; name: string; version: string; of?: 'model' | 'result'; sharpAngle?: number | null }
   | { id: number; type: 'cells'; of: 'model' | 'result'; sharpAngle: number | null }
 
@@ -74,7 +75,7 @@ export type Progress = { type: 'progress'; id: number; pass: number; passes: num
 export type CellsView = { type: 'cells'; id: number; walls: Float32Array; count: number }
 // A scaffold's pipes, as the view draws them (subdivided once, within a budget), and what its curves are made of.
 export type ScaffoldPart = { name: string; positions: Float32Array; indices: Uint32Array }
-export type Scaffolded = { type: 'scaffolded'; id: number; parts: ScaffoldPart[]; stats: ScaffoldStats; quads: number; ms: number; source: 'model' | 'result' }
+export type Scaffolded = { type: 'scaffolded'; id: number; parts: ScaffoldPart[]; stats: ScaffoldStats; quads: number; ms: number; source: 'model' | 'result' | 'own'; cellTriangles: number }
 export type Exported = { type: 'exported'; id: number; data: ArrayBuffer | string | string[]; filename: string; cells?: number
   // A scaffold: what the file holds, for the status.
   note?: string }

@@ -1,6 +1,7 @@
 // A scaffold from the settings: its curves (scaffold/nets), then MultiPipe's pipes round them (scaffold/tubes).
 import { makeCells } from '../mesh/cells'
 import type { Mesh } from '../mesh/types'
+import type { Stretch } from '../mesh/stretch'
 import { Inside, scatterSeeds } from './inside'
 import { cellsNet, graphNet, wovenNet, type Net } from './nets'
 import { pipeNets, type PipeSizes } from './tubes'
@@ -14,8 +15,12 @@ export type ScaffoldSettings = {
   depth: number; seed: number
   // Inside: how many cells, how far inside the skin the struts are cut (mm), and seeds even or random.
   cells: number; clearance: number; even: boolean
+  // Cells and Woven: their cells from the remesh, or from a remesh of their own (its Triangle size, and a stretch or
+  // none), so the cells can be stretched while the triangles you export stay even.
+  cellsFrom: 'remesh' | 'own'; own: OwnCells
 }
-export const SCAFFOLD_DEFAULTS: Omit<ScaffoldSettings, 'sizes'> = { kind: 'cells', depth: 0.5, seed: 1, cells: 150, clearance: 1, even: true }
+export type OwnCells = { size: number; stretch: Stretch | null }
+export const SCAFFOLD_DEFAULTS: Omit<ScaffoldSettings, 'sizes'> = { kind: 'cells', depth: 0.5, seed: 1, cells: 150, clearance: 1, even: true, cellsFrom: 'remesh', own: { size: 6, stretch: null } }
 
 export type ScaffoldStats = { nodes: number; struts: number; ends: number; crossings: number; dropped: number }
 

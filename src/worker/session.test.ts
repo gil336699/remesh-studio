@@ -297,3 +297,25 @@ describe('1.2: painted sizes, Graded and Stretched in recipes', () => {
     expect(s.history.length).toBe(undos)
   })
 })
+
+describe('cells of their own (Scaffold)', () => {
+  it('remeshes the model for the cells, stretched, and leaves the remesh, its steps and its size as they were', async () => {
+    const s = new Session()
+    s.open(cadCup({ radius: 20, height: 40, wall: 0 }), { name: 'cup', kind: 'sample', bytes: 0, hash: 'cup', units: 'mm' }, 0.05)
+    await s.remesh(SETTINGS)
+    const before = meshHash(s.result!), steps = JSON.stringify(s.steps), size = s.resultSize
+    const cells = await s.cellMesh({ ...SETTINGS, size: 4, stretch: { axis: 'z', angle: 0, ratio: 3 } })
+    expect(meshHash(s.result!)).toBe(before)
+    expect(JSON.stringify(s.steps)).toBe(steps)
+    expect(s.resultSize).toBe(size)
+    // Stretched 3 times along Z: its edges along Z are much longer than across it.
+    let along = 0, across = 0, na = 0, nc = 0
+    const P = cells.positions, F = cells.indices
+    for (let f = 0; f < F.length; f += 3) for (let k = 0; k < 3; k++) {
+      const a = F[f + k] * 3, b = F[f + (k + 1) % 3] * 3, dz = Math.abs(P[a + 2] - P[b + 2]), dxy = Math.hypot(P[a] - P[b], P[a + 1] - P[b + 1])
+      if (dz > 2 * dxy) { along += dz; na++ } else if (dxy > 2 * dz) { across += dxy; nc++ }
+    }
+    expect(along / na).toBeGreaterThan(1.8 * (across / nc))
+  })
+})
+

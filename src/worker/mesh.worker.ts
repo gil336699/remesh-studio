@@ -189,13 +189,15 @@ self.onmessage = async (event: MessageEvent<Request>) => {
       post({ type: 'cells', id: req.id, walls, count: c.cells.length }, [walls.buffer])
     } else if (req.type === 'scaffold') {
       if (!session.model) throw new Error('Open a model first.')
-      const source = req.of === 'result' && session.result ? 'result' : 'model'
-      const surface = source === 'result' ? session.result! : session.model
+      const own = req.cellRemesh && req.settings.kind !== 'inside'
+      const source = own ? 'own' : req.of === 'result' && session.result ? 'result' : 'model'
+      if (own) post({ type: 'progress', id: req.id, pass: 0, passes: 10 })
+      const surface = own ? await session.cellMesh(req.cellRemesh!, (pass, passes) => post({ type: 'progress', id: req.id, pass, passes })) : source === 'result' ? session.result! : session.model
       const built = buildScaffold(req.settings, surface, session.model, req.sharpAngle)
       const quads = built.nets.reduce((n, p) => n + p.net.quads.length / 4, 0)
       const { parts } = tubeMeshes(built.nets, quads * 32 <= VIEW_TRIANGLES ? 2 : 1, Infinity)
       scaffold = { ...built, base: '' }
-      post({ type: 'scaffolded', id: req.id, parts, stats: built.stats, quads, ms: built.ms, source }, parts.flatMap(p => [p.positions.buffer, p.indices.buffer]))
+      post({ type: 'scaffolded', id: req.id, parts, stats: built.stats, quads, ms: built.ms, source, cellTriangles: surface.indices.length / 3 }, parts.flatMap(p => [p.positions.buffer, p.indices.buffer]))
     } else if (req.type === 'export' && req.format.startsWith('scaffold')) {
       if (!scaffold) throw new Error('Build the scaffold first.')
       const name = `${req.name.replace(/\.(stl|obj|step|stp)$/i, '')} scaffold`

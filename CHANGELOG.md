@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.0 2026-12-03
+
+Cells apart from triangles.
+
+- **Cells from: Own shape** (Scaffold tab, Cells and Woven). A scaffold's cells can come from a remesh of their own, Even or Stretched, with their own size, direction and stretch, made when you build. The remesh you export stays as it was, with its recipe step and size, so the cells can stretch while the triangles stay even. Before, a scaffold's cells were always the remesh's, so stretched cells meant stretched triangles too.
+
 ## 1.3.1 2026-12-03
 
 - **Scaffold pipes look smooth in the view.** A scaffold of more than 150,000 quads was drawn as its bare MultiPipe net, so its joints looked flat and lumpy; now the view always subdivides it at least once (twice when that stays under 2.5 million triangles). The exports were already subdivided twice.

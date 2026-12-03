@@ -229,9 +229,38 @@ export class Session {
 
   async remesh(asked: RemeshSettings, onProgress?: (pass: number, passes: number, retrying?: boolean) => void): Promise<RemeshOutcome> {
     const m = this.need()
-    // A stretched remesh is even on the model squeezed along its direction, so its sizes are measured squeezed. A
-    // midpoint squeezes to the squeezed midpoint, so splits made squeezed are the same splits; the points the model
-    // already had are put back exactly, and the splits only add points at the end.
+    const { out, locked, settings, retried } = await this.remeshRun(asked, onProgress)
+    // A triangle whose three corners are all kept points is the original surface, not something the remesh made, so
+    // the check leaves it out (CAD needles' noisy normals would flag it as facing away).
+    const I = out.mesh.indices, src = out.sources
+    const keptCorner = (v: number) => !!locked && src[v] >= 0 && locked[src[v]] === 1
+    const keptFace = locked ? (f: number) => keptCorner(I[3 * f]) && keptCorner(I[3 * f + 1]) && keptCorner(I[3 * f + 2]) : undefined
+    const check = wallCheck(m, out.mesh, settings.size, keptFace)
+    const gaps = gapMap(m, out.mesh, keptFace)
+    const back = backDistance(m, out.mesh)
+    // Triangles that pass through each other are flagged too: Growth Studio won't grow a surface that crosses itself.
+    const crossing = selfCrossings(out.mesh)
+    const flagged = [...new Set([...check.flagged, ...crossing])].sort((a, b) => a - b)
+    check.flagged = flagged
+    this.result = out.mesh
+    this.resultFlagged = new Set(flagged)
+    this.resultSize = settings.size
+    this.resultSettings = settings
+    // Remeshing again with other settings replaces the last remesh step, so trying sizes doesn't pile up steps.
+    const step: Step = { type: 'remesh', settings: { ...settings } }
+    this.steps = this.steps[this.steps.length - 1]?.type === 'remesh' ? [...this.steps.slice(0, -1), step] : [...this.steps, step]
+    return { out, check, back, crossings: crossing.length, retried, settings, gaps }
+  }
+
+  /** A remesh of the model for the Scaffold tab's cells, at its own settings: the result stays as it is. */
+  async cellMesh(asked: RemeshSettings, onProgress?: (pass: number, passes: number, retrying?: boolean) => void): Promise<Mesh> {
+    return (await this.remeshRun(asked, onProgress)).out.mesh
+  }
+
+  // A remesh of the model as it is, kept faces and painted sizes included, without making it the result: the shared
+  // part of remesh, and the Scaffold tab's own cells (cellMesh).
+  private async remeshRun(asked: RemeshSettings, onProgress?: (pass: number, passes: number, retrying?: boolean) => void) {
+    const m = this.need()
     const st = shapeOf(asked) === 'stretched' ? asked.stretch! : null, dir = st ? stretchDirection(st) : null
     const squeeze = (x: Mesh): Mesh => (st && dir ? { ...x, positions: scaleAlong(x.positions, dir, 1 / st.ratio) } : x)
     const unsqueeze = (x: Mesh, from: Mesh): Mesh => {
@@ -266,26 +295,7 @@ export class Session {
     const { out, locked } = run
     // With a retry, the time reported is the whole job's, the run that ran away included.
     if (retried) out.ms = performance.now() - started
-    // A triangle whose three corners are all kept points is the original surface, not something the remesh made, so
-    // the check leaves it out (CAD needles' noisy normals would flag it as facing away).
-    const I = out.mesh.indices, src = out.sources
-    const keptCorner = (v: number) => !!locked && src[v] >= 0 && locked[src[v]] === 1
-    const keptFace = locked ? (f: number) => keptCorner(I[3 * f]) && keptCorner(I[3 * f + 1]) && keptCorner(I[3 * f + 2]) : undefined
-    const check = wallCheck(m, out.mesh, settings.size, keptFace)
-    const gaps = gapMap(m, out.mesh, keptFace)
-    const back = backDistance(m, out.mesh)
-    // Triangles that pass through each other are flagged too: Growth Studio won't grow a surface that crosses itself.
-    const crossing = selfCrossings(out.mesh)
-    const flagged = [...new Set([...check.flagged, ...crossing])].sort((a, b) => a - b)
-    check.flagged = flagged
-    this.result = out.mesh
-    this.resultFlagged = new Set(flagged)
-    this.resultSize = settings.size
-    this.resultSettings = settings
-    // Remeshing again with other settings replaces the last remesh step, so trying sizes doesn't pile up steps.
-    const step: Step = { type: 'remesh', settings: { ...settings } }
-    this.steps = this.steps[this.steps.length - 1]?.type === 'remesh' ? [...this.steps.slice(0, -1), step] : [...this.steps, step]
-    return { out, check, back, crossings: crossing.length, retried, settings, gaps }
+    return { out, locked, settings, retried }
   }
 
   // Finds a step's faces in the model as it is now. Returns why not, in plain words, when a pick can't be found.

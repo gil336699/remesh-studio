@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.5.0 2026-12-03
+
+Three reviews of the Scaffold tab (a maker's jobs, UI and UX, and code and claims) found about 40 problems. This release fixes the ones that change what you get:
+
+- **No spikes.** An Inside lattice sent a cone up to 36 mm out through the skin, and other struts up to 3.8 mm out: MultiPipe builds a spike where two struts leave a joint side by side, an open end nearly touches another strut, or a strut folds back. The curves are now tidied first (close points joined, near ends joined, narrow pairs split into a Y, hairpins dropped), and struts stop the Edge clearance inside the skin with their round ends, not their centre lines. The README's box now has every point of its pipes inside it.
+- **Woven's nets stop running into each other.** They crossed in 10 to 63 places, all at the vase's sharp base edge, where the surface turns too sharply to part two strands. Strands no longer cross rims or sharp edges (the cells stop there, as in Cells), and the status says if the pipes touch anywhere: on the sample at 7.1 mm, nowhere. Weave depth starts at 40 % of an edge, shown as a percentage.
+- **A size limit.** A fine remesh could make a weave of 55 million triangles and take the tab down. A scaffold of more than 750,000 quads is refused before it is built, with what to change; the view and the files are always smoothed at least once and kept under 6 million triangles; a STEP over 200,000 faces is refused; and the tab gives each file's size before you export.
+- **The bottom bar and the Export tab know the scaffold.** On the Scaffold tab the bar's main button is Build scaffold (Space), and Export scaffold saves its STL, OBJ or STEP; the Export tab has them too. The quick start and the ? help explain Cells, Woven and Inside.
+- **Building with cells of their own** shows its own progress, "Making the cells' own remesh", with Stop; it showed "Remeshing" and Stop dropped the build.
+- **Opening another model clears the scaffold**, which stayed drawn over the new one, and Inside switches to Cells on an open model.
+- **A changed scaffold fades** until you build again, and the bar says so. Changing Sharp edges, Rim corners or CAD face borders now marks cells of their own as changed, and showing the Original no longer does.
+- **Thickness, not radius.** Joint, Strut and End thickness are the pipes' widths, as makers measure them (a "Strut size 0.5 mm" was a 1 mm strut). Below 0.8 mm the tab says it is too fine for a 0.4 mm nozzle. Strut thickness now shows on short struts too, and the thicknesses follow the cells until you set one yourself.
+- Plainer words (Scaffold type, Pipes, joints), the stretch's blue arrow for cells of their own, and claims put right: the pipes are Vessel Studio 3D's MultiPipe, modelled on Rhino's, not Rhino's code; Woven is inspired by a Delaunay–Voronoi interweave, its cells are centroid cells, and its crossings are chosen one by one.
+- The pipes come from Vessel Studio 3D 1.20.3, which builds joints of four or more as Rhino does. A reference test now shows when moving the pin changes the pipes, and a clone without the submodule says how to get it.
+
 ## 1.4.0 2026-12-03
 
 Cells apart from triangles.

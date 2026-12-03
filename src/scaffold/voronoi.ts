@@ -140,7 +140,7 @@ export function voronoiEdges(seeds: ArrayLike<number>, lo: Vec3, hi: Vec3): Grap
       for (let k = 0; k < ids.length; k++) {
         const a = ids[k], b = ids[(k + 1) % ids.length]
         if (a === b) continue
-        const key = a < b ? a * 0x200000 + b : b * 0x200000 + a
+        const key = a < b ? a * 0x40000000 + b : b * 0x40000000 + a
         if (seen.has(key)) continue
         seen.add(key)
         edges.push(a, b)
@@ -173,7 +173,7 @@ export function collapseShort(g: Graph, min: number): Graph {
   for (let e = 0; e < g.edges.length; e += 2) {
     const a = node(g.edges[e]), b = node(g.edges[e + 1])
     if (a === b) continue
-    const key = a < b ? a * 0x200000 + b : b * 0x200000 + a
+    const key = a < b ? a * 0x40000000 + b : b * 0x40000000 + a
     if (seen.has(key)) continue
     seen.add(key)
     out.edges.push(a, b)

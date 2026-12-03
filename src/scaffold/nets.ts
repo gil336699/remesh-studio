@@ -54,9 +54,10 @@ export type WovenStats = { crossings: number; edge: number }
 /** The triangles' edges (system 0) and their dual, from each triangle's centre to its neighbours' (system 1), woven:
  * at each crossing a seeded coin sends one strand `depth` × the mean edge out along the surface's normal and the other
  * as far in. Each strand is two straight pieces, node to crossing to node, as the Blender study resamples them to
- * three points: MultiPipe's smooth surface rounds the bend at the crossing, as the study's fillet does. Rim edges, which
- * cross nothing, lie on the surface. */
-export function wovenNet(m: Mesh, depth: number, seed: number): { net: Net; stats: WovenStats } {
+ * three points: MultiPipe's smooth surface rounds the bend at the crossing, as the study's fillet does. Rim edges, and
+ * sharp edges (where the faces bend more than sharpAngle, null for none), lie on the surface and cross nothing: the cells
+ * stop there, as the Cells view's do, since the surface's normal turns too sharply there to part two strands. */
+export function wovenNet(m: Mesh, depth: number, seed: number, sharpAngle: number | null = null): { net: Net; stats: WovenStats } {
   const P = m.positions, F = m.indices, nv = P.length / 3, nf = F.length / 3
   const N = pointNormals(m)
   const faces = new Map<number, number[]>()
@@ -79,13 +80,21 @@ export function wovenNet(m: Mesh, depth: number, seed: number): { net: Net; stat
     const peak = add(at[0] + lift[0], at[1] + lift[1], at[2] + lift[2], s)
     net.edges.push(from, peak, peak, to)
   }
+  const fn = (f: number) => {
+    const i = F[f * 3] * 3, j = F[f * 3 + 1] * 3, k = F[f * 3 + 2] * 3
+    const ux = P[j] - P[i], uy = P[j + 1] - P[i + 1], uz = P[j + 2] - P[i + 2], vx = P[k] - P[i], vy = P[k + 1] - P[i + 1], vz = P[k + 2] - P[i + 2]
+    const x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx, l = Math.hypot(x, y, z) || 1
+    return [x / l, y / l, z / l]
+  }
+  const cos = sharpAngle === null ? -Infinity : Math.cos((sharpAngle * Math.PI) / 180)
+  const sharp = (f: number, g: number) => { const p = fn(f), q = fn(g); return p[0] * q[0] + p[1] * q[1] + p[2] * q[2] < cos }
   const rng = new Rng(seed)
   let crossings = 0
   for (const e of [...faces.keys()].sort((p, q) => p - q)) {
     const a = Math.floor(e / nv), b = e % nv, fs = faces.get(e)!
     const pa = [P[a * 3], P[a * 3 + 1], P[a * 3 + 2]], pb = [P[b * 3], P[b * 3 + 1], P[b * 3 + 2]]
     const lerp = (u: number[], v: number[], t: number) => [u[0] + (v[0] - u[0]) * t, u[1] + (v[1] - u[1]) * t, u[2] + (v[2] - u[2]) * t]
-    if (fs.length !== 2) { net.edges.push(A(a), A(b)); continue }
+    if (fs.length !== 2 || sharp(fs[0], fs[1])) { net.edges.push(A(a), A(b)); continue }
     const c1 = centre(fs[0]), c2 = centre(fs[1])
     // Where the dual strand passes the edge: the point of a–b nearest the line between the two centres.
     const u = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]], v = [c2[0] - c1[0], c2[1] - c1[1], c2[2] - c1[2]], w = [pa[0] - c1[0], pa[1] - c1[1], pa[2] - c1[2]]

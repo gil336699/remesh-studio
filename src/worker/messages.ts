@@ -76,7 +76,7 @@ export type CellsView = { type: 'cells'; id: number; walls: Float32Array; count:
 // A scaffold's pipes, as the view draws them (subdivided once, within a budget), and what its curves are made of.
 export type ScaffoldPart = { name: string; positions: Float32Array; indices: Uint32Array }
 export type Scaffolded = { type: 'scaffolded'; id: number; parts: ScaffoldPart[]; stats: ScaffoldStats; quads: number; ms: number; source: 'model' | 'result' | 'own'; cellTriangles: number }
-export type Exported = { type: 'exported'; id: number; data: ArrayBuffer | string | string[]; filename: string; cells?: number
+export type Exported = { type: 'exported'; id: number; data: ArrayBuffer | string | string[] | Blob; filename: string; cells?: number
   // A scaffold: what the file holds, for the status.
   note?: string }
 export type Failed = { type: 'error'; id: number; message: string }

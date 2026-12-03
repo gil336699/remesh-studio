@@ -6,6 +6,7 @@ In the scaffold's pipes, from vendor/vessel-studio-3d (a git submodule):
 Vessel Studio 3D's MultiPipe (src/lib/subd.ts, multipipe.ts, polysub.ts, splinecurves.ts, step.ts), MIT License
   Copyright (c) 2026 Gilbert Chen
   https://github.com/gil336699/vessel-studio-3d
+  Its full licence text is below.
 
 Compiled into remesh.wasm:
 

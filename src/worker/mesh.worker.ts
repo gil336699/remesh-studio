@@ -17,7 +17,7 @@ import type { Edited, Remeshed, Reply, Request, ViewMesh } from './messages'
 import { Session, type RemeshOutcome, type Remesher } from './session'
 import type { RemeshResult } from '../mesh/remesh'
 import { buildScaffold, type Built } from '../scaffold/build'
-import { tubeMeshes, tubeStep, type TubePart } from '../scaffold/tubes'
+import { MAX_STEP_FACES, STEP_FACE_BYTES, tubeMeshes, tubeStep, type TubePart } from '../scaffold/tubes'
 
 // The engine runs in a worker of its own. Stop ends it, and the remesh waiting on it fails with "Stopped.", while this
 // worker keeps the model and its undo history.
@@ -48,9 +48,9 @@ function currentCells(of: 'model' | 'result', angle: number | null): Cells {
 
 // The last scaffold built: its pipes' nets, which the exports subdivide (or write as NURBS) at their own detail.
 let scaffold: (Built & { base: string }) | null = null
-// The view always subdivides a scaffold's net at least once (the bare net's limit points are lumpy at the joints), and
-// twice when that stays within this many triangles.
-const VIEW_TRIANGLES = 2_500_000
+// The view subdivides a scaffold's net twice, or once, to stay within this many triangles (once is enough for smooth
+// joints; the bare net's limit points look lumpy, so that is only the last resort, for nets too big for once).
+const VIEW_TRIANGLES = 6_000_000
 
 // Parts as one mesh, for STL.
 function joined(parts: TubePart[]): Mesh {
@@ -103,6 +103,7 @@ function view(m: Mesh, flagged: Iterable<number> = [], angles: Float64Array = sm
 const transferOf = (v: ViewMesh) => [v.positions.buffer, v.indices.buffer, v.sharp.buffer, v.rims.buffer, v.flags.buffer, ...(v.gaps ? [v.gaps.buffer] : [])]
 
 function opened(id: number, name: string, mesh: Mesh, source: Source, gap: number, extra: { cadFaces: number; bodies: number; readMs: number | null }) {
+  scaffold = null
   const report = session.open(mesh, source, gap)
   const m = session.model!, v = view(m)
   post({ type: 'opened', id, name, report, measure: measure(m, sharpAngle), view: v, original: copy(m), wall: thinnestWall(m), source, ...extra }, transferOf(v))
@@ -195,15 +196,17 @@ self.onmessage = async (event: MessageEvent<Request>) => {
       const surface = own ? await session.cellMesh(req.cellRemesh!, (pass, passes) => post({ type: 'progress', id: req.id, pass, passes })) : source === 'result' ? session.result! : session.model
       const built = buildScaffold(req.settings, surface, session.model, req.sharpAngle)
       const quads = built.nets.reduce((n, p) => n + p.net.quads.length / 4, 0)
-      const { parts } = tubeMeshes(built.nets, quads * 32 <= VIEW_TRIANGLES ? 2 : 1, Infinity)
+      const { parts } = tubeMeshes(built.nets, 2, VIEW_TRIANGLES)
       scaffold = { ...built, base: '' }
       post({ type: 'scaffolded', id: req.id, parts, stats: built.stats, quads, ms: built.ms, source, cellTriangles: surface.indices.length / 3 }, parts.flatMap(p => [p.positions.buffer, p.indices.buffer]))
     } else if (req.type === 'export' && req.format.startsWith('scaffold')) {
       if (!scaffold) throw new Error('Build the scaffold first.')
       const name = `${req.name.replace(/\.(stl|obj|step|stp)$/i, '')} scaffold`
       if (req.format === 'scaffold-step') {
+        const faces = scaffold.nets.reduce((n, p) => n + p.net.quads.length / 4, 0)
+        if (faces > MAX_STEP_FACES) throw new Error(`The STEP would be ${faces.toLocaleString('en-US')} NURBS faces, about ${Math.round(faces * STEP_FACE_BYTES / 1e6)} MB, more than CAD apps open in reasonable time (${MAX_STEP_FACES.toLocaleString('en-US')} at most). Use larger cells, or export STL.`)
         const { chunks, stats } = tubeStep(scaffold.nets, name)
-        post({ type: 'exported', id: req.id, data: chunks, filename: `${name}.step`, note: `${stats.faces.toLocaleString('en-US')} NURBS faces in ${stats.solids} closed ${stats.solids === 1 ? 'solid' : 'solids'}` })
+        post({ type: 'exported', id: req.id, data: new Blob(chunks, { type: 'model/step' }), filename: `${name}.step`, note: `${stats.faces.toLocaleString('en-US')} NURBS faces in ${stats.solids} closed ${stats.solids === 1 ? 'solid' : 'solids'}` })
       } else {
         const { parts, levels } = tubeMeshes(scaffold.nets, req.levels ?? 2)
         const triangles = parts.reduce((n, p) => n + p.indices.length / 3, 0)

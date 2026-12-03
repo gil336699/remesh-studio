@@ -7,7 +7,7 @@ import type { Mesh } from '../mesh/types'
 import { buildScaffold, netCounts, SCAFFOLD_DEFAULTS } from './build'
 import { Inside } from './inside'
 import { cellsNet, wovenNet } from './nets'
-import { netRadii, PIPE, tubeMeshes, tubeStep } from './tubes'
+import { netRadii, pipeNets, PIPE, tubeMeshes, tubeStep } from './tubes'
 import { Rng } from './random'
 import { voronoiEdges, type Vec3 } from './voronoi'
 
@@ -111,3 +111,53 @@ describe('Scaffold pipes', () => {
     expect(b.stats.nodes).toBeGreaterThan(80)
   })
 })
+
+describe('Scaffold fixes after the 1.4 QA', () => {
+  it('Inside keeps its pipes inside the skin, with no spike where two struts leave a joint side by side', () => {
+    // The README's box: in 1.4.0 a 36 mm spike left it, from two struts cut at the clearance 0.2 mm apart.
+    const b = buildScaffold({ ...SCAFFOLD_DEFAULTS, kind: 'inside', cells: 150, clearance: 1, sizes: { node: 0.85, strut: 0.7, end: 0.7 } }, box(50, 35, 25), box(50, 35, 25), null)
+    expect(b.stats.outside).toBe(0)
+    expect(b.stats.reach).toBeLessThan(3)
+    const P = tubeMeshes(b.nets, 1).parts[0].positions
+    for (let i = 0; i < P.length; i += 3) {
+      expect(P[i]).toBeGreaterThan(-0.05); expect(P[i]).toBeLessThan(50.05)
+      expect(P[i + 1]).toBeGreaterThan(-0.05); expect(P[i + 1]).toBeLessThan(35.05)
+      expect(P[i + 2]).toBeGreaterThan(-0.05); expect(P[i + 2]).toBeLessThan(25.05)
+    }
+  })
+
+  it('Woven doesn\'t cross a sharp edge, where the surface turns too sharply to part the two strands', async () => {
+    const cup = (await remesh(cadCup({ radius: 25, height: 40, wall: 0 }), { size: 6, sharpAngle: 30, keepSharp: true, keepRims: true })).mesh
+    const sizes = { node: 0.45, strut: 0.4, end: 0.4 }
+    const woven = buildScaffold({ ...SCAFFOLD_DEFAULTS, kind: 'woven', depth: 0.4, sizes }, cup, cup, 30)
+    const across = buildScaffold({ ...SCAFFOLD_DEFAULTS, kind: 'woven', depth: 0.4, sizes }, cup, cup, null)
+    expect(across.stats.touching).toBeGreaterThan(woven.stats.touching!)
+    expect(woven.stats.touching).toBeLessThanOrEqual(2)
+  })
+
+  it('refuses a scaffold too big for the browser, before building it, and says what to change', () => {
+    const fine = openSquareSheet(40, 130)
+    expect(() => buildScaffold({ ...SCAFFOLD_DEFAULTS, kind: 'cells', sizes: { node: 0.05, strut: 0.05, end: 0.05 } }, fine, fine, null)).toThrow(/more than the browser can hold.*larger Triangle size/)
+  })
+
+  it('always smooths the pipes at least once, even past the triangle budget', () => {
+    const b = buildScaffold({ ...SCAFFOLD_DEFAULTS, kind: 'cells', sizes: { node: 0.4, strut: 0.3, end: 0.3 } }, openSquareSheet(40, 8), openSquareSheet(40, 8), null)
+    expect(tubeMeshes(b.nets, 2, 1).levels).toBe(1)
+  })
+
+  it('MultiPipe from Vessel Studio 3D builds as it did when the pin was set (1.20.3): a change shows on a pin move', () => {
+    // An uneven 5-way joint and a small Inside lattice, whose numbers moved from 1.20.2 (60,550.3 and 9,878) to 1.20.3.
+    // When a pin move changes them, look at the scaffolds, then update these numbers with the new pin.
+    const net = { x: [0], y: [0], z: [0], edges: [] as number[], sys: [0] }
+    for (const a of [[10, 0, 0], [-2, 9, 1], [-3, -4, 8], [-4, -5, -7], [1, 3, -9]]) { net.x.push(a[0]); net.y.push(a[1]); net.z.push(a[2]); net.sys.push(0); net.edges.push(0, net.x.length - 1) }
+    const star = pipeNets(net, { node: 1, strut: 0.8, end: 0.8 })
+    expect(star.reduce((k, p) => k + p.net.quads.length / 4, 0)).toBe(390)
+    const P = tubeMeshes(star, 2).parts[0].positions
+    let sum = 0
+    for (let i = 0; i < P.length; i++) sum += Math.abs(P[i])
+    expect(sum).toBeCloseTo(60591.094, 1)
+    const lattice = buildScaffold({ ...SCAFFOLD_DEFAULTS, kind: 'inside', cells: 60, clearance: 1, sizes: { node: 0.85, strut: 0.7, end: 0.7 } }, box(40, 30, 20), box(40, 30, 20), null)
+    expect(lattice.nets.reduce((k, p) => k + p.net.quads.length / 4, 0)).toBe(9894)
+  })
+})
+

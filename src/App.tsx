@@ -96,7 +96,7 @@ function useMeshWorker() {
   const ask = useCallback(<T extends Reply>(req: RequestBody, transfer: Transferable[] = [], onProgress?: (r: Reply) => void) =>
     new Promise<T>((resolve, reject) => {
       const id = next.current++
-      if (onProgress) progress.current = onProgress
+      progress.current = onProgress ?? null
       pending.current.set(id, r => (r.type === 'error' ? reject(new Error(r.message)) : resolve(r as T)))
       worker.current!.postMessage({ ...req, id } as Request, transfer)
     }), [])
@@ -157,6 +157,11 @@ export default function App() {
   const [tab, setTab] = useState<Tab>('remesh')
   const [side, setSide] = useState<Side>('mesh')
   const [busy, setBusy] = useState<Busy>(null)
+  const [scaffold, setScaffold] = useState<ScaffoldSettings>({ ...SCAFFOLD_DEFAULTS, sizes: { node: 0.6, strut: 0.5, end: 0.5 } })
+  const [scaffoldBuilt, setScaffoldBuilt] = useState<Scaffolded | null>(null)
+  const [builtFor, setBuiltFor] = useState<{ key: string; mesh: unknown } | null>(null)
+  // Whether the pipe sizes are the user's own: until they move one, the sizes follow the cells.
+  const [sizesOwn, setSizesOwn] = useState(false)
   const [status, setStatus] = useState('Opening the sample vase…')
   const [problem, setProblem] = useState<string | null>(null)
   const [unsaved, setUnsaved] = useState(false)
@@ -184,6 +189,9 @@ export default function App() {
     setSteps([]); setSavedSteps('[]'); setCarryOn(null)
     if (!r.cadFaces) setTool(t => (t === 'cad' ? 'orbit' : t))
     setResult(null)
+    // A scaffold belongs to the model it was built on.
+    setScaffoldBuilt(null); setBuiltFor(null); setSizesOwn(false)
+    if (!r.measure.closed) setScaffold(s => (s.kind === 'inside' ? { ...s, kind: 'cells' } : s))
     setKeep(new Uint8Array(r.measure.triangles))
     setSizes(new Int8Array(r.measure.triangles))
     setGradedDraft(g => ({ ...g, minSize: 0 }))
@@ -365,6 +373,7 @@ export default function App() {
     finally { setBusy(null) }
   }
 
+
   const exportAs = async (format: 'stl' | 'obj' | 'cells') => {
     if (!model) return
     setBusy({ kind: 'export' })
@@ -423,6 +432,86 @@ export default function App() {
     if (!section.on && model) void refreshSection(section.at)
   }
 
+
+  const [sizeMin, sizeMax] = model ? sizeRange(model.measure) : [0.5, 16]
+  // The slider is logarithmic, so each step is the same share bigger over the wide range: 0 to SLIDER_STEPS.
+  const toSlider = (x: number) => Math.round(SLIDER_STEPS * Math.log(Math.max(sizeMin, Math.min(sizeMax, x)) / sizeMin) / Math.log(sizeMax / sizeMin || 2))
+  const fromSlider = (t: number) => Math.min(sizeMax, Math.max(sizeMin, roundSize(sizeMin * (sizeMax / sizeMin) ** (t / SLIDER_STEPS))))
+  const showingModel = editing || showOriginal || !result
+  const shown = showingModel ? model?.view ?? null : result!.view
+  // The Cells view's walls, asked for when the view is on and the mesh shown changes.
+  // Cells split at sharp edges at the Sharp edges angle, or only at rims with Sharp edges off.
+  const cellAngle = settings.keepSharp ? settings.sharpAngle : null
+  // Scaffold: its settings, the last build, and what it was built from, so a change marks it stale.
+  // Cells and Woven come from the remesh when there is one (Original or Compare shown or not), else the model.
+  const scaffoldSurface = result ? result.result : model?.original ?? null
+  const scaffoldKey = JSON.stringify(scaffold) + (scaffold.kind !== 'inside' ? `|${cellAngle}` : '')
+    + (scaffold.kind !== 'inside' && scaffold.cellsFrom === 'own' ? `|${settings.sharpAngle}|${settings.keepSharp}|${settings.keepRims}|${settings.cadBorders}` : '')
+  // Inside, and cells of their own, are made from the model as edited; the rest from the mesh shown.
+  const ownCells = scaffold.kind !== 'inside' && scaffold.cellsFrom === 'own'
+  const scaffoldFrom = scaffold.kind === 'inside' || ownCells ? model?.original : scaffoldSurface
+  const scaffoldStale = !builtFor || builtFor.key !== scaffoldKey || builtFor.mesh !== scaffoldFrom
+  // The length the sliders and sizes follow: the remesh's Triangle size, or a tenth of the model's radius; for Inside,
+  // the cells' size.
+  const cellSize = (kind: ScaffoldSettings['kind'], cells = scaffold.cells) => {
+    if (!model) return 1
+    if (kind === 'inside') { const [x, y, z] = model.measure.size; return Math.cbrt((0.5 * x * y * z) / Math.max(1, cells)) }
+    if (scaffold.cellsFrom === 'own') return scaffold.own.size
+    return result ? result.size : model.measure.radius / 10
+  }
+  const scaffoldScale = cellSize(scaffold.kind)
+  const fitScaffold = (kind: ScaffoldSettings['kind'], patch: Partial<ScaffoldSettings> = {}) => {
+    const L = cellSize(kind, patch.cells ?? scaffold.cells), r = (v: number) => Math.max(0.05, Math.round(v * 20) / 20)
+    // A strut a tenth of the cells' size in radius; a weave's thinner, as each edge makes two strands that pass close.
+    const k = kind === 'inside' ? 0.07 : kind === 'woven' ? 0.06 : 0.1
+    const sizes = { node: r(1.2 * k * L), strut: r(k * L), end: r(k * L) }
+    setScaffold(s => ({ ...s, ...patch, kind, sizes }))
+    setSizesOwn(false)
+    return sizes
+  }
+  // A change to what sets the cells' size (the kind, Inside's cell count, Own shape's size) refits the pipes, until the
+  // user sets a size of their own; then the status says the sizes stay.
+  const setScaffoldPatch = (patch: Partial<ScaffoldSettings>) => {
+    if (patch.sizes) setSizesOwn(true)
+    const resizes = (patch.kind && patch.kind !== scaffold.kind) || (patch.cells !== undefined && patch.cells !== scaffold.cells) || (patch.own && patch.own.size !== scaffold.own.size) || (patch.cellsFrom && patch.cellsFrom !== scaffold.cellsFrom)
+    if (resizes && !sizesOwn) {
+      const kind = patch.kind ?? scaffold.kind
+      const own = patch.own ?? scaffold.own, from = patch.cellsFrom ?? scaffold.cellsFrom
+      const L = kind === 'inside' ? cellSize('inside', patch.cells ?? scaffold.cells) : from === 'own' ? own.size : cellSize(kind)
+      const k = kind === 'inside' ? 0.07 : kind === 'woven' ? 0.06 : 0.1, r = (v: number) => Math.max(0.05, Math.round(v * 20) / 20)
+      setScaffold(s => ({ ...s, ...patch, sizes: { node: r(1.2 * k * L), strut: r(k * L), end: r(k * L) } }))
+    } else setScaffold(s => ({ ...s, ...patch }))
+    if (resizes && sizesOwn) setStatus('The pipe sizes stay as you set them. Fit sizes to the cells sets them for these cells.')
+  }
+  const buildScaffold = async () => {
+    if (!model || busy) return
+    setBusy({ kind: 'scaffold' })
+    setStatus('Building the scaffold…')
+    // Fitted to the cells on the first build, unless the user has set sizes of their own.
+    const sizes = !scaffoldBuilt && !sizesOwn ? fitScaffold(scaffold.kind) : scaffold.sizes
+    const asked = { ...scaffold, sizes }
+    try {
+      const cellRemesh = ownCells ? { sharpAngle: settings.sharpAngle, keepSharp: settings.keepSharp, keepRims: settings.keepRims, cadBorders: settings.cadBorders, graded: null, size: scaffold.own.size, stretch: scaffold.own.stretch } : null
+      const r = await ask<Scaffolded>({ type: 'scaffold', settings: asked, of: result ? 'result' : 'model', sharpAngle: cellAngle, cellRemesh }, [],
+        p => p.type === 'progress' && setBusy({ kind: 'scaffold', pass: p.pass, passes: p.passes }))
+      setScaffoldBuilt(r)
+      setBuiltFor({ key: JSON.stringify(asked) + scaffoldKey.slice(JSON.stringify(scaffold).length), mesh: scaffoldFrom })
+      const warn = r.stats.touching ? ` The two nets’ pipes touch in ${fmt(r.stats.touching)} ${r.stats.touching === 1 ? 'place' : 'places'}: thinner struts or a deeper weave part them.` : r.stats.outside ? ` ${fmt(r.stats.outside)} points of the pipes lie outside the skin: a larger Edge clearance keeps them in.` : ''
+      setStatus(`Scaffold built: ${fmt(r.stats.struts)} struts round ${fmt(r.stats.nodes)} joints, in ${fmt(r.ms / 1000, 1)} s.${r.source === 'own' ? ` Its cells come from their own remesh of ${fmt(r.cellTriangles)} triangles; the remesh you export is as it was.` : ''}${warn}`)
+    } catch (e) { const m = (e as Error).message; setStatus(m === 'Stopped.' ? 'Stopped. The scaffold is as it was.' : `Couldn’t build the scaffold. ${m}`) }
+    finally { setBusy(null) }
+  }
+  const exportScaffold = async (format: 'scaffold-stl' | 'scaffold-obj' | 'scaffold-step') => {
+    if (!model || busy) return
+    setBusy({ kind: 'export' })
+    try {
+      const r = await ask<Extract<Reply, { type: 'exported' }>>({ type: 'export', format, name: model.name, version, levels: 2 })
+      download(r.data, r.filename, format === 'scaffold-stl' ? 'model/stl' : format === 'scaffold-obj' ? 'model/obj' : 'model/step')
+      setStatus(`Saved ${r.filename}, in millimetres${r.note ? `: ${r.note}` : ''}.`)
+    } catch (e) { setStatus(`Couldn’t export. ${(e as Error).message}`) }
+    finally { setBusy(null) }
+  }
+
   // Keys: Space remesh or stop, O B F C tools, ⌘S save the recipe, T open the top, Delete, ⌘Z and ⇧⌘Z, [ ] brush size, V view, G original,
   // ? shortcuts, Esc back to orbit.
   useEffect(() => {
@@ -431,7 +520,7 @@ export default function App() {
       if (t.closest('input, select, textarea') || help || confirm) return
       const k = e.key.toLowerCase()
       if (e.key === ' ' && exportMenu) { e.preventDefault(); setExportMenu(false); return }
-      if (e.key === ' ' && !t.closest('button')) { e.preventDefault(); if (busy?.kind === 'remesh' || busy?.kind === 'run') void stop(); else void runRemesh() }
+      if (e.key === ' ' && !t.closest('button')) { e.preventDefault(); if (busy?.kind === 'remesh' || busy?.kind === 'run' || (busy?.kind === 'scaffold' && busy.passes)) void stop(); else if (tab === 'scaffold') void buildScaffold(); else void runRemesh() }
       else if ((e.metaKey || e.ctrlKey) && k === 'z') { e.preventDefault(); void edit(e.shiftKey ? 'redo' : 'undo') }
       else if ((e.metaKey || e.ctrlKey) && k === 's') { e.preventDefault(); saveRecipe() }
       else if (e.metaKey || e.ctrlKey || e.altKey) return
@@ -452,68 +541,6 @@ export default function App() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   })
-
-  const [sizeMin, sizeMax] = model ? sizeRange(model.measure) : [0.5, 16]
-  // The slider is logarithmic, so each step is the same share bigger over the wide range: 0 to SLIDER_STEPS.
-  const toSlider = (x: number) => Math.round(SLIDER_STEPS * Math.log(Math.max(sizeMin, Math.min(sizeMax, x)) / sizeMin) / Math.log(sizeMax / sizeMin || 2))
-  const fromSlider = (t: number) => Math.min(sizeMax, Math.max(sizeMin, roundSize(sizeMin * (sizeMax / sizeMin) ** (t / SLIDER_STEPS))))
-  const showingModel = editing || showOriginal || !result
-  const shown = showingModel ? model?.view ?? null : result!.view
-  // The Cells view's walls, asked for when the view is on and the mesh shown changes.
-  // Cells split at sharp edges at the Sharp edges angle, or only at rims with Sharp edges off.
-  const cellAngle = settings.keepSharp ? settings.sharpAngle : null
-  // Scaffold: its settings, the last build, and what it was built from, so a change marks it stale.
-  const [scaffold, setScaffold] = useState<ScaffoldSettings>({ ...SCAFFOLD_DEFAULTS, sizes: { node: 0.6, strut: 0.5, end: 0.5 } })
-  const [scaffoldBuilt, setScaffoldBuilt] = useState<Scaffolded | null>(null)
-  const [builtFor, setBuiltFor] = useState<{ key: string; mesh: unknown } | null>(null)
-  const scaffoldSurface = result && !showingModel ? result.result : model?.original ?? null
-  const scaffoldKey = JSON.stringify(scaffold) + (scaffold.kind === 'cells' ? `|${cellAngle}` : '')
-  // Inside, and cells of their own, are made from the model as edited; the rest from the mesh shown.
-  const ownCells = scaffold.kind !== 'inside' && scaffold.cellsFrom === 'own'
-  const scaffoldFrom = scaffold.kind === 'inside' || ownCells ? model?.original : scaffoldSurface
-  const scaffoldStale = !builtFor || builtFor.key !== scaffoldKey || builtFor.mesh !== scaffoldFrom
-  // The length the sliders and sizes follow: the remesh's Triangle size, or a tenth of the model's radius; for Inside,
-  // the cells' size.
-  const cellSize = (kind: ScaffoldSettings['kind'], cells = scaffold.cells) => {
-    if (!model) return 1
-    if (kind === 'inside') { const [x, y, z] = model.measure.size; return Math.cbrt((0.5 * x * y * z) / Math.max(1, cells)) }
-    if (scaffold.cellsFrom === 'own') return scaffold.own.size
-    return result && !showingModel ? result.size : model.measure.radius / 10
-  }
-  const scaffoldScale = cellSize(scaffold.kind)
-  const fitScaffold = (kind: ScaffoldSettings['kind'], patch: Partial<ScaffoldSettings> = {}) => {
-    const L = cellSize(kind, patch.cells ?? scaffold.cells), r = (v: number) => Math.max(0.05, Math.round(v * 20) / 20)
-    // A strut a tenth of the cells' size in radius; a weave's thinner, as each edge makes two strands that pass close.
-    const k = kind === 'inside' ? 0.07 : kind === 'woven' ? 0.06 : 0.1
-    setScaffold(s => ({ ...s, ...patch, kind, sizes: { node: r(1.2 * k * L), strut: r(k * L), end: r(k * L) } }))
-  }
-  const setScaffoldPatch = (patch: Partial<ScaffoldSettings>) => {
-    if (patch.kind && patch.kind !== scaffold.kind) fitScaffold(patch.kind, patch)
-    else setScaffold(s => ({ ...s, ...patch }))
-  }
-  const buildScaffold = async () => {
-    if (!model || busy) return
-    setBusy({ kind: 'scaffold' })
-    setStatus('Building the scaffold…')
-    try {
-      const cellRemesh = ownCells ? { sharpAngle: settings.sharpAngle, keepSharp: settings.keepSharp, keepRims: settings.keepRims, cadBorders: settings.cadBorders, graded: null, size: scaffold.own.size, stretch: scaffold.own.stretch } : null
-      const r = await ask<Scaffolded>({ type: 'scaffold', settings: scaffold, of: result && !showingModel ? 'result' : 'model', sharpAngle: cellAngle, cellRemesh })
-      setScaffoldBuilt(r)
-      setBuiltFor({ key: scaffoldKey, mesh: scaffoldFrom })
-      setStatus(`Scaffold built: ${fmt(r.stats.struts)} struts round ${fmt(r.stats.nodes)} nodes, in ${fmt(r.ms / 1000, 1)} s.${r.source === 'own' ? ` Its cells come from their own remesh of ${fmt(r.cellTriangles)} triangles; the remesh you export is as it was.` : ''}`)
-    } catch (e) { setStatus(`Couldn’t build the scaffold. ${(e as Error).message}`) }
-    finally { setBusy(null) }
-  }
-  const exportScaffold = async (format: 'scaffold-stl' | 'scaffold-obj' | 'scaffold-step') => {
-    if (!model || busy) return
-    setBusy({ kind: 'export' })
-    try {
-      const r = await ask<Extract<Reply, { type: 'exported' }>>({ type: 'export', format, name: model.name, version, levels: 2 })
-      download(r.data, r.filename, format === 'scaffold-stl' ? 'model/stl' : format === 'scaffold-obj' ? 'model/obj' : 'model/step')
-      setStatus(`Saved ${r.filename}, in millimetres${r.note ? `: ${r.note}` : ''}.`)
-    } catch (e) { setStatus(`Couldn’t export. ${(e as Error).message}`) }
-    finally { setBusy(null) }
-  }
 
   const [cellsView, setCellsView] = useState<{ for: ViewMesh; angle: number | null; walls: Float32Array; count: number } | null>(null)
   const cellsReady = cellsView?.for === shown && cellsView?.angle === cellAngle
@@ -622,8 +649,8 @@ export default function App() {
   }}>
     <TooltipLayer />
     <div className="stage" ref={stage}>
-      <Viewport view={shown} frame={frame} mode={editing && mode === 'quality' ? 'triangles' : mode} frameKey={frameKey} orbit={!editing || tool === 'orbit'} marks={marks} clipX={clipX} cells={cellsShown} onPick={onPick} onHover={mode === 'gap' ? setHoverFace : undefined} pipes={tab === 'scaffold' && scaffoldBuilt ? scaffoldBuilt.parts : null}
-        arrow={tab === 'remesh' && settings.stretch ? stretchDirection(settings.stretch) : null} />
+      <Viewport view={shown} frame={frame} mode={editing && mode === 'quality' ? 'triangles' : mode} frameKey={frameKey} orbit={!editing || tool === 'orbit'} marks={marks} clipX={clipX} cells={cellsShown} onPick={onPick} onHover={mode === 'gap' ? setHoverFace : undefined} pipes={tab === 'scaffold' && scaffoldBuilt ? scaffoldBuilt.parts : null} pipesStale={scaffoldStale}
+        arrow={tab === 'remesh' && settings.stretch ? stretchDirection(settings.stretch) : tab === 'scaffold' && ownCells && scaffold.own.stretch ? stretchDirection(scaffold.own.stretch) : null} />
       {compare && result && !showingModel && model && frame && <>
         <CompareLayer view={model.view} frame={frame} mode={mode} split={split} clipX={clipX} />
         <div className="compare-divider" style={{ left: `${split}%` }} role="slider" aria-label="Compare split" aria-valuemin={SPLIT_MIN} aria-valuemax={SPLIT_MAX} aria-valuenow={Math.round(split)} aria-valuetext={`${Math.round(split)} % as opened, the rest remeshed`}
@@ -686,7 +713,7 @@ export default function App() {
       <Tabs<Tab> label="Steps" idBase="steps" value={tab} onChange={t => { setTab(t); if (t !== 'edit') setTool('orbit') }} tabs={[
         { id: 'edit', label: 'Edit', title: 'Select faces, then delete them, keep them as they are, or paint sizes for a Graded remesh.' },
         { id: 'remesh', label: 'Remesh', title: 'Rebuild the triangles: evenly, graded or stretched.' },
-        { id: 'scaffold', label: 'Scaffold', title: 'Pipes round curves from the mesh, as Rhino’s MultiPipe builds them: the remesh’s cells, a weave, or a lattice filling the model.' },
+        { id: 'scaffold', label: 'Scaffold', title: 'Smooth pipes round curves from the mesh, the way Rhino’s MultiPipe builds them: the remesh’s cells, a weave, or a foam filling the model.' },
         { id: 'send', label: 'Export', title: 'Export STL or OBJ for a slicer, CAD or another app, cells for patterns, or send to Growth Studio.' }]} />
       <TabPanel idBase="steps" id="edit" value={tab}>
         <section>
@@ -839,7 +866,7 @@ export default function App() {
       </TabPanel>
       <TabPanel idBase="steps" id="scaffold" value={tab}>
         <ScaffoldPanel s={scaffold} set={setScaffoldPatch} scale={scaffoldScale} sizeRange={[sizeMin, sizeMax]} remeshSize={result?.size ?? null} closed={!!model?.measure.closed} remeshed={!!result && !showingModel} busy={!!busy || !model}
-          built={scaffoldBuilt} stale={scaffoldStale} onBuild={() => void buildScaffold()} onExport={f => void exportScaffold(f)} onFit={() => fitScaffold(scaffold.kind)} />
+          built={scaffoldBuilt} stale={scaffoldStale} onBuild={() => void buildScaffold()} onFit={() => { const z = fitScaffold(scaffold.kind); setStatus(`Fitted to the cells: struts ${fmt(2 * z.strut, 1)} mm thick, joints ${fmt(2 * z.node, 1)} mm.`) }} />
       </TabPanel>
       <TabPanel idBase="steps" id="send" value={tab}>
         <section>
@@ -850,6 +877,15 @@ export default function App() {
             <button type="button" aria-disabled={!model || !!busy} data-tip="OBJ, at real size in mm, for 3D apps that read OBJ. Its first line names the Triangle size, which Growth Studio 0.19.0 and later read to keep its triangles." onClick={() => void exportAs('obj')}>Export OBJ</button>
           </div>
           <button type="button" className="wide" aria-disabled={!model || !!busy} data-tip={result && !showingModel ? 'The cells of the remesh as an OBJ, one polygon per cell, in millimetres, as the Cells view shows them: a pattern for later tools. Rims and sharp edges are kept.' : 'The cells of the model as it is now, edits included. Remesh it first for even cells.'} onClick={() => void exportAs('cells')}>Export cells (OBJ)</button>
+        </section>
+        <section>
+          <h2>Scaffold</h2>
+          <p className="hint">{scaffoldBuilt && !scaffoldStale ? 'The pipes built in the Scaffold tab, in millimetres.' : 'Build a scaffold in the Scaffold tab first: pipes round the cells, a weave, or a lattice inside the model.'}</p>
+          <div className="button-row three">
+            {(['scaffold-stl', 'scaffold-obj', 'scaffold-step'] as const).map(f => <button key={f} type="button" aria-disabled={!scaffoldBuilt || scaffoldStale || !!busy}
+              data-tip={!scaffoldBuilt ? 'Build a scaffold in the Scaffold tab first.' : scaffoldStale ? 'The settings or the mesh changed: build the scaffold again first.' : f === 'scaffold-stl' ? 'The pipes as one STL, to print.' : f === 'scaffold-obj' ? 'The pipes as OBJ, each net its own object.' : 'The pipes as STEP for CAD apps: smooth NURBS surfaces, each closed piece a solid.'}
+              onClick={() => { if (scaffoldBuilt && !scaffoldStale && !busy) void exportScaffold(f) }}>{f === 'scaffold-stl' ? 'STL' : f === 'scaffold-obj' ? 'OBJ' : 'STEP'}</button>)}
+          </div>
         </section>
         <section>
           <h2>Growth Studio</h2>
@@ -890,7 +926,7 @@ export default function App() {
       </div>
       {quickStart && <section className="quick-start glass" aria-labelledby="quick-start-title">
         <h2 id="quick-start-title">Quick start</h2>
-        <ol><li><b>Open</b> an STL, OBJ or STEP, or use the sample.</li><li><b>Remesh</b> at a Triangle size in mm. Sharp edges and rims stay.</li><li><b>Export</b> STL, OBJ or cells, or send it to Growth Studio.</li></ol>
+        <ol><li><b>Open</b> an STL, OBJ or STEP, or use the sample.</li><li><b>Remesh</b> at a Triangle size in mm. Sharp edges and rims stay.</li><li><b>Scaffold</b>, if you like: pipes round the cells, a weave, or a lattice inside a closed model.</li><li><b>Export</b> STL, OBJ, cells or the scaffold, or send it to Growth Studio.</li></ol>
         <button type="button" className="primary" data-tip="Hide the quick start. It comes back from ? in the top left." onClick={() => { localStorage.setItem(QUICK_START_KEY, '1'); setQuickStart(false) }}>Got it</button>
       </section>}
       {section.on && section.cut && <SectionInset original={section.cut.original} result={showingModel ? null : section.cut.result}
@@ -899,13 +935,24 @@ export default function App() {
         <section className="timeline glass" aria-label="Remesh">
           <div className="timeline-head">
             <div className="transport">
-              {busy?.kind === 'remesh' || busy?.kind === 'run'
-                ? <button type="button" className="primary" data-key="Space" data-tip="Stop the remesh or the recipe. The mesh stays as it was before." onClick={() => void stop()}>Stop</button>
+              {busy?.kind === 'remesh' || busy?.kind === 'run' || (busy?.kind === 'scaffold' && busy.passes)
+                ? <button type="button" className="primary" data-key="Space" data-tip={busy?.kind === 'scaffold' ? 'Stop making the cells’ own remesh. The scaffold and the mesh stay as they were.' : 'Stop the remesh or the recipe. The mesh stays as it was before.'} onClick={() => void stop()}>Stop</button>
+                : tab === 'scaffold' ? <button type="button" className="primary" data-key="Space" aria-disabled={!model || !!busy || (scaffold.kind === 'inside' && !model.measure.closed)}
+                  data-tip={!model ? 'Open a model first.' : scaffold.kind === 'inside' && !model.measure.closed ? 'Inside fills a closed model; this one is open.' : busy?.kind === 'scaffold' ? 'Building the pipes: this step can’t be stopped.' : 'Build the curves and the pipes round them, and show them.'}
+                  onClick={() => void buildScaffold()}>{scaffoldBuilt && !scaffoldStale ? 'Build again' : 'Build scaffold'}</button>
                 : <button type="button" className="primary" data-key="Space" aria-disabled={!model || !!busy}
                   data-tip={model ? (shape === 'graded' ? 'Rebuild the triangles, smaller where the surface bends.' : shape === 'stretched' ? 'Rebuild the triangles, stretched along the direction.' : 'Rebuild the triangles evenly at the Triangle size.') : 'Open a model first.'} onClick={() => void runRemesh()}>Remesh</button>}
             </div>
-            <div className="timeline-status" role="status" data-error={!busy && isError(status)}>{busy?.kind === 'remesh' && busy.passes ? (busy.retrying ? `It ran away on long CAD triangles; splitting them and running again${busy.pass ? `: pass ${busy.pass} of ${busy.passes}` : ''}…` : busy.pass ? `Remeshing: pass ${busy.pass} of ${busy.passes}…` : kept ? 'Preparing: splitting the long edges of kept faces, then the first pass…' : 'Remeshing: first pass…') : busy?.kind === 'run' ? `Running the recipe: step ${busy.step} of ${busy.steps}${busy.passes ? `, remesh pass ${busy.pass} of ${busy.passes}` : ''}…` : status}</div>
-            {result && !busy && <div className="next-step" role="group" aria-label="Next step">
+            <div className="timeline-status" role="status" data-error={!busy && isError(status)}>{busy?.kind === 'scaffold' ? (busy.passes ? `Making the cells’ own remesh: pass ${busy.pass ?? 0} of ${busy.passes}…` : 'Building the pipes…') : tab === 'scaffold' && scaffoldBuilt && scaffoldStale && !busy ? 'Changed since the scaffold was built: build it again to see it.' : busy?.kind === 'remesh' && busy.passes ? (busy.retrying ? `It ran away on long CAD triangles; splitting them and running again${busy.pass ? `: pass ${busy.pass} of ${busy.passes}` : ''}…` : busy.pass ? `Remeshing: pass ${busy.pass} of ${busy.passes}…` : kept ? 'Preparing: splitting the long edges of kept faces, then the first pass…' : 'Remeshing: first pass…') : busy?.kind === 'run' ? `Running the recipe: step ${busy.step} of ${busy.steps}${busy.passes ? `, remesh pass ${busy.pass} of ${busy.passes}` : ''}…` : status}</div>
+            {tab === 'scaffold' && scaffoldBuilt && !scaffoldStale && !busy && <div className="next-step" role="group" aria-label="Next step">
+              <span className="menu-anchor" ref={menuRef} onBlur={e => { if (!menuRef.current?.contains(e.relatedTarget as Node)) setExportMenu(false) }}>
+                <button type="button" ref={exportButton} aria-haspopup="menu" aria-expanded={exportMenu} data-tip="Save the scaffold’s pipes as STL or OBJ to print, or STEP for CAD." onClick={() => setExportMenu(o => !o)}>Export scaffold ▾</button>
+                {exportMenu && <span className="menu glass" role="menu" onKeyDown={menuKeys}>
+                  {(['scaffold-stl', 'scaffold-obj', 'scaffold-step'] as const).map(f => <button key={f} type="button" role="menuitem" autoFocus={f === 'scaffold-stl'} onClick={() => { setExportMenu(false); exportButton.current?.focus(); void exportScaffold(f) }}>{f === 'scaffold-stl' ? 'STL' : f === 'scaffold-obj' ? 'OBJ' : 'STEP'}</button>)}
+                </span>}
+              </span>
+            </div>}
+            {result && !busy && tab !== 'scaffold' && <div className="next-step" role="group" aria-label="Next step">
               {flaggedCount > 0 && <button type="button" data-tip="Select the model’s faces under the flagged triangles, to keep them as they are." onClick={() => void select('flagged')}>Select {fmt(flaggedCount)} flagged</button>}
               <span className="menu-anchor" ref={menuRef} onBlur={e => { if (!menuRef.current?.contains(e.relatedTarget as Node)) setExportMenu(false) }}>
                 <button type="button" ref={exportButton} aria-haspopup="menu" aria-expanded={exportMenu} data-tip="Save the remesh as STL or OBJ, or its cells as OBJ." onClick={() => setExportMenu(o => !o)}>Export ▾</button>
@@ -918,6 +965,7 @@ export default function App() {
           </div>
           {busy?.kind === 'run' && busy.steps && <progress className="remesh-progress" max={busy.steps} value={(busy.step ?? 1) - 1 + (busy.passes ? (busy.pass ?? 0) / busy.passes : 0)} aria-label="Recipe progress" />}
           {busy?.kind === 'remesh' && <progress className="remesh-progress" max={busy.passes} value={busy.pass} aria-label="Remesh progress" />}
+          {busy?.kind === 'scaffold' && (busy.passes ? <progress className="remesh-progress" max={busy.passes} value={busy.pass ?? 0} aria-label="The cells’ own remesh" /> : <progress className="remesh-progress" aria-label="Building the pipes" />)}
         </section>
       </div>
     </section>
@@ -960,7 +1008,7 @@ export default function App() {
     {help && <Modal labelledBy="help-title" onClose={() => setHelp(false)}>
       <h2 id="help-title">Shortcuts</h2>
       <dl>
-        <div><dt><kbd>Space</kbd></dt><dd>Remesh, or Stop while it runs</dd></div>
+        <div><dt><kbd>Space</kbd></dt><dd>Remesh, or Build scaffold on the Scaffold tab; Stop while a remesh runs</dd></div>
         <div><dt><kbd>O</kbd> <kbd>B</kbd> <kbd>F</kbd> <kbd>C</kbd></dt><dd>Orbit, Brush, Flat area, CAD face</dd></div>
         <div><dt><kbd>T</kbd></dt><dd>Open the top</dd></div>
         <div><dt><kbd>Delete</kbd></dt><dd>Delete the selected faces</dd></div>
@@ -974,6 +1022,8 @@ export default function App() {
       </dl>
       <h2>Even, Graded, Stretched</h2>
       <p className="hint"><b>Even</b> makes one size everywhere, the most even triangles, for printing, simulation, cells or growing. <b>Graded</b> makes triangles smaller where the surface bends, between its smallest and largest size, so most stay within the distance you set of its curves, as far as the Smallest size allows; paint Finer or Coarser on faces in the Edit tab to change it there. On CAD files with many small faces it can make more triangles cross. <b>Stretched</b> makes triangles longer along one straight direction, for cells and patterns: the model is squeezed along it, remeshed evenly and stretched back. Faces the direction runs along get the full stretch; faces facing it stay even. A direction that turns across the surface, such as a helix, isn’t possible this way. A stretch across a curve makes facets that cut it, so check the Gap view. Anything stacked along the direction, such as a saucer’s steps, comes closer while squeezed, so check Quality afterwards. The Gap view shows how far each triangle sits from the model before the remesh.</p>
+      <h2>Scaffold: Cells, Woven, Inside</h2>
+      <p className="hint"><b>Cells</b> puts a pipe along every wall of the remesh’s cells, as the Cells view shows them: a honeycomb-like lattice over the surface. <b>Woven</b> weaves two nets over and under each other: the triangles’ edges (pale) and the cells’ walls (green). <b>Inside</b> fills a closed model with a 3D foam of cells, like spongy bone, its struts stopping the Edge clearance inside the skin. Cells and Woven can take cells of their own shape, even or stretched, while the remesh you export stays as it is. The pipes are built with Vessel Studio 3D’s MultiPipe, which builds them the way Rhino’s MultiPipe does: smooth, round pipes, joined softly where they meet.</p>
       <p className="hint">Remesh Studio {version}. Everything runs in your browser; files stay on your computer. The remesh engine is pmp-library (MIT), with Eigen (MPL-2.0); the view uses three.js (MIT). STEP files are read by occt-import-js and Open CASCADE (LGPL-2.1), loaded separately and only for STEP; their source is on each <a href="https://github.com/gil336699/remesh-studio/releases" data-tip="The releases on GitHub, with the STEP reader’s source attached.">release</a>. See the <a href="THIRD-PARTY-NOTICES.txt" target="_blank" rel="noreferrer" data-tip="Every licence the app includes, in a new tab.">third-party notices</a>.</p>
       <div className="confirm-actions">
         <button type="button" onClick={() => { localStorage.removeItem(QUICK_START_KEY); setQuickStart(true); setHelp(false) }}>Show the quick start</button>

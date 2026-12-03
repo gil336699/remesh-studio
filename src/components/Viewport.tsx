@@ -35,10 +35,10 @@ const allowClipping = ({ gl }: { gl: { localClippingEnabled: boolean } }) => { g
 const shared = { position: new Vector3(1.55, 1.15, 2.3), quaternion: new Quaternion() }
 
 // marks: bit 1 selected, 2 kept, 4 painted finer, 8 painted coarser. arrow: a stretch direction to draw through the model.
-type ModelProps = { view: ViewMesh; frame: Frame; mode: ViewMode; marks?: Uint8Array | null; clipX?: number | null; cells?: Float32Array | null; onPick?: (p: Pick) => void; onHover?: (face: number | null) => void; arrow?: [number, number, number] | null; pipes?: ScaffoldPart[] | null }
+type ModelProps = { view: ViewMesh; frame: Frame; mode: ViewMode; marks?: Uint8Array | null; clipX?: number | null; cells?: Float32Array | null; onPick?: (p: Pick) => void; onHover?: (face: number | null) => void; arrow?: [number, number, number] | null; pipes?: ScaffoldPart[] | null; pipesStale?: boolean }
 
 // The model drawn at unit size about its centre, Z up turned to the view's Y up, as Growth Studio does.
-function Model({ view, frame, mode, marks, clipX, cells, onPick, onHover, arrow, pipes }: ModelProps) {
+function Model({ view, frame, mode, marks, clipX, cells, onPick, onHover, arrow, pipes, pipesStale }: ModelProps) {
   const { center, scale } = frame
   // Each triangle gets its own corners, so it can be shaded flat and coloured on its own.
   const geometry = useMemo(() => {
@@ -92,7 +92,7 @@ function Model({ view, frame, mode, marks, clipX, cells, onPick, onHover, arrow,
         <meshStandardMaterial key={`${mode}-${planes.length}-${pipes ? 'ghost' : 'solid'}`} vertexColors flatShading roughness={0.72} metalness={0} side={2}
           clippingPlanes={planes} polygonOffset polygonOffsetFactor={1} polygonOffsetUnits={1} transparent={!!pipes} opacity={pipes ? 0.16 : 1} depthWrite={!pipes} />
       </mesh>
-      {pipes && <Pipes parts={pipes} planes={planes} />}
+      {pipes && <Pipes parts={pipes} planes={planes} stale={!!pipesStale} />}
       {mode === 'cells' && walls && <lineSegments geometry={walls} raycast={() => null}>
         <lineBasicMaterial color="#1d2633" transparent opacity={0.75} clippingPlanes={planes} />
       </lineSegments>}
@@ -106,9 +106,10 @@ function Model({ view, frame, mode, marks, clipX, cells, onPick, onHover, arrow,
   </group>
 }
 
-// A scaffold's pipes, smooth-shaded: one net in clay, or a weave's two nets pale and deep green.
+// A scaffold's pipes, smooth-shaded: one net in clay, or a weave's two nets pale and deep green. Faded when the settings
+// or the mesh changed since they were built.
 const PIPE_COLOURS = { one: '#c9a27e', two: ['#eef1ec', '#24533f'] }
-function Pipes({ parts, planes }: { parts: ScaffoldPart[]; planes: Plane[] }) {
+function Pipes({ parts, planes, stale }: { parts: ScaffoldPart[]; planes: Plane[]; stale: boolean }) {
   const geometries = useMemo(() => parts.map(p => {
     const g = new BufferGeometry()
     g.setAttribute('position', new BufferAttribute(p.positions, 3))
@@ -118,7 +119,7 @@ function Pipes({ parts, planes }: { parts: ScaffoldPart[]; planes: Plane[] }) {
   }), [parts])
   useEffect(() => () => geometries.forEach(g => g.dispose()), [geometries])
   return <>{geometries.map((g, i) => <mesh key={i} geometry={g} raycast={() => null}>
-    <meshStandardMaterial key={planes.length} color={parts.length > 1 ? PIPE_COLOURS.two[i] ?? PIPE_COLOURS.one : PIPE_COLOURS.one} roughness={0.5} metalness={0} clippingPlanes={planes} />
+    <meshStandardMaterial key={`${planes.length}-${stale}`} color={parts.length > 1 ? PIPE_COLOURS.two[i] ?? PIPE_COLOURS.one : PIPE_COLOURS.one} roughness={0.5} metalness={0} clippingPlanes={planes} transparent={stale} opacity={stale ? 0.35 : 1} depthWrite={!stale} />
   </mesh>)}</>
 }
 
@@ -186,13 +187,13 @@ function Follower() {
 export function Viewport(props: {
   view: ViewMesh | null; frame: Frame | null; mode: ViewMode; frameKey: number; orbit: boolean
   marks?: Uint8Array | null; clipX?: number | null; cells?: Float32Array | null; onPick?: (p: Pick) => void
-  onHover?: (face: number | null) => void; arrow?: [number, number, number] | null; pipes?: ScaffoldPart[] | null
+  onHover?: (face: number | null) => void; arrow?: [number, number, number] | null; pipes?: ScaffoldPart[] | null; pipesStale?: boolean
 }) {
   return <Canvas className="stage-canvas" camera={{ position: [1.55, 1.15, 2.3], fov: 40 }} gl={RENDERER} dpr={[1, 2]} onCreated={allowClipping}
     role="img" aria-label="3D view of the model. Drag to orbit, scroll to zoom.">
     <hemisphereLight args={['#ffffff', '#8b95a3', 1.25]} />
     <Lamp />
-    {props.view && props.frame && <Model view={props.view} frame={props.frame} mode={props.mode} marks={props.marks} clipX={props.clipX} cells={props.cells} onPick={props.onPick} onHover={props.onHover} arrow={props.arrow} pipes={props.pipes} />}
+    {props.view && props.frame && <Model view={props.view} frame={props.frame} mode={props.mode} marks={props.marks} clipX={props.clipX} cells={props.cells} onPick={props.onPick} onHover={props.onHover} arrow={props.arrow} pipes={props.pipes} pipesStale={props.pipesStale} />}
     <OrbitControls makeDefault enableDamping={false} enabled={props.orbit} />
     <Framer frameKey={props.frameKey} />
   </Canvas>

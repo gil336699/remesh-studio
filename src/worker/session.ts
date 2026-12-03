@@ -261,6 +261,9 @@ export class Session {
   // part of remesh, and the Scaffold tab's own cells (cellMesh).
   private async remeshRun(asked: RemeshSettings, onProgress?: (pass: number, passes: number, retrying?: boolean) => void) {
     const m = this.need()
+    // A stretched remesh is even on the model squeezed along its direction, so its sizes are measured squeezed. A
+    // midpoint squeezes to the squeezed midpoint, so splits made squeezed are the same splits; the points the model
+    // already had are put back exactly, and the splits only add points at the end.
     const st = shapeOf(asked) === 'stretched' ? asked.stretch! : null, dir = st ? stretchDirection(st) : null
     const squeeze = (x: Mesh): Mesh => (st && dir ? { ...x, positions: scaleAlong(x.positions, dir, 1 / st.ratio) } : x)
     const unsqueeze = (x: Mesh, from: Mesh): Mesh => {

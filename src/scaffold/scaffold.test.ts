@@ -145,19 +145,19 @@ describe('Scaffold fixes after the 1.4 QA', () => {
     expect(tubeMeshes(b.nets, 2, 1).levels).toBe(1)
   })
 
-  it('MultiPipe from Vessel Studio 3D builds as it did when the pin was set (1.20.3): a change shows on a pin move', () => {
-    // An uneven 5-way joint and a small Inside lattice, whose numbers moved from 1.20.2 (60,550.3 and 9,878) to 1.20.3.
+  it('MultiPipe from Vessel Studio 3D builds as it did when the pin was set (1.21.1): a change shows on a pin move', () => {
+    // An uneven 5-way joint and a small Inside lattice, whose numbers moved from 1.20.2 (60,550.3 and 9,878) to 1.20.3 (60,591.1 and 9,894), and to 1.21.1.
     // When a pin move changes them, look at the scaffolds, then update these numbers with the new pin.
     const net = { x: [0], y: [0], z: [0], edges: [] as number[], sys: [0] }
     for (const a of [[10, 0, 0], [-2, 9, 1], [-3, -4, 8], [-4, -5, -7], [1, 3, -9]]) { net.x.push(a[0]); net.y.push(a[1]); net.z.push(a[2]); net.sys.push(0); net.edges.push(0, net.x.length - 1) }
     const star = pipeNets(net, { node: 1, strut: 0.8, end: 0.8 })
-    expect(star.reduce((k, p) => k + p.net.quads.length / 4, 0)).toBe(390)
+    expect(star.reduce((k, p) => k + p.net.quads.length / 4, 0)).toBe(360)
     const P = tubeMeshes(star, 2).parts[0].positions
     let sum = 0
     for (let i = 0; i < P.length; i++) sum += Math.abs(P[i])
-    expect(sum).toBeCloseTo(60591.094, 1)
+    expect(sum).toBeCloseTo(56061.723, 1)
     const lattice = buildScaffold({ ...SCAFFOLD_DEFAULTS, kind: 'inside', cells: 60, clearance: 1, sizes: { node: 0.85, strut: 0.7, end: 0.7 } }, box(40, 30, 20), box(40, 30, 20), null)
-    expect(lattice.nets.reduce((k, p) => k + p.net.quads.length / 4, 0)).toBe(9894)
+    expect(lattice.nets.reduce((k, p) => k + p.net.quads.length / 4, 0)).toBe(10400)
   })
 })
 

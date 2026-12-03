@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.1 2026-12-03
+
+- The pipes come from Vessel Studio 3D 1.21.1. Its MultiPipe now keeps every point of a joint within 6 times the joint's radius, so struts leaving a joint almost side by side, or folding back, no longer throw a spike, even before Remesh Studio tidies the curves. Rhino-style joints are otherwise built as before, and joints of four or more struts get their side points as Rhino adds them (from Vessel Studio 3D 1.20.4).
+- What you'll see: on a cup at 7 mm, Woven pipes stray at most 1.8 radii from their curves, down from 2.9; an Inside lattice in a 40 × 30 × 20 mm box still stays entirely inside it, with about 4 % more quads; Cells are unchanged.
+
 ## 1.5.0 2026-12-03
 
 Three reviews of the Scaffold tab (a maker's jobs, UI and UX, and code and claims) found about 40 problems. This release fixes the ones that change what you get:

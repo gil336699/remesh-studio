@@ -340,11 +340,15 @@ describe('Woven rings and the bed (1.6)', () => {
       return { low, apart: closest - 2 * sizes.node, rings: ring(0).length }
     }
     const a = await gapOf(0.6), b = await gapOf(1)
-    expect(Math.abs(a.low[0] - a.low[1])).toBeLessThan(0.1)
-    // Nothing below the model's lowest level, the bed.
+    // The smooth pipes, as printed: both nets' lowest points level, on the bed (a woven base's green dips a radius below the
+    // bed line where it passes under, so its rounded pipe reaches the bed).
+    const { net: built } = scaffoldNet({ ...SCAFFOLD_DEFAULTS, kind: 'woven', sizes }, m, model, 30)
+    const parts = tubeMeshes(pipeNets(built, sizes), 1).parts.map(p => { let lo = Infinity; for (let i = 2; i < p.positions.length; i += 3) lo = Math.min(lo, p.positions[i]); return lo })
+    expect(Math.abs(parts[0] - parts[1])).toBeLessThan(0.1)
+    // Nothing below the model's lowest level, the bed, but the woven base's green dips, a radius.
     let z0 = Infinity
     for (let i = 2; i < model.positions.length; i += 3) z0 = Math.min(z0, model.positions[i])
-    expect(Math.min(a.low[0], a.low[1])).toBeGreaterThan(z0 - 1e-6)
+    expect(Math.min(a.low[0], a.low[1])).toBeGreaterThan(z0 - sizes.node - 1e-6)
     expect(a.rings).toBeGreaterThan(20)
     expect(a.apart).toBeGreaterThan(0.6 - 0.05)
     expect(b.apart).toBeGreaterThan(a.apart + 0.3)

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.3 2026-12-04
+
+- **A woven base's green net reaches the bed.** On a woven base the green comes down to the bed only where it passes under, at single points, and the smoothing rounded those dips off: in the exported STL the green's lowest point was 0.29 mm above the pale's (with 0.8 mm pipes), so it would start in mid-air on a 0.2 mm first layer. There it now dips a pipe's radius below the bed line, and both nets' lowest points are level (0.07 mm apart).
+
 ## 1.6.2 2026-12-04
 
 - **A woven base has both nets.** In 1.6.0 a base lying on the bed carried the green net alone, flat, because there is no room under it. On a base of one sheet, such as the sample vase's, there is room above: now each crossing has one strand on the bed and the other rising, and the green points sit the gap above the bed, clear of the pale strands lying beside them. The triangles show in the base again, both nets still stand on the bed, and the sample vase at 8 mm with 0.8 mm pipes touches nowhere. Where a floor sits just above (a cup with a 3 mm floor) or the base reaches a rim (a sheet laid on the bed), the whole base still carries the green net alone; deciding face by face left pale islands under a floor.

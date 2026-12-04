@@ -17,6 +17,8 @@ export type Net = { x: number[]; y: number[]; z: number[]; edges: number[]; sys:
 // The sharpest a Woven strand may fold at its peak: well clear of the 45° under which the pipes' clean-up drops a point
 // as a hairpin (tubes.ts, FOLD).
 const PEAK = (60 * Math.PI) / 180
+// How far below the bed line a woven base's green goes where it passes under, in pipe radii (see wovenNet).
+const SAG = 1
 
 /** The cells' walls: every side of every cell, once, each shared wall one segment. */
 export function cellsNet(c: Cells): Net {
@@ -357,7 +359,12 @@ export function wovenNet(m: Mesh, depth: number, seed: number, sharpAngle: numbe
     // and one held shallower only so its peaks don't fold too sharply.
     if (rin < h || rout < want) thin++
     else if (hin < h || hout < h) capped++
-    const l0 = over > 0 ? hout : -hin, l1 = over > 0 ? -hin : hout
+    const l0 = over > 0 ? hout : -hin
+    // On a woven base the green comes down to the bed only where it passes under, at single points the smoothing rounds
+    // off (0.3 mm short of the bed with 0.8 mm pipes); there it goes SAG radii below the bed line (1: 0.29 → 0), so its pipe reaches
+    // the bed as the pale pipes lying on it do.
+    const greenDown = bedFace(fs[0]) && bedFace(fs[1]) && (over > 0 ? -nc[2] * -hin : nc[2] * hout) <= 1e-9 && Math.abs(over > 0 ? hin : hout) < 1e-9
+    const l1 = (over > 0 ? -hin : hout) + (greenDown ? (nc[2] < 0 ? 1 : -1) * SAG * radius : 0)
     const p0 = strand(ia, ib, pc, [nc[0] * l0, nc[1] * l0, nc[2] * l0], 0)
     // The dual strand: centre, crossing, centre, passing the other way at the same point.
     const p1 = strand(ja, jb, pc, [nc[0] * l1, nc[1] * l1, nc[2] * l1], 1)

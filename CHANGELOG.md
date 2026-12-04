@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.6 2026-12-04
+
+- **No kinks in a kept edge from folded slivers.** Remeshing PorousPot_body at 32 mm left a 3 mm kink in its base edge among 18 mm edges (Gil's picture). Two causes, both fixed:
+  - **The remesh made the sliver.** pmp's edge flips, which even out how many edges meet at each point, looked at counts only. One flip joined two neighbouring points along the sharp base edge, so a wall triangle lay flat along the edge, folded over against the base. The engine now takes a flip only where neither new triangle has an angle over 160° or faces against the two it replaces. Remeshing that pot at 6 mm made one such sliver before, none now.
+  - **A file that already has one is mended on opening.** Its two 180° folds looked like sharp edges, so the remesh kept them and the point between them. Clean now flips the long edge of a folded sliver, and the model card says "1 folded sliver fixed". Of the 12 test models, only Gil's remeshed-twice pot had one.
+- Triangle counts move by under 1.5 % with the same share of thin triangles (the vase base at 4 mm: 6,299 → 6,285 triangles; the sample vase: 6,104 → 6,118).
+
 ## 1.6.5 2026-12-04
 
 - **Pipes between two joints are joined round as Rhino joins them.** The Scaffold's pipes now come from hippo-pipe 1.2.0, which joins each pipe's rings at the turn Rhino's MultiPipe takes: the one with the least total distance between the points it joins. The turn with the least total angle, used before, agrees almost everywhere but not where a pipe's ring sits about 45° off a joint, and a box lattice is almost all pipes between two joints: in the Inside lattice of a 40 × 30 × 20 mm box, 1,133 of its 10,430 quads now join differently. Every point stays where it was, and the pipes are no more twisted (the quads' total size is the same to 0.01 %; the most stretched is a little less so). Against Rhino, hippo-pipe's grown networks now match 99.89 % of faces (99.71 % before).

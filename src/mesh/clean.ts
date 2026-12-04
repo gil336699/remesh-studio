@@ -4,6 +4,9 @@
 // 2. Split closed bodies that touch along an edge (Growth Studio's splitTouching works only on closed meshes, which is
 //    why gaps are closed first).
 // 3. Turn faces so they agree, and outward on a closed shape (Growth Studio's orientOpen and orientClosed).
+// 4. Unfold caps: a sliver whose largest angle is nearly straight, folded over so it faces against a neighbour, has
+//    its long edge flipped. Left in, the remesh took its two 180° folds for sharp edges and kept a kink in the model's
+//    edge (a 3 mm triangle on PorousPot's base edge at 32 mm, among 18 mm edges).
 // Non-manifold points, where faces meet only at a point, are given separate copies so the remesh engine can use them.
 import { edgeUse, orientClosed, orientOpen, splitTouching } from './meshCheck'
 import { edgeKey, type Mesh } from './types'
@@ -22,6 +25,7 @@ export type CleanReport = {
   bodiesSplit: number         // bodies separated where they touched
   turned: boolean             // whether any face was turned over
   pointsSplit: number         // non-manifold points given their own copies
+  capsUnfolded?: number       // folded sliver triangles unfolded
   problem?: string            // what could not be fixed, in plain words
 }
 
@@ -50,6 +54,8 @@ export function clean(input: Mesh, gap = GAP_DEFAULT): { mesh: Mesh; report: Cle
   }
   const turned = turnedIndices.some((v, i) => v !== before[i])
   mesh = { positions: mesh.positions, indices: turnedIndices }
+  const caps = unfoldCaps(mesh)
+  mesh = caps.mesh
   const split = splitNonManifoldPoints(mesh)
   mesh = split.mesh
   const after = edgeUse(mesh.indices, mesh.positions.length / 3)
@@ -58,7 +64,7 @@ export function clean(input: Mesh, gap = GAP_DEFAULT): { mesh: Mesh; report: Cle
     report: {
       points: mesh.positions.length / 3, triangles: mesh.indices.length / 3, gapsClosed, openBefore,
       openAfter: openLength(mesh), rims: rimLoops(mesh).length, closed: after.open === 0, bodiesSplit, turned,
-      pointsSplit: split.count, problem,
+      pointsSplit: split.count, capsUnfolded: caps.count, problem,
     },
   }
 }
@@ -263,4 +269,64 @@ export function splitNonManifoldPoints(mesh: Mesh): { mesh: Mesh; count: number 
     count += fans - 1
   }
   return { mesh: { positions: Float64Array.from(P), indices: Uint32Array.from(F) }, count }
+}
+
+// A cap's angle, beyond which it is a cap (Botsch and others: a needle has a short edge, a cap a near-straight angle).
+const CAP_ANGLE = 160
+// A face folded against its neighbour: their normals more than 120° apart. A designed edge folds less; a fold beyond it
+// is a sliver turned over.
+const FOLD_COS = -0.5
+
+/** Flips the long edge of each folded cap: a triangle with an angle over CAP_ANGLE whose normal is turned against a
+ * neighbour's, with the face across its long edge. Taken only where the flip leaves both new faces turned within FOLD_COS
+ * of the faces round them and the new edge doesn't already exist, so a fair cap is never touched. */
+export function unfoldCaps(mesh: Mesh): { mesh: Mesh; count: number } {
+  const P = mesh.positions, F = mesh.indices.slice(), nv = P.length / 3, nf = F.length / 3
+  const edges = new Map<number, number[]>()
+  const key = (a: number, b: number) => edgeKey(a, b, nv)
+  for (let f = 0; f < nf; f++) for (let k = 0; k < 3; k++) { const e = key(F[f * 3 + k], F[f * 3 + (k + 1) % 3]); const l = edges.get(e); if (l) l.push(f); else edges.set(e, [f]) }
+  const normal = (a: number, b: number, c: number) => {
+    const u = [P[b * 3] - P[a * 3], P[b * 3 + 1] - P[a * 3 + 1], P[b * 3 + 2] - P[a * 3 + 2]], v = [P[c * 3] - P[a * 3], P[c * 3 + 1] - P[a * 3 + 1], P[c * 3 + 2] - P[a * 3 + 2]]
+    const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]], l = Math.hypot(n[0], n[1], n[2])
+    return l > 0 ? [n[0] / l, n[1] / l, n[2] / l] : null
+  }
+  const fn = (f: number) => normal(F[f * 3], F[f * 3 + 1], F[f * 3 + 2])
+  const dot = (p: number[] | null, q: number[] | null) => (p && q ? p[0] * q[0] + p[1] * q[1] + p[2] * q[2] : 1)
+  const others = (e: number, f: number) => (edges.get(e) ?? []).filter(g => g !== f)
+  let count = 0
+  const cosCap = Math.cos((CAP_ANGLE * Math.PI) / 180)
+  for (let f = 0; f < nf; f++) {
+    for (let k = 0; k < 3; k++) {
+      // The corner c opposite the long edge a–b.
+      const c = F[f * 3 + k], a = F[f * 3 + (k + 1) % 3], b = F[f * 3 + (k + 2) % 3]
+      const u = [P[a * 3] - P[c * 3], P[a * 3 + 1] - P[c * 3 + 1], P[a * 3 + 2] - P[c * 3 + 2]], v = [P[b * 3] - P[c * 3], P[b * 3 + 1] - P[c * 3 + 1], P[b * 3 + 2] - P[c * 3 + 2]]
+      const lu = Math.hypot(u[0], u[1], u[2]), lv = Math.hypot(v[0], v[1], v[2])
+      if (!lu || !lv || (u[0] * v[0] + u[1] * v[1] + u[2] * v[2]) / (lu * lv) > cosCap) continue
+      const n = fn(f)
+      const folded = [key(c, a), key(b, c)].some(e => others(e, f).some(g => dot(n, fn(g)) < FOLD_COS))
+      if (!folded) break
+      const across = others(key(a, b), f)
+      if (across.length !== 1) break
+      const g = across[0]
+      let d = -1
+      for (let j = 0; j < 3; j++) { const x = F[g * 3 + j]; if (x !== a && x !== b) d = x }
+      if (d < 0 || edges.has(key(c, d))) break
+      // f is (c, a, b); g has b → a, so its corner d follows a. New faces (c, a, d) and (c, d, b) keep the winding.
+      const n1 = normal(c, a, d), n2 = normal(c, d, b)
+      if (!n1 || !n2) break
+      // Each new face against the faces it now borders: across c–a, a–d, d–b and b–c.
+      const fits = (nn: number[], e1: number[], e2: number[]) => [e1, e2].every(([x, y]) => others(key(x, y), -1).filter(h => h !== f && h !== g).every(h => dot(nn, fn(h)) >= FOLD_COS))
+      if (!fits(n1, [c, a], [a, d]) || !fits(n2, [d, b], [b, c])) break
+      // Flip: update the faces and the edge map.
+      const drop = (e: number, h: number) => { const l = edges.get(e)!; l.splice(l.indexOf(h), 1); if (!l.length) edges.delete(e) }
+      for (const [x, y] of [[c, a], [a, b], [b, c]]) drop(key(x, y), f)
+      for (let j = 0; j < 3; j++) drop(key(F[g * 3 + j], F[g * 3 + (j + 1) % 3]), g)
+      F[f * 3] = c; F[f * 3 + 1] = a; F[f * 3 + 2] = d
+      F[g * 3] = c; F[g * 3 + 1] = d; F[g * 3 + 2] = b
+      for (const h of [f, g]) for (let j = 0; j < 3; j++) { const e = key(F[h * 3 + j], F[h * 3 + (j + 1) % 3]); const l = edges.get(e); if (l) l.push(h); else edges.set(e, [h]) }
+      count++
+      break
+    }
+  }
+  return { mesh: count ? { positions: mesh.positions, indices: F } : mesh, count }
 }

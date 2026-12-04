@@ -1083,6 +1083,7 @@ function badges(m: Measure, r: CleanReport) {
   if (r.gapsClosed) out.push(`${fmt(r.gapsClosed)} gap ${r.gapsClosed === 1 ? 'point' : 'points'} joined`)
   if (r.bodiesSplit) out.push(`${r.bodiesSplit} ${r.bodiesSplit === 1 ? 'body' : 'bodies'} separated`)
   if (r.pointsSplit) out.push(`${r.pointsSplit} pinched ${r.pointsSplit === 1 ? 'point' : 'points'} split`)
+  if (r.capsUnfolded) out.push(`${r.capsUnfolded} folded ${r.capsUnfolded === 1 ? 'sliver' : 'slivers'} fixed`)
   return out
 }
 
@@ -1091,6 +1092,7 @@ function cleanLine(r: CleanReport) {
   if (r.gapsClosed) parts.push(`${fmt(r.gapsClosed)} hairline gap ${r.gapsClosed === 1 ? 'point' : 'points'} joined (${mm(r.openBefore - r.openAfter)} of open edges closed)`)
   if (r.bodiesSplit) parts.push(`${r.bodiesSplit} touching ${r.bodiesSplit === 1 ? 'body' : 'bodies'} separated`)
   if (r.pointsSplit) parts.push(`${r.pointsSplit} pinched ${r.pointsSplit === 1 ? 'point' : 'points'} split`)
+  if (r.capsUnfolded) parts.push(`${r.capsUnfolded} folded sliver ${r.capsUnfolded === 1 ? 'triangle' : 'triangles'} unfolded, so the remesh doesn't take ${r.capsUnfolded === 1 ? 'its folds' : 'their folds'} for sharp edges`)
   parts.push(r.turned ? 'some faces turned to agree' : 'all faces turned the same way')
   return parts.join(', ') + '.'
 }

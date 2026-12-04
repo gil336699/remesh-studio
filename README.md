@@ -46,7 +46,7 @@ On tablets the 3D view sits on top with the panels below; on phones everything i
 ## Workflow
 
 1. **Open** an STL (binary or ASCII), OBJ or STEP file. STL and OBJ have no units, so their numbers are read as millimetres; STEP is converted to millimetres. Each triangle of a STEP file remembers its CAD face. Drop a file on the window, or try the sample.
-2. **Clean** runs by itself: corners that repeat are welded; hairline gaps narrower than 0.05 mm are closed; closed bodies that touch along an edge are separated; faces are turned to agree, and outward on a closed shape. The model card says what it did.
+2. **Clean** runs by itself: corners that repeat are welded; hairline gaps narrower than 0.05 mm are closed; closed bodies that touch along an edge are separated; faces are turned to agree, and outward on a closed shape; a folded sliver (a triangle with a near-straight angle, over 160°, turned over against a neighbour) has its long edge flipped, since the remesh took its 180° folds for sharp edges and kept a kink there. The model card says what it did.
 3. **Edit**, if needed. **Brush** paints faces under the pointer (`[` and `]` size it); **Flat area** picks every face in one flat region; **CAD face** (STEP files) picks a whole face as designed in CAD; **Grow**, **Shrink**, **Invert** and **Clear** change the selection. **Delete** removes the selected faces, and **Open the top** removes the highest flat area facing up, which opens a closed CAD pot or cup. **Keep as it is** marks faces whose surface the remesh will leave exactly as it is (purple): their edges longer than the Triangle size are split along themselves first, so the triangles beside them can be even; **Stop keeping** unmarks them. **Finer** and **Coarser** paint the selected faces half or twice the size for a Graded remesh (teal and gold; press again for a quarter or four times), and **Reset size** clears them. Every edit can be undone, up to 50 steps.
 4. **Remesh** at a **Triangle size** in mm, keeping **Sharp edges** (bending more than 30° by default) and **Rim corners**: **Even** (one size everywhere), **Graded** (smaller where the surface bends) or **Stretched** (longer along one direction).
 5. **Check** the result: thin triangles show light orange in Quality, flagged triangles dark red, and the right panel gives the numbers. The **Gap** view colours each triangle by how far it sits from the model before the remesh (edits included), light red at 0.05 mm and deep red from 0.2 mm, and reads the gap under the pointer. The Check card gives the model's thinnest wall. **Select flagged** picks the model's faces under the flagged triangles, one ring wider, to keep or delete.
@@ -128,7 +128,7 @@ Stop ends the worker and starts a new one with the mesh as it was. The same file
 
 ## Known limits
 
-Measured in the Code tab's browser (Chromium) on an M1 Max, 30 November 2026:
+Measured in the Code tab's browser (Chromium) on an M1 Max, 30 November 2026: (1.6.6's flip guard moves these counts by under 1.5 %: the vase base gives 6,285 triangles, the sample vase 6,118, with the same share of thin triangles)
 
 | Model | Triangle size | Before | After | Time |
 | --- | --- | --- | --- | --- |

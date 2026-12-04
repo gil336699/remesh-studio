@@ -1,5 +1,5 @@
 diff --git a/src/pmp/algorithms/remeshing.cpp b/src/pmp/algorithms/remeshing.cpp
-index 59040a56..81d10a4f 100644
+index 59040a56..31cf7968 100644
 --- a/src/pmp/algorithms/remeshing.cpp
 +++ b/src/pmp/algorithms/remeshing.cpp
 @@ -18,6 +18,18 @@
@@ -93,7 +93,15 @@ index 59040a56..81d10a4f 100644
  void TriangleKdTree::nearest_recurse(Node* node, const Point& point,
                                       NearestNeighbor& data) const
  {
-@@ -347,6 +410,17 @@ void Remeshing::uniform_remeshing(Scalar edge_length, unsigned int iterations,
+@@ -266,6 +329,7 @@ private:
+     void split_long_edges();
+     void collapse_short_edges();
+     void flip_edges();
++    bool flip_keeps_shape(Vertex v0, Vertex v1, Vertex v2, Vertex v3) const;
+     void tangential_smoothing(unsigned int iterations);
+     void remove_caps();
+ 
+@@ -347,6 +411,17 @@ void Remeshing::uniform_remeshing(Scalar edge_length, unsigned int iterations,
          flip_edges();
  
          tangential_smoothing(5);
@@ -111,7 +119,7 @@ index 59040a56..81d10a4f 100644
      }
  
      remove_caps();
-@@ -377,6 +451,18 @@ void Remeshing::adaptive_remeshing(Scalar min_edge_length,
+@@ -377,6 +452,18 @@ void Remeshing::adaptive_remeshing(Scalar min_edge_length,
          flip_edges();
  
          tangential_smoothing(5);
@@ -130,7 +138,7 @@ index 59040a56..81d10a4f 100644
      }
  
      remove_caps();
-@@ -424,6 +510,9 @@ void Remeshing::preprocessing()
+@@ -424,6 +511,9 @@ void Remeshing::preprocessing()
      }
  
      // lock feature corners
@@ -140,7 +148,7 @@ index 59040a56..81d10a4f 100644
      for (auto v : mesh_.vertices())
      {
          if (vfeature_[v])
-@@ -433,7 +522,7 @@ void Remeshing::preprocessing()
+@@ -433,7 +523,7 @@ void Remeshing::preprocessing()
                  if (efeature_[mesh_.edge(h)])
                      ++c;
  
@@ -149,7 +157,7 @@ index 59040a56..81d10a4f 100644
                  vlocked_[v] = true;
          }
      }
-@@ -548,6 +637,14 @@ void Remeshing::preprocessing()
+@@ -548,6 +638,14 @@ void Remeshing::preprocessing()
              // store target edge length
              vsizing_[v] = h;
          }
@@ -164,7 +172,7 @@ index 59040a56..81d10a4f 100644
      }
  
      if (use_projection_)
-@@ -597,6 +694,16 @@ void Remeshing::project_to_reference(Vertex v)
+@@ -597,6 +695,16 @@ void Remeshing::project_to_reference(Vertex v)
  
      // find closest triangle of reference mesh
      auto nn = kd_tree_->nearest(points_[v]);
@@ -181,7 +189,7 @@ index 59040a56..81d10a4f 100644
      const Point p = nn.nearest;
      const Face f = nn.face;
  
-@@ -643,6 +750,7 @@ void Remeshing::split_long_edges()
+@@ -643,6 +751,7 @@ void Remeshing::split_long_edges()
      Edge enew;
      bool ok, is_feature, is_boundary;
      int i;
@@ -189,7 +197,7 @@ index 59040a56..81d10a4f 100644
  
      for (ok = false, i = 0; !ok && i < 10; ++i)
      {
-@@ -653,6 +761,12 @@ void Remeshing::split_long_edges()
+@@ -653,6 +762,12 @@ void Remeshing::split_long_edges()
              v0 = mesh_.vertex(e, 0);
              v1 = mesh_.vertex(e, 1);
  
@@ -202,7 +210,7 @@ index 59040a56..81d10a4f 100644
              if (!elocked_[e] && is_too_long(v0, v1))
              {
                  const Point& p0 = points_[v0];
-@@ -664,6 +778,15 @@ void Remeshing::split_long_edges()
+@@ -664,6 +779,15 @@ void Remeshing::split_long_edges()
                  vnew = mesh_.add_vertex((p0 + p1) * 0.5f);
                  mesh_.split(e, vnew);
  
@@ -218,3 +226,38 @@ index 59040a56..81d10a4f 100644
                  // need normal or sizing for adaptive refinement
                  vnormal_[vnew] = vertex_normal(mesh_, vnew);
                  vsizing_[vnew] = 0.5f * (vsizing_[v0] + vsizing_[v1]);
+@@ -826,6 +950,24 @@ void Remeshing::collapse_short_edges()
+     mesh_.garbage_collection();
+ }
+ 
++// Remesh Studio: a flip is taken only where its two new triangles are fair: neither has an angle over 160° (a cap,
++// as where a flip joined two neighbouring points along a sharp edge, folding a wall triangle flat over the base), and
++// neither faces against the two it replaces. The quad is v0 → v2 → v1 → v3; the new faces are (v0, v2, v3), (v2, v1, v3).
++bool Remeshing::flip_keeps_shape(Vertex v0, Vertex v1, Vertex v2, Vertex v3) const
++{
++    const Point p0 = mesh_.position(v0), p1 = mesh_.position(v1), p2 = mesh_.position(v2), p3 = mesh_.position(v3);
++    const Scalar cap = std::cos(160.0 * M_PI / 180.0);
++    auto fair = [&](const Point& a, const Point& b, const Point& c) {
++        const Point ab = b - a, ac = c - a, ba = a - b, bc = c - b, ca = a - c, cb = b - c;
++        const Scalar la = norm(ab) * norm(ac), lb = norm(ba) * norm(bc), lc = norm(ca) * norm(cb);
++        if (la <= 0 || lb <= 0 || lc <= 0) return false;
++        return dot(ab, ac) / la > cap && dot(ba, bc) / lb > cap && dot(ca, cb) / lc > cap;
++    };
++    if (!fair(p0, p2, p3) || !fair(p2, p1, p3)) return false;
++    const Point before = cross(p0 - p1, p2 - p1) + cross(p1 - p0, p3 - p0);
++    return dot(cross(p2 - p0, p3 - p0), before) > 0 && dot(cross(p1 - p2, p3 - p2), before) > 0;
++}
++
+ void Remeshing::flip_edges()
+ {
+     Vertex v0, v1, v2, v3;
+@@ -900,7 +1042,8 @@ void Remeshing::flip_edges()
+ 
+                     ve_after = ve0 + ve1 + ve2 + ve3;
+ 
+-                    if (ve_before > ve_after && mesh_.is_flip_ok(e))
++                    if (ve_before > ve_after && mesh_.is_flip_ok(e) &&
++                        flip_keeps_shape(v0, v1, v2, v3))
+                     {
+                         mesh_.flip(e);
+                         --valence[v0];

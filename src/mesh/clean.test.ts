@@ -88,3 +88,42 @@ describe('clean', () => {
     expect(r.max).toBeCloseTo(15.91, 2)
   })
 })
+
+describe('Folded caps (1.6.6)', () => {
+  it('unfolds a sliver folded over at a base edge, so the remesh keeps no kink there (fails without unfoldCaps)', async () => {
+    // As on PorousPot_body remeshed remeshed.stl: a base-edge point just outside the edge (0.38 mm off a 6 mm edge there, 0.2 mm off a 3 mm edge here), its cap triangle folded
+    // up over the base. Remeshed at 32 mm, its two 180° folds were kept as sharp edges: a 3 mm kink among 18 mm edges.
+    const cup = cadCup({ radius: 30, height: 40, wall: 0 })
+    const P = Array.from(cup.positions), F = Array.from(cup.indices), nv = P.length / 3
+    const at = (v: number) => [P[v * 3], P[v * 3 + 1], P[v * 3 + 2]]
+    // A base face with an edge on the base's rim (both points at z 0 and radius 30), and the wall face across it.
+    let f0 = -1, a = -1, b = -1, x = -1
+    for (let f = 0; f < F.length / 3 && f0 < 0; f++) for (let k = 0; k < 3; k++) {
+      const [p, q, r] = [F[f * 3 + k], F[f * 3 + (k + 1) % 3], F[f * 3 + (k + 2) % 3]]
+      const on = (v: number) => Math.abs(at(v)[2]) < 1e-9 && Math.abs(Math.hypot(at(v)[0], at(v)[1]) - 30) < 1e-6
+      if (on(p) && on(q) && Math.abs(at(r)[2]) < 1e-9) { f0 = f; a = p; b = q; x = r; break }
+    }
+    expect(f0).toBeGreaterThanOrEqual(0)
+    const m = [(at(a)[0] + at(b)[0]) / 2, (at(a)[1] + at(b)[1]) / 2], l = Math.hypot(m[0], m[1])
+    P.push((m[0] / l) * (l + 0.2), (m[1] / l) * (l + 0.2), 0)
+    const c = nv
+    F.splice(f0 * 3, 3, a, c, x)
+    F.push(c, b, x, a, b, c)
+    const broken = { positions: Float64Array.from(P), indices: Uint32Array.from(F) }
+    const { mesh, report } = clean(broken)
+    expect(report.capsUnfolded).toBe(1)
+    const { remesh } = await import('./remesh')
+    const r = await remesh(mesh, { size: 32, sharpAngle: 30, keepSharp: true, keepRims: true })
+    const Q = r.mesh.positions, lens: number[] = []
+    for (let i = 0; i < r.features.length; i += 2) {
+      const u = r.features[i], w = r.features[i + 1]
+      if (Q[u * 3 + 2] < 1 && Q[w * 3 + 2] < 1) lens.push(Math.hypot(Q[u * 3] - Q[w * 3], Q[u * 3 + 1] - Q[w * 3 + 1]))
+    }
+    lens.sort((p, q) => p - q)
+    expect(lens[0]).toBeGreaterThan(0.6 * lens[lens.length >> 1])
+  })
+
+  it('leaves fair meshes alone', () => {
+    for (const mesh of [cadCup({ radius: 30, height: 60, wall: 3 }), crackedBox()]) expect(clean(mesh).report.capsUnfolded).toBe(0)
+  })
+})

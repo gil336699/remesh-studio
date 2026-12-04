@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.4 2026-12-03
+
+- **The pipes come from [hippo-pipe](https://github.com/gil336699/hippo-pipe) v1.0.0**, MultiPipe's own repository: the engine moved out of Vessel Studio 3D so both apps share it. Its rules were worked out by running Rhino's MultiPipe and comparing, and it builds Rhino's own net, point for point, in almost every case tested (99.98 % of the points of 49 grown networks).
+- It brings MultiPipe's changes since Vessel Studio 3D 1.21.1: the close corners of a crowded joint are fused in the order Rhino fuses them, and a joint's points may reach 12 times its radius, as far as Rhino's own joints reach (it was 9; 1.5.1 called that 6 times, loosely).
+- What you'll see: almost nothing. Cells on a cup at 7 mm are unchanged; Woven has 4 more quads of 376,034 and strays at most 2.03 pipe radii from its curves (1.97); Inside lattices in a 40 × 30 × 20 mm box change by a few quads and still stay entirely inside it.
+- Building from source: the submodule is now `vendor/hippo-pipe`. In an existing clone, after pulling, run `git submodule sync` and `git submodule update --init`.
+
 ## 1.5.3 2026-12-03
 
 - **Woven's Voronoi net stays joined.** Before MultiPipe, the curves are cleaned, and a point where a curve folds back sharper than 45° is dropped as a hairpin, with both its segments. Woven made such points: a peak lifted high over a narrow triangle, and a Voronoi point beside a sharp edge or rim, which has two strands only, both rising steeply. Dropping them left Voronoi strands hanging as round-ended stubs: 14 on the sample vase at 7.1 mm, 22 at 5 mm, and 228 with its cells stretched 3× up Z. Now no strand is lifted so far that it folds sharper than 60° at its peak, and the two peaks beside such a Voronoi point come down together until its strands open to 60°. Every Voronoi strand reaches its joints: 0 open ends on all three.

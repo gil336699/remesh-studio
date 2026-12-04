@@ -145,8 +145,9 @@ describe('Scaffold fixes after the 1.4 QA', () => {
     expect(tubeMeshes(b.nets, 2, 1).levels).toBe(1)
   })
 
-  it('MultiPipe from Vessel Studio 3D builds as it did when the pin was set (1.21.1): a change shows on a pin move', () => {
-    // An uneven 5-way joint and a small Inside lattice, whose numbers moved from 1.20.2 (60,550.3 and 9,878) to 1.20.3 (60,591.1 and 9,894), and to 1.21.1.
+  it('hippo-pipe’s MultiPipe builds as it did when the pin was set (v1.0.0): a change shows on a pin move', () => {
+    // An uneven 5-way joint and a small Inside lattice, whose numbers moved from Vessel Studio 3D 1.20.2 (60,550.3 and 9,878) to
+    // 1.20.3 (60,591.1 and 9,894), and to 1.21.1; hippo-pipe v1.0.0 (the engine moved out of Vessel Studio 3D) builds the same.
     // When a pin move changes them, look at the scaffolds, then update these numbers with the new pin.
     const net = { x: [0], y: [0], z: [0], edges: [] as number[], sys: [0] }
     for (const a of [[10, 0, 0], [-2, 9, 1], [-3, -4, 8], [-4, -5, -7], [1, 3, -9]]) { net.x.push(a[0]); net.y.push(a[1]); net.z.push(a[2]); net.sys.push(0); net.edges.push(0, net.x.length - 1) }

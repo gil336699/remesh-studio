@@ -44,7 +44,7 @@ function notices(): Plugin {
       }
       // Workers are bundled on their own; their packages are among these, since the page imports the same ones.
       const parts = [readFileSync('notices-header.txt', 'utf8'), '\n----- pmp-library -----\n\n' + readFileSync('src/engine/LICENSE-pmp-library.txt', 'utf8'),
-        '\n----- Vessel Studio 3D (vendor/vessel-studio-3d) -----\n\n' + readFileSync('vendor/vessel-studio-3d/LICENSE', 'utf8')]
+        '\n----- hippo-pipe (vendor/hippo-pipe) -----\n\n' + readFileSync('vendor/hippo-pipe/LICENSE', 'utf8')]
       for (const dir of [...dirs].sort()) {
         const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { name: string; version: string; license?: string; author?: string | { name: string } }
         const file = ['LICENSE', 'LICENSE.md', 'LICENSE.txt', 'license', 'LICENCE'].map(f => join(dir, f)).find(f => existsSync(f))

@@ -1,11 +1,11 @@
 Remesh Studio is released under the MIT License (see LICENSE in the repository).
 This file is written when the app is built: this part by hand, the licences of the bundled packages after it.
 
-In the scaffold's pipes, from vendor/vessel-studio-3d (a git submodule):
+In the scaffold's pipes, from vendor/hippo-pipe (a git submodule):
 
-Vessel Studio 3D's MultiPipe (src/lib/subd.ts, multipipe.ts, polysub.ts, splinecurves.ts, step.ts), MIT License
+hippo-pipe, the MultiPipe engine (src/multipipe.ts, polysub.ts, rhino.ts, splinecurves.ts, step.ts, subd.ts), MIT License
   Copyright (c) 2026 Gilbert Chen
-  https://github.com/gil336699/vessel-studio-3d
+  https://github.com/gil336699/hippo-pipe
   Its full licence text is below.
 
 Compiled into remesh.wasm:

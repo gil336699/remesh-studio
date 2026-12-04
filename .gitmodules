@@ -1,5 +1,3 @@
-[submodule "vendor/vessel-studio-3d"]
-	path = vendor/vessel-studio-3d
-	url = https://github.com/gil336699/vessel-studio-3d.git
-	shallow = true
-	branch = main
+[submodule "vendor/hippo-pipe"]
+	path = vendor/hippo-pipe
+	url = https://github.com/gil336699/hippo-pipe.git

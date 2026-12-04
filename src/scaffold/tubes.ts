@@ -3,14 +3,15 @@
 // larger of the two, or a third of the strut, if shorter. Each system is built as its own SubD net, the way Rhino's
 // MultiPipe builds one: an all-quad net round the curves, smoothed by Catmull–Clark into a closed mesh for STL and OBJ,
 // or written as NURBS solids for STEP. No voxel tubes.
-// MultiPipe itself is Vessel Studio 3D's own (modelled on Rhino's, not Rhino's code), used from its repository as a git
-// submodule (vendor/vessel-studio-3d) pinned to a release; an update there comes here when the pin is moved:
-// `git submodule update --remote vendor/vessel-studio-3d`, then the tests, then commit the new pin.
-import { pipeNet, RHINO_PIPE, skinNet, type PipeOptions, type QuadNet } from '../../vendor/vessel-studio-3d/src/lib/subd'
-import { stepFile, type StepStats } from '../../vendor/vessel-studio-3d/src/lib/step'
+// MultiPipe itself is hippo-pipe's (worked out by running Rhino's, not Rhino's code), the engine Vessel Studio 3D uses
+// too, from its repository as a git submodule (vendor/hippo-pipe) pinned to a release; an update there comes here when
+// the pin is moved: `git -C vendor/hippo-pipe checkout <tag>`, then the tests, then commit the new pin.
+import { rhinoPipe, RHINO_PIPE, skinNet, stepFile, type CapType, type QuadNet, type RhinoPipe, type StepStats } from '../../vendor/hippo-pipe/src'
 import type { Net } from './nets'
 
 export type PipeSizes = { node: number; strut: number; end: number }
+// How the pipes are built: Forks: Rhino (MultiPipe) with its settings and cap.
+export type PipeOptions = { cap: CapType; forks: 'rhino'; rhino: RhinoPipe }
 export type TubePart = { name: string; positions: Float32Array<ArrayBuffer>; indices: Uint32Array<ArrayBuffer> }
 // Forks: Rhino: the whole net built as Rhino's MultiPipe (the Grasshopper component) builds it, with its own settings,
 // each point's size its own radius (Node, Strut and End size) and the curves as they are, not splined: cell walls and
@@ -296,7 +297,7 @@ export function pipeNets(given: Net, s: PipeSizes, options: PipeOptions = PIPE):
     lists[net.sys[a] ? 1 : 0].push(net.x[a], net.y[a], net.z[a], net.x[b], net.y[b], net.z[b], r[a], r[b])
   }
   const single = !lists[1].length || !lists[0].length
-  const nets: { name: string; net: QuadNet }[] & { reach?: number; joined?: number; curves?: Net } = lists.flatMap((l, t) => (l.length ? [{ name: single ? 'Scaffold' : PART_NAMES[t], net: pipeNet(Float64Array.from(l), undefined, options).net }] : []))
+  const nets: { name: string; net: QuadNet }[] & { reach?: number; joined?: number; curves?: Net } = lists.flatMap((l, t) => (l.length ? [{ name: single ? 'Scaffold' : PART_NAMES[t], net: rhinoPipe(Float64Array.from(l), options.rhino, options.cap).net }] : []))
   nets.reach = Math.max(0, ...nets.map(p => cageReach(p.net, net, r)))
   nets.joined = joined
   nets.curves = net

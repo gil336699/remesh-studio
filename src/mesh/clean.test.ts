@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { clean, openLength, rimLoops } from './clean'
+import { clean, openLength, rimLoops, unfoldCaps } from './clean'
 import { edgeProblems } from './meshCheck'
 import { readObj, readStl, weldCorners, ReadError } from './read'
 import { exportObj, exportStl, growthRange } from './export'
@@ -121,6 +121,17 @@ describe('Folded caps (1.6.6)', () => {
     }
     lens.sort((p, q) => p - q)
     expect(lens[0]).toBeGreaterThan(0.6 * lens[lens.length >> 1])
+  })
+
+  it('the remesh makes no folded sliver along a sharp edge (fails on the 1.6.5 engine, without its flip guard)', async () => {
+    // Gil's PorousPot_body, as Remesh Studio exported it at 12 mm (619 triangles): remeshed again at 6 mm, a valence flip
+    // joined two neighbouring points on its sharp base edge and laid a wall triangle flat along it, folded over the base.
+    const { readFileSync } = await import('node:fs')
+    const b = readFileSync('test-fixtures/PorousPot_body remeshed.stl')
+    const pot = clean(readStl(b.buffer.slice(b.byteOffset, b.byteOffset + b.length))).mesh
+    const { remesh } = await import('./remesh')
+    const r = await remesh(pot, { size: 6, sharpAngle: 30, keepSharp: true, keepRims: true })
+    expect(unfoldCaps(r.mesh).count).toBe(0)
   })
 
   it('leaves fair meshes alone', () => {

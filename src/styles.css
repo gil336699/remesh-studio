@@ -573,7 +573,8 @@ label.switch-row > span { display: block; }
 @media (max-width: 600px) { .gap-legend { flex-wrap: wrap; gap: 6px; } .gap-legend .gap-scale { flex-basis: 100%; } }
 
 /* Woven's key: the view's two pipe colours, outlined so the pale one shows on light glass. */
-.legend .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; vertical-align: -1px; box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.25); }
+.legend .swatch { display: inline-block; width: 12px; height: 12px; border-radius: 50%; vertical-align: -2px; box-shadow: 0 0 0 1px rgb(0 0 0 / 0.45); }
+@media (prefers-color-scheme: dark) { .legend .swatch { box-shadow: 0 0 0 1px rgb(255 255 255 / 0.6); } }
 .legend .swatch.pale { background: #eef1ec; }
 .legend .swatch.green { background: #24533f; margin-left: 4px; }
 @media (forced-colors: active) { .legend .swatch { forced-color-adjust: none; } }

@@ -3,6 +3,7 @@ import { makeCells } from '../mesh/cells'
 import type { Mesh } from '../mesh/types'
 import type { Stretch } from '../mesh/stretch'
 import { Inside, scatterSeeds } from './inside'
+import { offsetRings, traceEdges } from './edges'
 import { cellsNet, graphNet, wovenNet, type Net } from './nets'
 import { netsTouch, pipeNets, type PipeSizes } from './tubes'
 import { voronoiGraph } from './voronoi'
@@ -18,16 +19,20 @@ export type ScaffoldSettings = {
   // Cells and Woven: their cells from the remesh, or from a remesh of their own (its Triangle size, and a stretch or
   // none), so the cells can be stretched while the triangles you export stay even.
   cellsFrom: 'remesh' | 'own'; own: OwnCells
+  // Woven: rim rings (1.6), the triangles' outside and the Voronoi net's inside, and the least gap between a ring and the
+  // other net's pipes beside it, mm.
+  rings: boolean; ringGap: number
 }
 export type OwnCells = { size: number; stretch: Stretch | null }
-export const SCAFFOLD_DEFAULTS: Omit<ScaffoldSettings, 'sizes'> = { kind: 'cells', depth: 0.4, seed: 1, cells: 150, clearance: 1, even: true, cellsFrom: 'remesh', own: { size: 6, stretch: null } }
+export const SCAFFOLD_DEFAULTS: Omit<ScaffoldSettings, 'sizes'> = { kind: 'cells', depth: 0.4, seed: 1, cells: 150, clearance: 1, even: true, cellsFrom: 'remesh', own: { size: 6, stretch: null }, rings: true, ringGap: 0.4 }
 
 // touching: Woven, places where the two nets' pipes run into each other; closest: the closest the two nets' pipes come,
 // mm (below 0 where they touch); thin: crossings woven shallower as a thin wall, narrow rim or inside corner was near;
-// wall: of those, the ones held back by a wall's other face; capped: crossings woven shallower only so their peaks
+// pieces: each net's separate pieces, as piped (1.6); floating: of those, how many don't reach the bed (their lowest
+// point over 0.5 mm above the scaffold's). wall: of those, the ones held back by a wall's other face; capped: crossings woven shallower only so their peaks
 // don't fold too sharply. outside: Inside, points of the pipes' net that
 // lie outside the model's skin. reach: how far MultiPipe's net strays from the curves, in radii (about 1.5 when sound).
-export type ScaffoldStats = { nodes: number; struts: number; ends: number; crossings: number; dropped: number; touching?: number; closest?: number; thin?: number; capped?: number; wall?: number; outside?: number; reach?: number }
+export type ScaffoldStats = { nodes: number; struts: number; ends: number; crossings: number; dropped: number; touching?: number; closest?: number; thin?: number; capped?: number; wall?: number; pieces?: number[]; floating?: number; outside?: number; reach?: number }
 
 // MultiPipe's quads for each curve segment, measured: about 22 on cells, 23 on weaves, 45 on Inside's 4- to 8-way nodes.
 const QUADS_PER_SEGMENT = { cells: 22, woven: 23, inside: 45 }
@@ -48,12 +53,15 @@ export function netCounts(net: Net): { nodes: number; ends: number; struts: numb
 /** The curves for a scaffold. surface: the mesh Cells and Woven are made from (the remesh, or the model as edited);
  * solid: the model, which Inside fills. sharpAngle: the cells' sharp edges, or null for none. */
 export function scaffoldNet(s: ScaffoldSettings, surface: Mesh, solid: Mesh, sharpAngle: number | null): { net: Net; stats: ScaffoldStats } {
+  // Rims and sharp edges follow the model's own edges, spaced half a mean edge apart (about a third of a cell).
+  const trueEdges = (net: Net) => traceEdges(net, surface, solid, sharpAngle, 0.5 * meanEdge(surface)).net
   if (s.kind === 'cells') {
-    const net = cellsNet(makeCells(surface, sharpAngle))
+    const net = trueEdges(cellsNet(makeCells(surface, sharpAngle)))
     return { net, stats: { ...netCounts(net), crossings: 0, dropped: 0 } }
   }
   if (s.kind === 'woven') {
-    const { net, stats } = wovenNet(surface, s.depth, s.seed, sharpAngle, Math.max(s.sizes.node, s.sizes.strut, s.sizes.end))
+    const woven = wovenNet(surface, s.depth, s.seed, sharpAngle, Math.max(s.sizes.node, s.sizes.strut, s.sizes.end), true, s.rings), stats = woven.stats
+    const net = offsetRings(trueEdges(woven.net), solid, s.ringGap, s.sizes.ring ?? s.sizes.node, s.sizes.strut, sharpAngle)
     return { net, stats: { ...netCounts(net), crossings: stats.crossings, thin: stats.thin, capped: stats.capped, wall: stats.wall, dropped: 0 } }
   }
   const inside = new Inside(solid)
@@ -87,7 +95,7 @@ export function buildScaffold(s: ScaffoldSettings, surface: Mesh, solid: Mesh, s
   if (quads > MAX_QUADS) throw new Error(tooBig(s, quads, surface))
   stats.reach = nets.reach
   // The counts of the curves as piped, once tidied.
-  if (nets.curves) Object.assign(stats, netCounts(nets.curves))
+  if (nets.curves) { Object.assign(stats, netCounts(nets.curves)); Object.assign(stats, piecesOf(nets.curves)) }
   if (s.kind === 'woven') { const t = netsTouch(net, s.sizes); stats.touching = t.places; stats.closest = t.closest }
   if (s.kind === 'inside') {
     const inside = new Inside(solid)
@@ -101,6 +109,12 @@ export function buildScaffold(s: ScaffoldSettings, surface: Mesh, solid: Mesh, s
 
 // The remesh's Triangle size, from its mean edge: the engine makes edges about 0.7 of the size asked for (measured on the
 // cup and vase at 5 to 10 mm: 0.67 to 0.71).
+const meanEdge = (m: Mesh) => {
+  const P = m.positions, F = m.indices
+  let total = 0
+  for (let f = 0; f < F.length; f += 3) for (let k = 0; k < 3; k++) { const a = F[f + k] * 3, b = F[f + (k + 1) % 3] * 3; total += Math.hypot(P[a] - P[b], P[a + 1] - P[b + 1], P[a + 2] - P[b + 2]) }
+  return F.length ? total / F.length : 0
+}
 const sizeOf = (m: Mesh) => {
   const P = m.positions, F = m.indices
   let total = 0
@@ -126,3 +140,22 @@ export function fitSizes(kind: ScaffoldKind, L: number): PipeSizes {
   const strut = Math.max(k * L, Math.min(0.4, 0.15 * L))
   return { node: r(1.2 * strut), strut: r(strut), end: r(strut) }
 }
+
+/** Each system's separate pieces, and how many pieces don't reach the bed (the scaffold's lowest point, within 0.5 mm). */
+export function piecesOf(net: Net): { pieces: number[]; floating: number } {
+  const up = Int32Array.from({ length: net.x.length }, (_, i) => i)
+  const find = (a: number): number => { while (up[a] !== a) a = up[a] = up[up[a]]; return a }
+  for (let e = 0; e < net.edges.length; e += 2) up[find(net.edges[e])] = find(net.edges[e + 1])
+  const low = new Map<number, { z: number; sys: number }>()
+  let z0 = Infinity
+  for (const v of net.edges) {
+    const r = find(v), o = low.get(r)
+    if (!o) low.set(r, { z: net.z[v], sys: net.sys[v] }); else o.z = Math.min(o.z, net.z[v])
+    z0 = Math.min(z0, net.z[v])
+  }
+  const pieces = [0, 0]
+  let floating = 0
+  for (const o of low.values()) { pieces[o.sys ? 1 : 0]++; if (o.z > z0 + 0.5) floating++ }
+  return { pieces: pieces[1] ? pieces : [pieces[0]], floating }
+}
+

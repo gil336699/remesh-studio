@@ -11,7 +11,7 @@ import { TabPanel, Tabs } from './components/Tabs'
 import { TooltipLayer } from './components/Tooltip'
 import { frameOf } from './components/frame'
 import { CompareLayer, type Pick, Viewport, type ViewMode } from './components/Viewport'
-import { wovenAdvice } from './components/advice'
+import { piecesLine, wovenAdvice } from './components/advice'
 import { ScaffoldPanel } from './components/ScaffoldPanel'
 import { fitSizes, SCAFFOLD_DEFAULTS, type ScaffoldSettings } from './scaffold/build'
 import { MAX_STEP_FACES, tubeSizes } from './scaffold/tubes'
@@ -164,6 +164,8 @@ export default function App() {
   const [builtFor, setBuiltFor] = useState<{ key: string; mesh: unknown } | null>(null)
   // Whether the pipe sizes are the user's own: until they move one, the sizes follow the cells.
   const [sizesOwn, setSizesOwn] = useState(false)
+  // The cells' size a refused build named, for a one-click way out.
+  const [scaffoldFits, setScaffoldFits] = useState<number | null>(null)
   const [status, setStatus] = useState('Opening the sample vase…')
   const [problem, setProblem] = useState<string | null>(null)
   const [unsaved, setUnsaved] = useState(false)
@@ -192,7 +194,7 @@ export default function App() {
     if (!r.cadFaces) setTool(t => (t === 'cad' ? 'orbit' : t))
     setResult(null)
     // A scaffold belongs to the model it was built on.
-    setScaffoldBuilt(null); setBuiltFor(null); setSizesOwn(false)
+    setScaffoldBuilt(null); setBuiltFor(null); setSizesOwn(false); setScaffoldFits(null)
     if (!r.measure.closed) setScaffold(s => (s.kind === 'inside' ? { ...s, kind: 'cells' } : s))
     setKeep(new Uint8Array(r.measure.triangles))
     setSizes(new Int8Array(r.measure.triangles))
@@ -491,12 +493,17 @@ export default function App() {
       const r = await ask<Scaffolded>({ type: 'scaffold', settings: asked, of: result ? 'result' : 'model', sharpAngle: cellAngle, cellRemesh }, [],
         p => p.type === 'progress' && setBusy({ kind: 'scaffold', pass: p.pass, passes: p.passes }))
       setScaffoldBuilt(r)
+      setScaffoldFits(null)
       // On a phone the panel sits below the view: bring the view, with the pipes, back into sight.
       if (window.matchMedia('(max-width: 899px)').matches) document.querySelector('main canvas')?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' })
       setBuiltFor({ key: scaffoldKey, mesh: scaffoldFrom })
       const warn = r.stats.touching || (r.stats.closest !== undefined && r.stats.closest < 0.3) ? wovenAdvice(r.stats) : r.stats.outside ? ` ${fmt(r.stats.outside)} points of the pipes lie outside the skin: a larger Edge clearance keeps them in.` : ''
-      setStatus(`Scaffold built: ${fmt(r.stats.struts)} struts round ${fmt(r.stats.nodes)} joints, in ${fmt(r.ms / 1000, 1)} s.${r.source === 'own' ? ` Its cells come from their own remesh of ${fmt(r.cellTriangles)} triangles; the remesh you export is as it was.` : ''}${warn}`)
-    } catch (e) { const m = (e as Error).message; setStatus(m === 'Stopped.' ? 'Stopped. The scaffold is as it was.' : `Couldn’t build the scaffold. ${m}`) }
+      setStatus(`Scaffold built: ${fmt(r.stats.struts)} struts round ${fmt(r.stats.nodes)} joints, in ${fmt(r.ms / 1000, 1)} s.${r.source === 'own' ? ` Its cells come from their own remesh of ${fmt(r.cellTriangles)} triangles; the remesh you export is as it was.` : ''}${warn}${piecesLine(r.stats, asked.kind === 'woven')}`)
+    } catch (e) {
+      const m = (e as Error).message, fit = /(?:Triangle size|Size across) of ([0-9.]+) mm or more/.exec(m)
+      setScaffoldFits(fit ? +fit[1] : null)
+      setStatus(m === 'Stopped.' ? 'Stopped. The scaffold is as it was.' : `Couldn’t build the scaffold. ${m}${fit ? ' Use cells of that size in the Scaffold tab.' : ''}`)
+    }
     finally { setBusy(null) }
   }
   const exportScaffold = async (format: 'scaffold-stl' | 'scaffold-obj' | 'scaffold-step') => {
@@ -515,7 +522,8 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement
-      if (t.closest('input, select, textarea') || help || confirm) return
+      // Space builds from a slider too (it does nothing there), not from a switch or a text field.
+      if ((t.closest('input, select, textarea') && !(e.key === ' ' && (t as HTMLInputElement).type === 'range')) || help || confirm) return
       const k = e.key.toLowerCase()
       if (e.key === ' ' && exportMenu) { e.preventDefault(); setExportMenu(false); return }
       if (e.key === ' ' && !t.closest('button')) { e.preventDefault(); if (busy?.kind === 'remesh' || busy?.kind === 'run' || (busy?.kind === 'scaffold' && busy.passes)) void stop(); else if (tab === 'scaffold') void buildScaffold(); else void runRemesh() }
@@ -863,7 +871,7 @@ export default function App() {
         </section>
       </TabPanel>
       <TabPanel idBase="steps" id="scaffold" value={tab}>
-        <ScaffoldPanel s={fitted} set={setScaffoldPatch} scale={scaffoldScale} sizeRange={[sizeMin, sizeMax]} remeshSize={result?.size ?? null} closed={!!model?.measure.closed} remeshed={!!result && !showingModel} busy={!!busy || !model}
+        <ScaffoldPanel s={fitted} set={setScaffoldPatch} scale={scaffoldScale} sizeRange={[sizeMin, sizeMax]} remeshSize={result?.size ?? null} closed={!!model?.measure.closed} rims={!!model?.measure.rims} fits={scaffoldFits} remeshed={!!result && !showingModel} busy={!!busy || !model}
           built={scaffoldBuilt} stale={scaffoldStale} onBuild={() => void buildScaffold()} onFit={() => { const z = fitScaffold(); setStatus(`Fitted to the cells: struts ${fmt(2 * z.strut, 1)} mm thick, joints ${fmt(2 * z.node, 1)} mm.`) }} />
       </TabPanel>
       <TabPanel idBase="steps" id="send" value={tab}>

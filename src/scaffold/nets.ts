@@ -11,7 +11,8 @@ import type { Mesh } from '../mesh/types'
 import { Rng } from './random'
 import type { Graph } from './voronoi'
 
-export type Net = { x: number[]; y: number[]; z: number[]; edges: number[]; sys: number[] }
+// ring: 1 for a point on a rim ring (Woven's rings, 1.6), whose pipe takes the ring's thickness; absent for none.
+export type Net = { x: number[]; y: number[]; z: number[]; edges: number[]; sys: number[]; ring?: number[] }
 
 // The sharpest a Woven strand may fold at its peak: well clear of the 45° under which the pipes' clean-up drops a point
 // as a hairpin (tubes.ts, FOLD).
@@ -60,7 +61,8 @@ function pointNormals(m: Mesh): Float64Array {
 // wall: of the thin ones, those held back by a wall's other face, where a smaller depth helps (elsewhere it doesn't);
 // capped: crossings woven shallower only so their peaks don't fold sharper than PEAK; lowered: Voronoi points with two
 // strands whose peaks came down for it.
-export type WovenStats = { crossings: number; edge: number; thin: number; capped: number; wall: number; lowered: number }
+// edgeCrossings: green strands across sharp edges.
+export type WovenStats = { crossings: number; edge: number; thin: number; capped: number; wall: number; lowered: number; edgeCrossings: number }
 
 /** The triangles' edges (system 0) and their dual, from each triangle's centre to its neighbours' (system 1), woven:
  * at each crossing a seeded coin sends one strand `depth` × the mean edge out along the surface's normal and the other
@@ -71,7 +73,9 @@ export type WovenStats = { crossings: number; edge: number; thin: number; capped
  * radius: the pipes' largest radius. Where the wall behind a crossing is thin, or another part of the surface is near,
  * a strand stops short of the middle between them by a little more than that, so it can't meet the strands coming from
  * there; its partner keeps the depth, going farther only if the two would pass closer than 2.5 radii. */
-export function wovenNet(m: Mesh, depth: number, seed: number, sharpAngle: number | null = null, radius = 0): { net: Net; stats: WovenStats } {
+/** rings: give each rim two rings, the triangles' (system 0) on the rim itself and the Voronoi net's (system 1) beside
+ * it, each rim triangle's green point joined to it; offsetRings (edges.ts) then sets them apart. */
+export function wovenNet(m: Mesh, depth: number, seed: number, sharpAngle: number | null = null, radius = 0, crossSharp = true, rings = false): { net: Net; stats: WovenStats } {
   const P = m.positions, F = m.indices, nv = P.length / 3, nf = F.length / 3
   const N = pointNormals(m)
   const faces = new Map<number, number[]>()
@@ -83,11 +87,22 @@ export function wovenNet(m: Mesh, depth: number, seed: number, sharpAngle: numbe
   let total = 0
   for (const e of faces.keys()) { const a = Math.floor(e / nv), b = e % nv; total += Math.hypot(P[a * 3] - P[b * 3], P[a * 3 + 1] - P[b * 3 + 1], P[a * 3 + 2] - P[b * 3 + 2]) }
   const edge = faces.size ? total / faces.size : 0, h = depth * edge
-  const net: Net = { x: [], y: [], z: [], edges: [], sys: [] }
-  const add = (x: number, y: number, z: number, s: number) => { net.x.push(x); net.y.push(y); net.z.push(z); net.sys.push(s); return net.x.length - 1 }
+  const net: Net = { x: [], y: [], z: [], edges: [], sys: [], ring: [] }
+  const add = (x: number, y: number, z: number, s: number) => { net.x.push(x); net.y.push(y); net.z.push(z); net.sys.push(s); net.ring?.push(0); return net.x.length - 1 }
   const vert = new Int32Array(nv).fill(-1), mid = new Int32Array(nf).fill(-1)
   const centre = (f: number): number[] => [0, 1, 2].map(k => (P[F[f * 3] * 3 + k] + P[F[f * 3 + 1] * 3 + k] + P[F[f * 3 + 2] * 3 + k]) / 3)
   const A = (v: number) => (vert[v] >= 0 ? vert[v] : (vert[v] = add(P[v * 3], P[v * 3 + 1], P[v * 3 + 2], 0)))
+  // The bed: the mesh's lowest level. No curve goes below it, so the piece stands on it; edges within 0.5 mm of it lie
+  // on it. below(p, d): how far from p along d before it, or no limit going up.
+  let z0 = Infinity
+  for (let i = 2; i < P.length; i += 3) z0 = Math.min(z0, P[i])
+  const onBed = (v: number) => P[v * 3 + 2] <= z0 + 0.5
+  const below = (p: number[], d: number[]) => (d[2] < -1e-9 ? Math.max(0, (p[2] - z0) / -d[2]) : Infinity)
+  // A face lying on the bed: all its points on it, flat (facing down, as a base, or up, as a sheet laid on it).
+  const bedFace = (f: number) => onBed(F[f * 3]) && onBed(F[f * 3 + 1]) && onBed(F[f * 3 + 2]) && Math.abs(fn(f)[2]) > 0.9
+  // A rim point on the Voronoi net's ring.
+  const gv = new Int32Array(nv).fill(-1)
+  const G = (v: number) => { if (gv[v] < 0) { gv[v] = add(P[v * 3], P[v * 3 + 1], P[v * 3 + 2], 1); net.ring![gv[v]] = 1 } return gv[v] }
   // A strand from node `from` to node `to` through the point `at`, lifted by `lift` off the surface.
   const base = new Map<number, { at: number[]; lift: number[] }>()
   const strand = (from: number, to: number, at: number[], lift: number[], s: number) => {
@@ -179,31 +194,129 @@ export function wovenNet(m: Mesh, depth: number, seed: number, sharpAngle: numbe
     for (let k = 0; k < 24; k++) { const mid = (lo + hi) / 2; if (peakAngle(pc, m, mid, u, w) >= PEAK) lo = mid; else hi = mid }
     return lo
   }
-  let crossings = 0, thin = 0, capped = 0, wallBound = 0
+  let crossings = 0, thin = 0, capped = 0, wallBound = 0, edgeCrossings = 0
+  // Points on a kept edge (a rim or a sharp edge), where the pale pipe along the edge passes.
+  const keptV = new Uint8Array(nv)
+  for (const [e, fs] of faces) if (fs.length !== 2 || sharp(fs[0], fs[1])) { keptV[Math.floor(e / nv)] = 1; keptV[e % nv] = 1 }
+  // Points on a sharp edge lying on the bed, where the pale pipe becomes the outer base ring.
+  const bedV = new Uint8Array(nv)
+  for (const [e, fs] of faces) { const a = Math.floor(e / nv), b = e % nv; if (fs.length === 2 && sharp(fs[0], fs[1]) && onBed(a) && onBed(b)) bedV[a] = bedV[b] = 1 }
   const partner = new Map<number, number>()
   for (const e of [...faces.keys()].sort((p, q) => p - q)) {
     const a = Math.floor(e / nv), b = e % nv, fs = faces.get(e)!
     const pa = [P[a * 3], P[a * 3 + 1], P[a * 3 + 2]], pb = [P[b * 3], P[b * 3 + 1], P[b * 3 + 2]]
     const lerp = (u: number[], v: number[], t: number) => [u[0] + (v[0] - u[0]) * t, u[1] + (v[1] - u[1]) * t, u[2] + (v[2] - u[2]) * t]
-    if (fs.length !== 2 || sharp(fs[0], fs[1])) { net.edges.push(A(a), A(b)); continue }
+    // A rim: its edge alone, as a pipe on the surface. A sharp edge: its pipe stays on the edge, and the green strand
+    // crosses it below.
+    if (fs.length !== 2) {
+      net.edges.push(A(a), A(b))
+      if (rings) {
+        // The Voronoi net's ring along the rim, and its rim triangle's green point joined to it, at the point's foot on
+        // the rim (kept off the rim's ends), so the green net is held at the rim as the pale net is.
+        const ga = G(a), gb = G(b), c = [net.x[B(fs[0])], net.y[B(fs[0])], net.z[B(fs[0])]]
+        const u = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]], uu = u[0] * u[0] + u[1] * u[1] + u[2] * u[2] || 1
+        // Clear of the rim's points, where the pale strands come in to their ring, by a joint's width and the gap.
+        const off = Math.min(0.42, (gap + 2 * radius) / Math.sqrt(uu))
+        const t = Math.min(1 - off, Math.max(off, ((c[0] - pa[0]) * u[0] + (c[1] - pa[1]) * u[1] + (c[2] - pa[2]) * u[2]) / uu))
+        const fi = add(pa[0] + u[0] * t, pa[1] + u[1] * t, pa[2] + u[2] * t, 1)
+        net.ring![A(a)] = net.ring![A(b)] = net.ring![fi] = 1
+        net.edges.push(ga, fi, fi, gb, B(fs[0]), fi)
+      }
+      continue
+    }
+    // A face lying on the bed carries the green net alone, flat: there is no room to weave two nets, down being the bed.
+    // Between two such faces the green crosses flat and the pale strand goes; their pale points go too, unless used.
+    if (bedFace(fs[0]) && bedFace(fs[1])) { strand(B(fs[0]), B(fs[1]), lerp(pa, pb, 0.5), [0, 0, 0], 1); continue }
+    const atSharp = sharp(fs[0], fs[1])
+    if (atSharp) net.edges.push(A(a), A(b))
+    if (atSharp && !crossSharp) continue
     const c1 = centre(fs[0]), c2 = centre(fs[1])
     // Where the dual strand passes the edge: the point of a–b nearest the line between the two centres.
     const u = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]], v = [c2[0] - c1[0], c2[1] - c1[1], c2[2] - c1[2]], w = [pa[0] - c1[0], pa[1] - c1[1], pa[2] - c1[2]]
     const dot = (x: number[], y: number[]) => x[0] * y[0] + x[1] * y[1] + x[2] * y[2]
     const uu = dot(u, u), uv = dot(u, v), vv = dot(v, v), den = uu * vv - uv * uv
-    const tc = Math.min(0.8, Math.max(0.2, den > 1e-12 * uu * vv ? (uv * dot(v, w) - vv * dot(u, w)) / den : 0.5))
+    // Kept clear of an end on a kept edge: there the pale pipe along the edge is a joint, and a crossing a fifth of the
+    // way along put the green strand's peak against it.
+    const len = Math.sqrt(uu) || 1, off = Math.min(0.5, (gap + 2 * radius) / len)
+    const t0 = keptV[a] ? Math.max(0.2, off) : 0.2, t1 = keptV[b] ? Math.min(0.8, 1 - off) : 0.8
+    const tc = Math.min(Math.max(t0, t1), Math.max(Math.min(t0, t1), den > 1e-12 * uu * vv ? (uv * dot(v, w) - vv * dot(u, w)) / den : 0.5))
     const pc = lerp(pa, pb, tc)
     const nAt = (t: number) => { const n = lerp([N[a * 3], N[a * 3 + 1], N[a * 3 + 2]], [N[b * 3], N[b * 3 + 1], N[b * 3 + 2]], t); const l = Math.hypot(n[0], n[1], n[2]) || 1; return [n[0] / l, n[1] / l, n[2] / l] }
+    if (atSharp) {
+      // The green strand across a sharp edge, centre to centre, round the outside of the corner. It wraps round the edge in
+      // two bends, as a strand round a post: out from its own face to a point L off it, across to the point L off the
+      // other face, then in to the other centre. One peak on the bisector folded as sharply as the edge's own angle
+      // (27° at a right angle with narrow cells by it), and the 60° cap then pulled it onto the pale pipe. The pale pipe
+      // stays on the edge, so the green alone is lifted, up to twice the depth, as far as a crossing's two strands pass
+      // apart.
+      // Always round the edge's convex side: outside the corner of a convex edge, behind the surface at a concave one.
+      // Inside a corner there is no room: each face's offset lands on the other face, and the cells' centres sit only a
+      // third of a triangle from the edge.
+      const n1 = fn(fs[0]), n2 = fn(fs[1])
+      if (onBed(a) && onBed(b)) {
+        // An edge on the bed: nothing can pass outside it (that is under the bed) nor fold back. The green crosses flat,
+        // at the edge itself, and the pale edge pipe becomes the outer base ring, moved out along the bed by the two
+        // pipes and the gap (offsetRings, edges.ts), so both stand on the bed side by side.
+        const ja = B(fs[0]), jb = B(fs[1])
+        strand(ja, jb, pc, [0, 0, 0], 1)
+        net.ring![A(a)] = net.ring![A(b)] = 2
+        edgeCrossings++
+        continue
+      }
+      const convex = n1[0] * (c2[0] - pc[0]) + n1[1] * (c2[1] - pc[1]) + n1[2] * (c2[2] - pc[2]) <= 0
+      const ja = B(fs[0]), jb = B(fs[1])
+      if (!convex) {
+        // A concave edge (an inside corner): one bend in the open corner, on the bisector, lifted just far enough to clear
+        // the pale pipe (2.5 radii from each face). Behind the surface there is the wall's own material, too thin.
+        const m2 = [n1[0] + n2[0], n1[1] + n2[1], n1[2] + n2[2]], lm = Math.hypot(m2[0], m2[1], m2[2]) || 1, nb = [m2[0] / lm, m2[1] / lm, m2[2] / lm]
+        const cosA = Math.max(0.2, nb[0] * n1[0] + nb[1] * n1[1] + nb[2] * n1[2])
+        const need = Math.min(2 * h, Math.max(gap, 2 * radius) / cosA), lift = Math.min(need, peakLift(pc, nb, 1, ja, jb), room(pc, nb, 1, need), below(pc, nb))
+        if (lift < need) capped++
+        strand(ja, jb, pc, [nb[0] * lift, nb[1] * lift, nb[2] * lift], 1)
+        edgeCrossings++
+        continue
+      }
+      const side = 1
+      // Out far enough to pass the pale pipe on the edge by the gap (the route's straight piece across the corner passes
+      // it at L / √2), or the depth if more, and half the gap again for the strands beside it at a corner. Next to a kept edge the green is the outer layer (green over, pale under), so
+      // nothing pale lies farther out; going twice the depth and the gap out, as at first, crowned a cup's rim with
+      // loops 6 mm high.
+      const far = Math.min(2 * h + gap, Math.max(Math.SQRT2 * gap, h) + gap / 2), want = Math.min(room(pc, n1, side, far), room(pc, n2, side, far), below(pc, n1), below(pc, n2))
+      if (want < far) thin++
+      const at = (n: number[], L: number) => [pc[0] + n[0] * side * L, pc[1] + n[1] * side * L, pc[2] + n[2] * side * L]
+      const angle = (o: number[], p: number[], q: number[]) => {
+        const x = [p[0] - o[0], p[1] - o[1], p[2] - o[2]], y = [q[0] - o[0], q[1] - o[1], q[2] - o[2]]
+        return Math.acos(Math.max(-1, Math.min(1, (x[0] * y[0] + x[1] * y[1] + x[2] * y[2]) / (Math.hypot(x[0], x[1], x[2]) * Math.hypot(y[0], y[1], y[2]) || 1))))
+      }
+      const ca = [net.x[ja], net.y[ja], net.z[ja]], cb = [net.x[jb], net.y[jb], net.z[jb]]
+      const fits = (L: number) => { const q1 = at(n1, L), q2 = at(n2, L); return angle(q1, ca, q2) >= PEAK && angle(q2, q1, cb) >= PEAK }
+      let L = want
+      if (!fits(L)) { let lo = 0, hi = want; for (let k = 0; k < 24; k++) { const mid = (lo + hi) / 2; if (fits(mid)) lo = mid; else hi = mid } L = lo; if (L < want) capped++ }
+      const q1 = at(n1, L), q2 = at(n2, L)
+      const i1 = add(q1[0], q1[1], q1[2], 1), i2 = add(q2[0], q2[1], q2[2], 1)
+      base.set(i1, { at: pc, lift: [n1[0] * side * L, n1[1] * side * L, n1[2] * side * L] })
+      base.set(i2, { at: pc, lift: [n2[0] * side * L, n2[1] * side * L, n2[2] * side * L] })
+      net.edges.push(ja, i1, i1, i2, i2, jb)
+      edgeCrossings++
+      continue
+    }
     const nc = nAt(tc)
-    const over = rng.next() < 0.5 ? 1 : -1
+    // Next to a kept edge the green goes over and the pale under: the green route round the edge leaves the same cell
+    // outward, so the green strands there are the outer layer together, and the pale stays low. The coin is drawn
+    // anyway, so every other crossing weaves as before.
+    // Beside an edge on the bed it is the other way: there the pale pipe is the outer base ring, so the pale goes over.
+    const coin = rng.next() < 0.5 ? 1 : -1, over = !crossSharp ? coin : bedV[a] || bedV[b] ? 1 : keptV[a] || keptV[b] ? -1 : coin
     // The strand going in goes in no farther than the wall allows; the one going out takes the rest of twice the depth.
     // Neither is lifted so far that its peak folds sharper than PEAK: in a narrow triangle the cell centres sit close to
     // the crossing, and a peak folded under 45° was dropped as a hairpin before MultiPipe, cutting the Voronoi net.
     const ia = A(a), ib = A(b), ja = B(fs[0]), jb = B(fs[1])
     const cap0 = peakLift(pc, nc, over, ia, ib), cap1 = peakLift(pc, nc, -over, ja, jb)
     const capIn = over > 0 ? cap1 : cap0, capOut = over > 0 ? cap0 : cap1
-    const rin = room(pc, nc, -1, h), inWall = walled, hin = Math.min(capIn, rin)
-    const want = 2 * h - hin, rout = room(pc, nc, 1, want), hout = Math.min(capOut, rout)
+    // On the bed's side a strand can't go below it: the one going down stops at the bed, and its partner goes the rest
+    // of twice the depth up.
+    const outBed = below(pc, nc), inBed = below(pc, [-nc[0], -nc[1], -nc[2]])
+    const rin = room(pc, nc, -1, outBed < h ? 2 * h - outBed : h), inWall = walled, hin = Math.min(capIn, rin, inBed)
+    const want = 2 * h - hin, rout = room(pc, nc, 1, want), hout = Math.min(capOut, rout, outBed)
     if (inWall || walled) wallBound++
     // Counted apart: a crossing the surface's other parts held shallower (a thin wall, a narrow rim, an inside corner),
     // and one held shallower only so its peaks don't fold too sharply.
@@ -230,13 +343,22 @@ export function wovenNet(m: Mesh, depth: number, seed: number, sharpAngle: numbe
       if (!end(v)) continue
       const e = at.get(v)!.find(k => !gone[k / 2])
       if (e === undefined) continue
-      const p = net.edges[e] === v ? net.edges[e + 1] : net.edges[e]
+      // The strand's whole route, through its lifted points (one peak, or two round a sharp edge), to the next centre.
+      gone[e / 2] = 1; deg.set(v, deg.get(v)! - 1)
+      let p = net.edges[e] === v ? net.edges[e + 1] : net.edges[e], from = v
+      deg.set(p, deg.get(p)! - 1)
       // Its crossing is gone, so the triangles' strand there lies flat along its edge instead of a lone bump.
       const q = partner.get(p)
-      if (q !== undefined) { const b = base.get(q)!; b.lift = [0, 0, 0]; net.x[q] = b.at[0]; net.y[q] = b.at[1]; net.z[q] = b.at[2] }
-      crossings--
-      for (const k of at.get(p)!) if (!gone[k / 2]) { gone[k / 2] = 1; for (const w of [net.edges[k], net.edges[k + 1]]) deg.set(w, deg.get(w)! - 1) }
-      for (const k of at.get(p)!) { const u = net.edges[k] === p ? net.edges[k + 1] : net.edges[k]; if (end(u)) todo.push(u) }
+      if (q !== undefined) { const b = base.get(q)!; b.lift = [0, 0, 0]; net.x[q] = b.at[0]; net.y[q] = b.at[1]; net.z[q] = b.at[2]; crossings-- }
+      while (base.has(p)) {
+        const k = at.get(p)!.find(k2 => !gone[k2 / 2] && (net.edges[k2] === p ? net.edges[k2 + 1] : net.edges[k2]) !== from)
+        if (k === undefined) break
+        gone[k / 2] = 1
+        const u = net.edges[k] === p ? net.edges[k + 1] : net.edges[k]
+        deg.set(p, deg.get(p)! - 1); deg.set(u, deg.get(u)! - 1)
+        from = p; p = u
+      }
+      if (end(p)) todo.push(p)
     }
     if (gone.some(g => g)) {
       const kept: number[] = []
@@ -269,7 +391,8 @@ export function wovenNet(m: Mesh, depth: number, seed: number, sharpAngle: numbe
   }
   // Points no strand reaches any more (the stubs' own) are left out, so the clean-up can't join them to the rest.
   const used = new Int32Array(net.x.length).fill(-1), out: Net = { x: [], y: [], z: [], edges: [], sys: [] }
-  for (const v of net.edges) if (used[v] < 0) { used[v] = out.x.length; out.x.push(net.x[v]); out.y.push(net.y[v]); out.z.push(net.z[v]); out.sys.push(net.sys[v]) }
+  if (net.ring) out.ring = []
+  for (const v of net.edges) if (used[v] < 0) { used[v] = out.x.length; out.x.push(net.x[v]); out.y.push(net.y[v]); out.z.push(net.z[v]); out.sys.push(net.sys[v]); out.ring?.push(net.ring![v]) }
   out.edges = net.edges.map(v => used[v])
-  return { net: out, stats: { crossings, edge, thin, capped, wall: wallBound, lowered } }
+  return { net: out, stats: { crossings, edge, thin, capped, wall: wallBound, lowered, edgeCrossings } }
 }

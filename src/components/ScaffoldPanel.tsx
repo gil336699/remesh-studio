@@ -5,7 +5,7 @@ import type { OwnCells, ScaffoldKind, ScaffoldSettings } from '../scaffold/build
 import { STRETCH_RANGE, TURNS_TOWARD, type Axis, type Stretch } from '../mesh/stretch'
 import { MAX_STEP_FACES, tubeSizes, type PipeSizes } from '../scaffold/tubes'
 import type { Scaffolded } from '../worker/messages'
-import { wovenAdvice } from './advice'
+import { piecesLine, wovenAdvice } from './advice'
 
 const fmt = (n: number, digits = 0) => n.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })
 
@@ -21,12 +21,13 @@ function Slider({ label, value, min, max, step, digits, unit = '', tip, disabled
   </label>
 }
 
-export function ScaffoldPanel({ s, set, scale, sizeRange, remeshSize, closed, remeshed, busy, built, stale, onBuild, onFit }: {
+export function ScaffoldPanel({ s, set, scale, sizeRange, remeshSize, closed, rims, remeshed, busy, built, stale, fits, onBuild, onFit }: {
   s: ScaffoldSettings; set: (patch: Partial<ScaffoldSettings>) => void
   // The Triangle sizes the model allows, and the remesh's own size, if there is one.
   sizeRange: [number, number] | number[]; remeshSize: number | null
   // mm: the cells' size, which the sliders' ranges follow.
-  scale: number; closed: boolean; remeshed: boolean; busy: boolean
+  // rims: whether the model has rims, for Woven's rim rings; fits: the cells' size the last refusal named, if any.
+  scale: number; closed: boolean; rims: boolean; remeshed: boolean; busy: boolean; fits?: number | null
   built: Scaffolded | null; stale: boolean
   onBuild: () => void; onExport?: (format: 'scaffold-stl' | 'scaffold-obj' | 'scaffold-step') => void; onFit: () => void
 }) {
@@ -71,6 +72,18 @@ export function ScaffoldPanel({ s, set, scale, sizeRange, remeshSize, closed, re
         <span>Pattern <b>{s.seed}</b></span>
         <button type="button" aria-disabled={busy} data-tip={s.kind === 'woven' ? 'Another random pattern of overs and unders.' : 'Another random foam of cells.'} onClick={() => { if (!busy) set({ seed: 1 + Math.floor(Math.random() * 999_999) }) }}>New pattern</button>
       </div>}
+      {s.kind === 'woven' && rims && <>
+        <label className="switch-row" data-tip="Along every rim, two rings side by side: the triangles’ net ends on the outer one, the cells’ net on the inner one, so each net is held at the rim in one piece. Off: the cells’ net stops short of the rim.">
+          <span>Rim rings</span>
+          <input type="checkbox" checked={s.rings} disabled={busy} onChange={e => set({ rings: e.target.checked })} />
+        </label>
+        {s.rings && <>
+          <Slider label="Ring thickness" value={2 * (s.sizes.ring ?? s.sizes.node)} min={0.1} max={Math.max(0.4, scale * 0.8)} step={0.1} digits={1} unit="mm" disabled={busy}
+            tip="How thick the rim rings are. It starts at the Joint thickness." onChange={v => setThick('ring', v)} />
+          <Slider label="Ring gap" value={s.ringGap} min={0.2} max={1.5} step={0.1} digits={1} unit="mm" disabled={busy}
+            tip="The least gap between a rim ring and the other colour’s pipes beside it, so the two stay separate pieces. The two rings print about twice this, plus a strut’s thickness, apart. 0.4 mm suits a 0.4 mm nozzle." onChange={ringGap => set({ ringGap })} />
+        </>}
+      </>}
     </section>
     <section>
       <h2>Pipes</h2>
@@ -82,13 +95,17 @@ export function ScaffoldPanel({ s, set, scale, sizeRange, remeshSize, closed, re
       <Slider label="End thickness" value={2 * s.sizes.end} min={0.1} max={top} step={0.1} digits={1} unit="mm" disabled={busy}
         tip="How thick the pipes are at open ends, where a curve stops." onChange={v => setThick('end', v)} />
       {thinnest < 0.8 && <p className="hint">Thinner than 0.8 mm in places: too fine for a 0.4 mm nozzle, which needs about two lines. Fine for resin printers.</p>}
+      {fits && s.kind !== 'inside' && <div className="button-row">
+        <button type="button" aria-disabled={busy} data-tip={`Cells of their own at ${fmt(fits, 1)} mm, small enough a scaffold for the browser; the remesh you export stays as it is.`}
+          onClick={() => { if (!busy) set({ cellsFrom: 'own', own: { ...s.own, size: fits } }) }}>Use cells of {fmt(fits, 1)}{'\u00a0'}mm</button>
+      </div>}
       <div className="button-row">
         <button type="button" aria-disabled={busy} data-tip={`Set the thicknesses to suit the cells: struts about ${s.kind === 'woven' ? 'an eighth' : s.kind === 'inside' ? 'a seventh' : 'a fifth'} of the cells’ size thick, joints a little thicker, and at least 0.8 mm where the cells allow. They follow the cells until you set one yourself.`} onClick={() => { if (!busy) onFit() }}>Fit to the cells</button>
         <button type="button" aria-disabled={!!cantBuild} data-key="Space" data-tip={cantBuild || 'Build the curves and the pipes round them, and show them. The button at the bottom does the same.'} onClick={() => { if (!cantBuild) onBuild() }}>{built && !stale ? 'Build again' : 'Build scaffold'}</button>
       </div>
-      {built && <p className="hint" role="status" data-tip={`The pipes’ control net: ${fmt(built.quads)} four-sided faces, smoothed into the pipes. The file sizes follow from it.`}>{stale ? 'Settings changed: the faded pipes are the last build. Build again to update them. ' : ''}
+      {built && <p className="hint" role="status" data-tip={`The pipes’ control net: ${fmt(built.quads)} four-sided faces, smoothed into the pipes. The file sizes follow from it.`}>{stale ? 'Settings changed: the faded pipes are the last build. Build scaffold to update them. ' : ''}
         {fmt(built.stats.nodes)} joints, {fmt(built.stats.struts)} struts{built.stats.ends ? `, ${fmt(built.stats.ends)} open ends` : ''}{built.stats.crossings ? `, ${fmt(built.stats.crossings)} crossings` : ''}, built in {fmt(built.ms / 1000, 1)} s.
-        {wovenAdvice(built.stats)}
+        {wovenAdvice(built.stats)}{piecesLine(built.stats, s.kind === 'woven')}
         {built.stats.outside ? ` ${fmt(built.stats.outside)} points of the pipes lie outside the skin: a larger Edge clearance keeps them in.` : ''}
         {sizes && !stale ? ` Files: STL about ${mb(sizes.stl)}${sizes.stlLevels === 1 ? ' (smoothed once)' : ''}${sizes.stl > 50e6 ? ', large: slicers can be slow to open it, and larger cells make a smaller file' : ''}; ${built.quads > MAX_STEP_FACES ? `no STEP: it would be about ${mb(sizes.step)}, too large for CAD apps` : `STEP about ${mb(sizes.step)}`}. Export from the bottom bar or the Export tab.` : ''}</p>}
     </section>

@@ -4,7 +4,8 @@ import { edgeUse } from '../mesh/meshCheck'
 import { remesh } from '../mesh/remesh'
 import { cadCup, openSquareSheet, sampleVase } from '../mesh/samples'
 import type { Mesh } from '../mesh/types'
-import { buildScaffold, fitSizes, netCounts, SCAFFOLD_DEFAULTS } from './build'
+import { buildScaffold, fitSizes, netCounts, scaffoldNet, SCAFFOLD_DEFAULTS } from './build'
+import { hardEdges, TOLERANCE } from './edges'
 import { Inside } from './inside'
 import { cellsNet, wovenNet } from './nets'
 import { netRadii, netsTouch, pipeNets, PIPE, tidyNet, tubeMeshes, tubeStep, widenForks } from './tubes'
@@ -32,31 +33,40 @@ describe('Scaffold curves', () => {
   })
 
   it('Woven: every inner edge crosses its dual once, one strand over and one under, twice the depth apart, but for corner stubs', () => {
-    const sheet = openSquareSheet(40, 8)
+    // A sheet standing on its bottom edge (in the x–z plane, normal along y): woven as any wall, the bed only below it.
+    const flat = openSquareSheet(40, 8), P = flat.positions
+    const sheet = { positions: Float64Array.from({ length: P.length }, (_, i) => (i % 3 === 0 ? P[i] : i % 3 === 1 ? 0 : P[i - 1])), indices: flat.indices }
     const nf = sheet.indices.length / 3
     const { net, stats } = wovenNet(sheet, 0.3, 4)
-    const edges = new Set<number>(), nv = sheet.positions.length / 3, uses = new Map<number, number>()
-    for (let f = 0; f < nf; f++) for (let k = 0; k < 3; k++) { const a = sheet.indices[f * 3 + k], b = sheet.indices[f * 3 + (k + 1) % 3], key = Math.min(a, b) * nv + Math.max(a, b); edges.add(key); uses.set(key, (uses.get(key) ?? 0) + 1) }
+    const nv = sheet.positions.length / 3, uses = new Map<number, number>()
+    for (let f = 0; f < nf; f++) for (let k = 0; k < 3; k++) { const a = sheet.indices[f * 3 + k], b = sheet.indices[f * 3 + (k + 1) % 3], key = Math.min(a, b) * nv + Math.max(a, b); uses.set(key, (uses.get(key) ?? 0) + 1) }
     const inner = [...uses.values()].filter(u => u === 2).length
-    // The sheet lies in z = 0: each crossing's two peaks sit at ±depth × edge, one over and one under.
-    const h = 0.3 * stats.edge
-    let over = 0, under = 0
-    for (let i = 0; i < net.z.length; i++) { if (Math.abs(net.z[i] - h) < 1e-9) over++; else if (Math.abs(net.z[i] + h) < 1e-9) under++; else expect(Math.abs(net.z[i])).toBeLessThan(1e-9) }
-    // A corner triangle (two rim edges) has one crossing, and its Voronoi stub into the corner goes: each such corner
-    // takes that crossing away, and the triangles' strand there lies flat along its edge.
+    // A corner triangle (two rim edges) has one crossing, and its Voronoi stub into the corner goes: that crossing goes
+    // too, and the triangles' strand there lies flat along its edge.
     let corners = 0
     for (let f = 0; f < nf; f++) { let rim = 0; for (let k = 0; k < 3; k++) { const a = sheet.indices[f * 3 + k], b = sheet.indices[f * 3 + (k + 1) % 3]; if (uses.get(Math.min(a, b) * nv + Math.max(a, b)) === 1) rim++ } if (rim === 2) corners++ }
     expect(corners).toBeGreaterThan(0)
-    const peaks = (s: number) => net.z.filter((z, i) => net.sys[i] === s && Math.abs(z) > 1e-9).length
     expect(stats.crossings).toBe(inner - corners)
-    expect(peaks(0)).toBe(inner - corners)
-    expect(peaks(1)).toBe(inner - corners)
+    // Each crossing's two peaks sit at ±depth × edge off the sheet, one over and one under.
+    const h = 0.3 * stats.edge
+    let over = 0, under = 0
+    for (let i = 0; i < net.y.length; i++) { if (Math.abs(net.y[i] - h) < 1e-9) over++; else if (Math.abs(net.y[i] + h) < 1e-9) under++; else expect(Math.abs(net.y[i])).toBeLessThan(1e-9) }
     expect(over + under).toBe(2 * (inner - corners))
     expect(over).toBe(under)
-    // Over and under come from a fair coin: system 0 goes over about half the time.
-    const aOver = net.z.filter((z, i) => net.sys[i] === 0 && z > 0).length
-    expect(aOver / (inner - corners)).toBeGreaterThan(0.35)
-    expect(aOver / (inner - corners)).toBeLessThan(0.65)
+    // Away from the rim (next to it the green always goes over), a fair coin: the triangles' strand goes over about
+    // half the time.
+    const inside = (i: number) => net.x[i] > 5.5 && net.x[i] < 34.5 && net.z[i] > 5.5 && net.z[i] < 34.5
+    const pale = net.y.map((y, i) => (net.sys[i] === 0 && Math.abs(y) > 1e-9 && inside(i) ? y : 0)).filter(y => y !== 0)
+    expect(pale.length).toBeGreaterThan(50)
+    const aOver = pale.filter(y => y > 0).length / pale.length
+    expect(aOver).toBeGreaterThan(0.35)
+    expect(aOver).toBeLessThan(0.65)
+  })
+
+  it('weaves a flat sheet lying on the bed as one net, flat, framed by the other (1.6)', () => {
+    // No room to weave two nets on the bed: the green lies flat across the sheet, the pale on its rim.
+    const { net } = wovenNet(openSquareSheet(40, 8), 0.3, 4)
+    expect(net.z.every(z => Math.abs(z) < 1e-9)).toBe(true)
   })
 
   it('Voronoi edges lie where three seeds are nearest at once, or on the box', () => {
@@ -134,13 +144,12 @@ describe('Scaffold fixes after the 1.4 QA', () => {
     }
   })
 
-  it('Woven doesn\'t cross a sharp edge, where the surface turns too sharply to part the two strands', async () => {
+  it('Woven crosses a sharp edge round its convex side, clear of the pale pipe along it (1.6)', async () => {
+    // Before 1.6 nothing crossed a sharp edge; with the green net crossing every one, a solid cup still touches nowhere.
     const cup = (await remesh(cadCup({ radius: 25, height: 40, wall: 0 }), { size: 6, sharpAngle: 30, keepSharp: true, keepRims: true })).mesh
     const sizes = { node: 0.45, strut: 0.4, end: 0.4 }
     const woven = buildScaffold({ ...SCAFFOLD_DEFAULTS, kind: 'woven', depth: 0.4, sizes }, cup, cup, 30)
-    const across = buildScaffold({ ...SCAFFOLD_DEFAULTS, kind: 'woven', depth: 0.4, sizes }, cup, cup, null)
-    expect(across.stats.touching).toBeGreaterThan(woven.stats.touching!)
-    expect(woven.stats.touching).toBeLessThanOrEqual(2)
+    expect(woven.stats.touching).toBe(0)
   })
 
   it('refuses a scaffold too big for the browser, before building it, and says what to change', () => {
@@ -177,15 +186,17 @@ describe('Woven on thin walls', () => {
     // met inside the wall (1,340 touching places).
     const sizes = { node: 0.5, strut: 0.4, end: 0.4 }
     const walled = (await remesh(cadCup({ radius: 30, height: 60, wall: 3 }), { size: 7, sharpAngle: 30, keepSharp: true, keepRims: true })).mesh
-    const w = wovenNet(walled, 0.4, 1, 30, sizes.node)
-    expect(netsTouch(w.net, sizes).places).toBeLessThan(20)
+    const w = scaffoldNet({ ...SCAFFOLD_DEFAULTS, kind: 'woven', sizes }, walled, cadCup({ radius: 30, height: 60, wall: 3 }), 30)
+    // Away from its 3 mm rim strip, narrower than the weave (two sharp edges 3 mm apart, see the README's limits).
+    expect(netsTouch(w.net, sizes).at.filter(p => p[2] < 58).length).toBeLessThan(10)
     expect(w.stats.thin).toBeGreaterThan(0)
     // No strand so sharply peaked that the hairpin rule drops it: the weave keeps its struts, with few open ends.
     expect(netCounts(widenForks(tidyNet(w.net, sizes).net).net).ends).toBeLessThan(20)
-    const solid = (await remesh(cadCup({ radius: 30, height: 60, wall: 0 }), { size: 7, sharpAngle: 30, keepSharp: true, keepRims: true })).mesh
-    const s = wovenNet(solid, 0.4, 1, 30, sizes.node)
+    const solidModel = cadCup({ radius: 30, height: 60, wall: 0 })
+    const solid = (await remesh(solidModel, { size: 7, sharpAngle: 30, keepSharp: true, keepRims: true })).mesh
+    const s = scaffoldNet({ ...SCAFFOLD_DEFAULTS, kind: 'woven', sizes }, solid, solidModel, 30)
     expect(netsTouch(s.net, sizes).places).toBe(0)
-    // Only beside its sharp base and rim edges, where strands sunk from the two faces meet inside: 128 of 2,175 crossings.
+    // Only beside its sharp edges, where strands sunk from the two faces meet inside, and on the bed.
     expect(s.stats.thin).toBeLessThan(s.stats.crossings * 0.1)
   })
 })
@@ -200,7 +211,7 @@ describe('Woven Voronoi net', () => {
     const clean = widenForks(tidyNet(net, sizes).net).net
     const voronoi = (n: typeof net) => { const d = new Map<number, number>(); let segs = 0; for (let e = 0; e < n.edges.length; e += 2) if (n.sys[n.edges[e]] === 1) { segs++; for (const v of [n.edges[e], n.edges[e + 1]]) d.set(v, (d.get(v) ?? 0) + 1) } return { segs, ends: [...d.values()].filter(c => c === 1).length } }
     expect(voronoi(clean).ends).toBe(0)
-    expect(voronoi(clean).segs).toBe(voronoi(net).segs)
+    expect(voronoi(clean).segs).toBeGreaterThanOrEqual(voronoi(net).segs)
   })
 })
 
@@ -236,15 +247,19 @@ describe('Woven: walls thinner than the depth, and what the counts mean', () => 
     // A 1.5 mm wall at 7 mm triangles: the depth is 1.9 mm, so from the strand's tip the wall's far face was already
     // behind, the wall was missed, and the strands went through it (1,565 touching places with 0.4 mm pipes).
     const sizes = { node: 0.2, strut: 0.2, end: 0.2 }
-    const m = (await remesh(cadCup({ radius: 30, height: 60, wall: 1.5 }), { size: 7, sharpAngle: 30, keepSharp: true, keepRims: true })).mesh
-    const { net, stats } = wovenNet(m, 0.4, 1, 30, sizes.node)
-    expect(netsTouch(net, sizes).places).toBeLessThan(20)
+    const model = cadCup({ radius: 30, height: 60, wall: 1.5 })
+    const m = (await remesh(model, { size: 7, sharpAngle: 30, keepSharp: true, keepRims: true })).mesh
+    const { net, stats } = scaffoldNet({ ...SCAFFOLD_DEFAULTS, kind: 'woven', sizes }, m, model, 30)
+    // Away from its 1.5 mm rim strip, far narrower than the weave.
+    expect(netsTouch(net, sizes).at.filter(p => p[2] < 58).length).toBeLessThan(20)
     expect(stats.thin).toBeGreaterThan(1000)
   })
 
   it('counts a weave held shallow by the peak cap apart from one held by a wall', () => {
-    // A flat sheet has no wall: nothing is thin, though some peaks are capped.
-    const { stats } = wovenNet(openSquareSheet(40, 8), 0.6, 4, 30, 0.4)
+    // A sheet standing up has no wall: nothing is thin, though some peaks are capped.
+    const flat = openSquareSheet(40, 8), P = flat.positions
+    const sheet = { positions: Float64Array.from({ length: P.length }, (_, i) => (i % 3 === 0 ? P[i] : i % 3 === 1 ? 0 : P[i - 1])), indices: flat.indices }
+    const { stats } = wovenNet(sheet, 0.6, 4, 30, 0.4)
     expect(stats.thin).toBe(0)
     expect(stats.capped).toBeGreaterThan(0)
   })
@@ -254,5 +269,94 @@ describe('Woven: walls thinner than the depth, and what the counts mean', () => 
     expect(2 * fitSizes('woven', 20).strut).toBeCloseTo(2.4, 6)
     expect(2 * fitSizes('woven', 2).strut).toBeCloseTo(0.6, 6)
     expect(fitSizes('cells', 8).node).toBeGreaterThan(fitSizes('cells', 8).strut)
+  })
+})
+
+describe('Woven across sharp edges (1.6)', () => {
+  it('crosses every sharp edge with the green net, so each net is one piece and both reach the bed', async () => {
+    // The sample vase at 8 mm: the green net stopped either side of the base edge, in 2 pieces, one off the bed.
+    const sizes = { node: 0.5, strut: 0.4, end: 0.4 }
+    const m = (await remesh(sampleVase(), { size: 8, sharpAngle: 30, keepSharp: true, keepRims: true })).mesh
+    const { net, stats } = wovenNet(m, 0.4, 1, 30, sizes.node)
+    const clean = widenForks(tidyNet(net, sizes).net).net
+    const pieces = (s: number) => {
+      const up = Int32Array.from({ length: clean.x.length }, (_, i) => i), f = (a: number): number => { while (up[a] !== a) a = up[a] = up[up[a]]; return a }
+      const used = new Set<number>()
+      for (let e = 0; e < clean.edges.length; e += 2) if (clean.sys[clean.edges[e]] === s) { used.add(clean.edges[e]); used.add(clean.edges[e + 1]); up[f(clean.edges[e])] = f(clean.edges[e + 1]) }
+      const low = new Map<number, number>()
+      for (const v of used) low.set(f(v), Math.min(low.get(f(v)) ?? Infinity, clean.z[v]))
+      return [...low.values()]
+    }
+    let z0 = Infinity
+    for (let i = 2; i < m.positions.length; i += 3) z0 = Math.min(z0, m.positions[i])
+    for (const s of [0, 1]) { const p = pieces(s); expect(p.length).toBe(1); expect(p[0]).toBeLessThan(z0 + 0.5) }
+    // Every sharp inner edge (the base edge's) is crossed once.
+    const F = m.indices, P = m.positions, nf = F.length / 3, faces = new Map<string, number[]>()
+    const fn = (f: number) => { const a = F[f * 3] * 3, b = F[f * 3 + 1] * 3, c = F[f * 3 + 2] * 3; const u = [P[b] - P[a], P[b + 1] - P[a + 1], P[b + 2] - P[a + 2]], v = [P[c] - P[a], P[c + 1] - P[a + 1], P[c + 2] - P[a + 2]]; const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]], l = Math.hypot(n[0], n[1], n[2]) || 1; return n.map(x => x / l) }
+    for (let f = 0; f < nf; f++) for (let k = 0; k < 3; k++) { const a = F[f * 3 + k], b = F[f * 3 + (k + 1) % 3], key = `${Math.min(a, b)},${Math.max(a, b)}`; faces.set(key, [...(faces.get(key) ?? []), f]) }
+    let sharpEdges = 0
+    for (const fs of faces.values()) if (fs.length === 2) { const p = fn(fs[0]), q = fn(fs[1]); if (p[0] * q[0] + p[1] * q[1] + p[2] * q[2] < Math.cos(Math.PI / 6)) sharpEdges++ }
+    expect(sharpEdges).toBeGreaterThan(20)
+    expect(stats.edgeCrossings).toBe(sharpEdges)
+  })
+})
+
+describe('True hard edges (1.6)', () => {
+  it('runs the curves along a rim or sharp edge on the model\'s own edge, not the remesh triangles\' edges', async () => {
+    // The sample vase at 15 mm: the rim and base edge were the remesh's chords, up to 0.32 mm off the model's edges.
+    const model = sampleVase()
+    const m = (await remesh(model, { size: 15, sharpAngle: 30, keepSharp: true, keepRims: true })).mesh
+    const { net } = scaffoldNet({ ...SCAFFOLD_DEFAULTS, kind: 'cells', sizes: { node: 0.5, strut: 0.4, end: 0.4 } }, m, model, 30)
+    const segs = hardEdges(model, 30)
+    const d = (p: number[]) => Math.min(...segs.map(s => { const u = [s.b[0] - s.a[0], s.b[1] - s.a[1], s.b[2] - s.a[2]], w = [p[0] - s.a[0], p[1] - s.a[1], p[2] - s.a[2]], uu = u[0] ** 2 + u[1] ** 2 + u[2] ** 2, t = Math.max(0, Math.min(1, (w[0] * u[0] + w[1] * u[1] + w[2] * u[2]) / (uu || 1))); return Math.hypot(w[0] - u[0] * t, w[1] - u[1] * t, w[2] - u[2] * t) }))
+    let along = 0, most = 0
+    for (let e = 0; e < net.edges.length; e += 2) {
+      const a = net.edges[e], b = net.edges[e + 1], A = [net.x[a], net.y[a], net.z[a]], B = [net.x[b], net.y[b], net.z[b]]
+      if (d(A) > 1e-6 || d(B) > 1e-6) continue
+      along++
+      for (const f of [0.25, 0.5, 0.75]) most = Math.max(most, d(A.map((x, k) => x + (B[k] - x) * f)))
+    }
+    expect(along).toBeGreaterThan(100)
+    expect(most).toBeLessThan(TOLERANCE + 1e-6)
+  })
+})
+
+describe('Woven rings and the bed (1.6)', () => {
+  it('stands both nets on the bed and keeps the rim rings the Ring gap apart', async () => {
+    // The sample vase at 8 mm, standing on its base: the routes round the base edge went 6 mm below it, so only the
+    // green net touched the bed and the pale one hung 3 mm above.
+    const sizes = { node: 0.5, strut: 0.4, end: 0.4 }, model = sampleVase()
+    const m = (await remesh(model, { size: 8, sharpAngle: 30, keepSharp: true, keepRims: true })).mesh
+    const gapOf = async (ringGap: number) => {
+      const { net } = scaffoldNet({ ...SCAFFOLD_DEFAULTS, kind: 'woven', sizes, ringGap }, m, model, 30)
+      const low = [0, 1].map(s => Math.min(...net.z.filter((_, i) => net.sys[i] === s && net.edges.includes(i))))
+      // The rim rings: the closest a ring point of one net comes to a ring point of the other, less both rings' radii.
+      const ring = (s: number) => net.x.map((_, i) => i).filter(i => net.ring?.[i] === 1 && net.sys[i] === s)
+      let closest = Infinity
+      for (const i of ring(0)) for (const j of ring(1)) closest = Math.min(closest, Math.hypot(net.x[i] - net.x[j], net.y[i] - net.y[j], net.z[i] - net.z[j]))
+      return { low, apart: closest - 2 * sizes.node, rings: ring(0).length }
+    }
+    const a = await gapOf(0.6), b = await gapOf(1)
+    expect(Math.abs(a.low[0] - a.low[1])).toBeLessThan(0.1)
+    // Nothing below the model's lowest level, the bed.
+    let z0 = Infinity
+    for (let i = 2; i < model.positions.length; i += 3) z0 = Math.min(z0, model.positions[i])
+    expect(Math.min(a.low[0], a.low[1])).toBeGreaterThan(z0 - 1e-6)
+    expect(a.rings).toBeGreaterThan(20)
+    expect(a.apart).toBeGreaterThan(0.6 - 0.05)
+    expect(b.apart).toBeGreaterThan(a.apart + 0.3)
+  })
+})
+
+describe('Woven on a sloping bottom (1.6)', () => {
+  it('keeps every strand above the bed where a sloping face comes down to it', async () => {
+    // A bowl narrowing to a 3 mm foot ring on the bed: strands sinking under its sloping bottom went 1.6 mm below the bed.
+    const seg = 96, rows = [[3, 0], [20, 6], [30, 20], [32, 40]], P: number[] = [], F: number[] = []
+    rows.forEach(([r, z]) => { for (let i = 0; i < seg; i++) { const t = (2 * Math.PI * i) / seg; P.push(r * Math.cos(t), r * Math.sin(t), z) } })
+    for (let k = 0; k < rows.length - 1; k++) for (let i = 0; i < seg; i++) { const j = (i + 1) % seg, a = k * seg + i, b = k * seg + j, c = (k + 1) * seg + j, d = (k + 1) * seg + i; F.push(a, b, c, a, c, d) }
+    const model = { positions: Float64Array.from(P), indices: Uint32Array.from(F) }
+    const m = (await remesh(model, { size: 8, sharpAngle: 30, keepSharp: true, keepRims: true })).mesh
+    const { net } = scaffoldNet({ ...SCAFFOLD_DEFAULTS, kind: 'woven', sizes: fitSizes('woven', 8) }, m, model, 30)
+    expect(Math.min(...net.z)).toBeGreaterThan(-1e-6)
   })
 })

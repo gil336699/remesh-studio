@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.6.0 2026-12-03
+
+**Woven prints as two whole pieces, both on the bed.** Before, the cells' (green) net stopped short of every rim and sharp edge, so each region between two of them was a loose piece, most of them off the bed: 2 on the sample vase at 8 mm, 5 on a cup with a 3 mm wall, 25 on the springpot, and Bambu Studio warned of floating regions. Gil's plan: weave the green across the sharp edges, give each net its own ring at the rims, and follow the model's true edges.
+
+- **The green net crosses sharp edges.** Round the edge's convex side, as a strand round a post: out from its face, across, and in to the cell on the other side, past the pale pipe that stays on the edge, only as far out as it needs to clear that pipe (a cup's 3 mm rim strip: 2.95 mm above the rim at 8 mm, where a first try stood 5.9 mm). Next to a kept edge the green goes over and the pale under, so the green there is one outer layer. Each net is one piece on the sample vase, the DG vase, the cups, an open box and an open lampshade, and in the springpot's curves (its Woven build is over the size limit at 8 and 10 mm).
+- **Rim rings.** Along a rim, the triangles' net ends on an outer ring and the cells' net on an inner one beside it, under a **Rim rings** switch, on by default and shown only on a model with rims. **Ring gap** (0.4 mm to start) is the least gap between a ring and the other colour's pipes beside it; the two rings print about twice that and a strut's thickness apart. **Ring thickness** starts at the Joint thickness. A rim on the bed, such as a lampshade standing on its open end, has its two rings side by side on it.
+- **Both nets on the bed.** Nothing goes below the model's lowest level: in 1.5.5 strands sunk under the base dipped about 3 mm below it, so a print stood on scattered strand tips instead of its base. A face lying flat on the bed now carries the green net alone, flat, as a woven basket's base (a sheet laid on the bed: green cells framed by the pale rim ring); along a sharp edge on the bed the green crosses flat and the pale edge pipe becomes an outer base ring beside it. Under a sloping bottom, such as a bowl on a small foot, strands going down stop at the bed (they went 1.6 mm below it).
+- **True hard edges, in Cells and Woven.** The pipe along a rim or sharp edge follows the model's own edge, traced on the model as opened, within 0.05 mm, with corners only where the model has them. Before, it followed the remesh triangles' edges: a round rim became a polygon, about 0.4 mm off on the sample vase at 15 mm (0.6 mm on the DG vase).
+- **The status says how many pieces**, and whether they all stand on the bed: "Each net is one piece, and both stand on the bed", or how many need supports.
+- With pipes fitted to the cells (0.8 mm and thicker): the sample vase at 6 and 8 mm, a solid cup, an open box and an open lampshade touch nowhere; the cup with a 3 mm wall touches in 18 places, 14 of them on its 3 mm rim strip, and the DG vase in 19, all at its rim. Each net stands on its pipes' round bottoms, a strip about 0.6 mm wide. A strip between two sharp edges narrower than about four pipe widths crowds the pipes.
+- Bambu Studio still warns of floating regions on the sample vase at 8 mm (sliced for an A1 mini, no supports: 5 h 15 min, 27 g): no piece floats, but horizontal spans such as the rim rings start as islands, which print as short bridges.
+- Pattern numbers weave the same away from the edges; next to a kept edge the over and under is now set as above.
+
 ## 1.5.5 2026-12-03
 
 From three QAs of Woven (a maker's print jobs, a first-time user, and the code and claims), and two pictures of hanging strands.

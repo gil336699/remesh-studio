@@ -9,7 +9,8 @@
 import { rhinoPipe, RHINO_PIPE, skinNet, stepFile, type CapType, type QuadNet, type RhinoPipe, type StepStats } from '../../vendor/hippo-pipe/src'
 import type { Net } from './nets'
 
-export type PipeSizes = { node: number; strut: number; end: number }
+// ring: the rim rings' radius (Woven, 1.6), or the joints' when absent.
+export type PipeSizes = { node: number; strut: number; end: number; ring?: number }
 // How the pipes are built: Forks: Rhino (MultiPipe) with its settings and cap.
 export type PipeOptions = { cap: CapType; forks: 'rhino'; rhino: RhinoPipe }
 export type TubePart = { name: string; positions: Float32Array<ArrayBuffer>; indices: Uint32Array<ArrayBuffer> }
@@ -51,6 +52,8 @@ export function netRadii(net: Net, s: PipeSizes): Float64Array {
       for (let i = 1; i + 1 < run.length; i++) r[run[i]] = s.strut + (ra - s.strut) * (1 - ease(at[i] / ta)) + (rb - s.strut) * (1 - ease((L - at[i]) / tb))
     }
   }
+  // A rim ring is one thickness all round.
+  if (net.ring) for (let v = 0; v < n; v++) if (net.ring[v]) r[v] = s.ring ?? s.node
   return r
 }
 
@@ -105,8 +108,10 @@ export function tidyNet(net: Net, s: PipeSizes): { net: Net; joined: number } {
   if (!joined) return { net, joined }
   const sx = new Float64Array(n), sy = new Float64Array(n), sz = new Float64Array(n), cnt = new Int32Array(n)
   for (let v = 0; v < n; v++) { const r = find(v); sx[r] += net.x[v]; sy[r] += net.y[v]; sz[r] += net.z[v]; cnt[r]++ }
-  const id = new Int32Array(n).fill(-1), out: Net = { x: [], y: [], z: [], edges: [], sys: [] }
-  const node = (v: number) => { const r = find(v); if (id[r] < 0) { id[r] = out.x.length; out.x.push(sx[r] / cnt[r]); out.y.push(sy[r] / cnt[r]); out.z.push(sz[r] / cnt[r]); out.sys.push(net.sys[r]) } return id[r] }
+  const ringOf = new Uint8Array(n)
+  if (net.ring) for (let v = 0; v < n; v++) if (net.ring[v]) ringOf[find(v)] = 1
+  const id = new Int32Array(n).fill(-1), out: Net = { x: [], y: [], z: [], edges: [], sys: [], ...(net.ring ? { ring: [] } : {}) }
+  const node = (v: number) => { const r = find(v); if (id[r] < 0) { id[r] = out.x.length; out.x.push(sx[r] / cnt[r]); out.y.push(sy[r] / cnt[r]); out.z.push(sz[r] / cnt[r]); out.sys.push(net.sys[r]); out.ring?.push(ringOf[r]) } return id[r] }
   const seen = new Set<number>()
   for (let e = 0; e < net.edges.length; e += 2) {
     // A dropped stub's segment, from its end.
@@ -131,7 +136,7 @@ const NARROW = (25 * Math.PI) / 180
  * else the pair is split into a Y, a fork a little way out along their middle, so each leaves at a wider angle.
  * MultiPipe builds a cage reaching several radii out round a pair that leave side by side. */
 export function widenForks(net: Net): { net: Net; fixed: number } {
-  const out: Net = { x: net.x.slice(), y: net.y.slice(), z: net.z.slice(), edges: net.edges.slice(), sys: net.sys.slice() }
+  const out: Net = { x: net.x.slice(), y: net.y.slice(), z: net.z.slice(), edges: net.edges.slice(), sys: net.sys.slice(), ...(net.ring ? { ring: net.ring.slice() } : {}) }
   let fixed = 0
   for (let pass = 0; pass < 6; pass++) {
     const adj: number[][] = out.x.map(() => [])
@@ -173,7 +178,7 @@ export function widenForks(net: Net): { net: Net; fixed: number } {
       // Otherwise a Y: the fork a third of the shorter one out, along their middle.
       const mx = a[0] + b[0], my = a[1] + b[1], mz = a[2] + b[2], ml = Math.hypot(mx, my, mz) || 1, d = Math.min(a[3], b[3]) / 3
       const m = out.x.length
-      out.x.push(out.x[v] + (mx / ml) * d); out.y.push(out.y[v] + (my / ml) * d); out.z.push(out.z[v] + (mz / ml) * d); out.sys.push(out.sys[v])
+      out.x.push(out.x[v] + (mx / ml) * d); out.y.push(out.y[v] + (my / ml) * d); out.z.push(out.z[v] + (mz / ml) * d); out.sys.push(out.sys[v]); out.ring?.push(0)
       gone[pi / 2] = 1; gone[pj / 2] = 1
       out.edges.push(v, m, m, wa, m, wb)
       busy[v] = busy[wa] = busy[wb] = 1
@@ -186,8 +191,8 @@ export function widenForks(net: Net): { net: Net; fixed: number } {
     out.edges = kept
   }
   // Points no segment reaches any more (dropped stubs' ends) are left out.
-  const used = new Int32Array(out.x.length).fill(-1), net2: Net = { x: [], y: [], z: [], edges: [], sys: [] }
-  for (const v of out.edges) if (used[v] < 0) { used[v] = net2.x.length; net2.x.push(out.x[v]); net2.y.push(out.y[v]); net2.z.push(out.z[v]); net2.sys.push(out.sys[v]) }
+  const used = new Int32Array(out.x.length).fill(-1), net2: Net = { x: [], y: [], z: [], edges: [], sys: [], ...(out.ring ? { ring: [] } : {}) }
+  for (const v of out.edges) if (used[v] < 0) { used[v] = net2.x.length; net2.x.push(out.x[v]); net2.y.push(out.y[v]); net2.z.push(out.z[v]); net2.sys.push(out.sys[v]); net2.ring?.push(out.ring![v]) }
   net2.edges = out.edges.map(v => used[v])
   return { net: net2, fixed }
 }

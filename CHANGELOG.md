@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.4 2026-12-04
+
+- **A woven base weaves like the walls.** In 1.6.2 and 1.6.3 the pale (triangles') net lay flat on the bed across a woven base, with only the green rising and dipping, so the base read as a flat pale grid. Now the base is woven round a surface raised by the Weave depth, as every other face is round its own: both nets' points sit up off the bed, and at each crossing the strand going down just reaches the bed and the other rises. Both nets still stand on the bed, at their down crossings and the base ring.
+- Beside the base's edge the green points sit at least 1.4 gaps up and the green crosses the edge half a gap up, so the green clears the pale strands coming down to the bed there and its strand across the edge folds gently enough for the clean-up to keep it.
+- With pipes fitted to the cells, the sample vase at 6 and 8 mm and solid cups at 6 and 7 mm touch nowhere (1.6.3 touched in 1 place on the sample vase at 8 mm), each net is one piece on the bed, and the closest gap on the sample vase at 8 mm with 0.8 mm pipes is 0.35 mm (0.28 mm in 1.6.3).
+
 ## 1.6.3 2026-12-04
 
 - **A woven base's green net reaches the bed.** On a woven base the green comes down to the bed only where it passes under, at single points, and the smoothing rounded those dips off: in the exported STL the green's lowest point was 0.29 mm above the pale's (with 0.8 mm pipes), so it would start in mid-air on a 0.2 mm first layer. There it now dips a pipe's radius below the bed line, and both nets' lowest points are level (0.07 mm apart).

@@ -19,6 +19,10 @@ export type Net = { x: number[]; y: number[]; z: number[]; edges: number[]; sys:
 const PEAK = (60 * Math.PI) / 180
 // How far below the bed line a woven base's green goes where it passes under, in pipe radii (see wovenNet).
 const SAG = 1
+// On a woven base, a green point beside the base's edge sits at least BASE_GREEN gaps up, clear of the pale strands
+// coming down to the bed beside it, and the green crosses the edge EDGE_GREEN gaps up, so its strand from that point
+// across the edge folds no sharper than the clean-up allows. Measured on the sample vase and solid cups at 6 to 8 mm.
+const BASE_GREEN = 1.4, EDGE_GREEN = 0.5
 
 /** The cells' walls: every side of every cell, once, each shared wall one segment. */
 export function cellsNet(c: Cells): Net {
@@ -93,7 +97,10 @@ export function wovenNet(m: Mesh, depth: number, seed: number, sharpAngle: numbe
   const add = (x: number, y: number, z: number, s: number) => { net.x.push(x); net.y.push(y); net.z.push(z); net.sys.push(s); net.ring?.push(0); return net.x.length - 1 }
   const vert = new Int32Array(nv).fill(-1), mid = new Int32Array(nf).fill(-1)
   const centre = (f: number): number[] => [0, 1, 2].map(k => (P[F[f * 3] * 3 + k] + P[F[f * 3 + 1] * 3 + k] + P[F[f * 3 + 2] * 3 + k]) / 3)
-  const A = (v: number) => (vert[v] >= 0 ? vert[v] : (vert[v] = add(P[v * 3], P[v * 3 + 1], P[v * 3 + 2], 0)))
+  // baseLift[v]: 1 for a point inside a woven base (every face round it lying on the bed, none on a kept edge). A base
+  // is woven as any face is, round the surface raised by the depth h, so its strands going down just reach the bed.
+  const baseLift = new Uint8Array(nv)
+  const A = (v: number) => (vert[v] >= 0 ? vert[v] : (vert[v] = add(P[v * 3], P[v * 3 + 1], P[v * 3 + 2] + baseLift[v] * h, 0)))
   // The bed: the mesh's lowest level. No curve goes below it, so the piece stands on it; edges within 0.5 mm of it lie
   // on it. below(p, d): how far from p along d before it, or no limit going up.
   let z0 = Infinity
@@ -137,9 +144,10 @@ export function wovenNet(m: Mesh, depth: number, seed: number, sharpAngle: numbe
       const t = Math.min(0.5, (2.5 * radius - dc) / (H - dc))
       for (let j = 0; j < 3; j++) c[j] += (po[j] - c[j]) * t
     }
-    // On a woven base the green points are lifted off the bed by the gap, clear of the pale strands lying flat on it
-    // beside them; the green comes down to the bed where its strands pass under, and across the base's edge.
-    if (bedFace(f) && !bedFlat(f)) c[2] += gap
+    // On a woven base the green points sit on the raised surface, as the pale points do (baseLift). It comes down to the
+    // bed at the base's edge, whose points stay on it: a green point beside the edge raised the whole depth folded its
+    // strand across the edge sharper than 45°, and the clean-up cut it.
+    if (bedFace(f) && !bedFlat(f)) c[2] += Math.max(BASE_GREEN * gap, (h * (baseLift[F[f * 3]] + baseLift[F[f * 3 + 1]] + baseLift[F[f * 3 + 2]])) / 3)
     return (mid[f] = add(c[0], c[1], c[2], 1))
   }
   const rng = new Rng(seed)
@@ -234,6 +242,14 @@ export function wovenNet(m: Mesh, depth: number, seed: number, sharpAngle: numbe
   // Points on a sharp edge lying on the bed, where the pale pipe becomes the outer base ring.
   const bedV = new Uint8Array(nv)
   for (const [e, fs] of faces) { const a = Math.floor(e / nv), b = e % nv; if (fs.length === 2 && sharp(fs[0], fs[1]) && onBed(a) && onBed(b)) bedV[a] = bedV[b] = 1 }
+  {
+    const inBase = new Uint8Array(nv).fill(1), touched = new Uint8Array(nv)
+    for (let f = 0; f < nf; f++) {
+      const woven = bedFace(f) && !bedFlat(f)
+      for (let k = 0; k < 3; k++) { const v = F[f * 3 + k]; touched[v] = 1; if (!woven) inBase[v] = 0 }
+    }
+    for (let v = 0; v < nv; v++) baseLift[v] = touched[v] && inBase[v] && !keptV[v] ? 1 : 0
+  }
   const partner = new Map<number, number>()
   for (const e of [...faces.keys()].sort((p, q) => p - q)) {
     const a = Math.floor(e / nv), b = e % nv, fs = faces.get(e)!
@@ -257,8 +273,8 @@ export function wovenNet(m: Mesh, depth: number, seed: number, sharpAngle: numbe
       }
       continue
     }
-    // A face lying on the bed is woven too, its strand going down flat on the bed and its partner rising twice the depth
-    // (the bed rule below), where there is room above it. Where a floor sits just above, as in a cup with a 3 mm floor,
+    // A face lying on the bed is woven as the walls are, round the surface raised by the depth (baseLift): the strand
+    // going down reaches the bed, its partner rises twice the depth, where there is room above it. Where a floor sits just above, as in a cup with a 3 mm floor,
     // there isn't: the face carries the green net alone, flat, and the pale strand goes (its pale points too, unless
     // used elsewhere).
     if (bedFace(fs[0]) && bedFace(fs[1])) {
@@ -278,6 +294,7 @@ export function wovenNet(m: Mesh, depth: number, seed: number, sharpAngle: numbe
     const t0 = keptV[a] ? Math.max(0.2, off) : 0.2, t1 = keptV[b] ? Math.min(0.8, 1 - off) : 0.8
     const tc = Math.min(Math.max(t0, t1), Math.max(Math.min(t0, t1), den > 1e-12 * uu * vv ? (uv * dot(v, w) - vv * dot(u, w)) / den : 0.5))
     const pc = lerp(pa, pb, tc)
+    pc[2] += h * (baseLift[a] + (baseLift[b] - baseLift[a]) * tc)
     const nAt = (t: number) => { const n = lerp([N[a * 3], N[a * 3 + 1], N[a * 3 + 2]], [N[b * 3], N[b * 3 + 1], N[b * 3 + 2]], t); const l = Math.hypot(n[0], n[1], n[2]) || 1; return [n[0] / l, n[1] / l, n[2] / l] }
     if (atSharp) {
       // The green strand across a sharp edge, centre to centre, round the outside of the corner. It wraps round the edge in
@@ -291,11 +308,11 @@ export function wovenNet(m: Mesh, depth: number, seed: number, sharpAngle: numbe
       // third of a triangle from the edge.
       const n1 = fn(fs[0]), n2 = fn(fs[1])
       if (onBed(a) && onBed(b)) {
-        // An edge on the bed: nothing can pass outside it (that is under the bed) nor fold back. The green crosses flat,
-        // at the edge itself, and the pale edge pipe becomes the outer base ring, moved out along the bed by the two
+        // An edge on the bed: nothing can pass outside it (that is under the bed) nor fold back. The green crosses just
+        // above the edge (EDGE_GREEN), and the pale edge pipe becomes the outer base ring, moved out along the bed by the two
         // pipes and the gap (offsetRings, edges.ts), so both stand on the bed side by side.
         const ja = B(fs[0]), jb = B(fs[1])
-        strand(ja, jb, pc, [0, 0, 0], 1)
+        strand(ja, jb, pc, [0, 0, EDGE_GREEN * gap], 1)
         net.ring![A(a)] = net.ring![A(b)] = 2
         edgeCrossings++
         continue
@@ -360,12 +377,13 @@ export function wovenNet(m: Mesh, depth: number, seed: number, sharpAngle: numbe
     if (rin < h || rout < want) thin++
     else if (hin < h || hout < h) capped++
     const l0 = over > 0 ? hout : -hin
-    // On a woven base the green comes down to the bed only where it passes under, at single points the smoothing rounds
-    // off (0.3 mm short of the bed with 0.8 mm pipes); there it goes SAG radii below the bed line (1: 0.29 → 0), so its pipe reaches
-    // the bed as the pale pipes lying on it do.
-    const greenDown = bedFace(fs[0]) && bedFace(fs[1]) && (over > 0 ? -nc[2] * -hin : nc[2] * hout) <= 1e-9 && Math.abs(over > 0 ? hin : hout) < 1e-9
-    const l1 = (over > 0 ? -hin : hout) + (greenDown ? (nc[2] < 0 ? 1 : -1) * SAG * radius : 0)
-    const p0 = strand(ia, ib, pc, [nc[0] * l0, nc[1] * l0, nc[2] * l0], 0)
+    // On a woven base each net comes down to the bed only where it passes under, at single points the smoothing rounds
+    // off (0.3 mm short of the bed with 0.8 mm pipes); there it goes SAG radii below the bed line (1: 0.29 → 0), so its
+    // pipe reaches the bed as the base ring lying on it does.
+    const onBase = bedFace(fs[0]) && bedFace(fs[1])
+    const sag = (l: number) => (onBase && pc[2] + nc[2] * l - z0 < 1e-6 ? l + Math.sign(l) * SAG * radius : l)
+    const l1 = sag(over > 0 ? -hin : hout), l0s = sag(l0)
+    const p0 = strand(ia, ib, pc, [nc[0] * l0s, nc[1] * l0s, nc[2] * l0s], 0)
     // The dual strand: centre, crossing, centre, passing the other way at the same point.
     const p1 = strand(ja, jb, pc, [nc[0] * l1, nc[1] * l1, nc[2] * l1], 1)
     partner.set(p1, p0)

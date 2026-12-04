@@ -59,7 +59,7 @@ The app asks before opening another model would discard a remesh you haven't exp
 
 ## Scaffold
 
-The **Scaffold** tab builds smooth, round pipes along curves taken from the mesh, for a lattice to print or bring into CAD. The pipes are made by hippo-pipe's MultiPipe, the engine Vessel Studio 3D uses too, which builds them the way Rhino's MultiPipe (the Grasshopper component) does: an all-quad SubD net round the curves, smoothed into closed pipes, joined softly where they meet. It is not Rhino's code: its rules were worked out by running Rhino's and comparing, and it builds Rhino's own net, point for point, in almost every case tested (99.98 % of the points of 49 grown networks). It is used from hippo-pipe's repository as a git submodule, pinned to a release (v1.0.0); an update there comes here when the pin is moved (see Development). Only these smooth pipes are made, no voxel tubes.
+The **Scaffold** tab builds smooth, round pipes along curves taken from the mesh, for a lattice to print or bring into CAD. The pipes are made by hippo-pipe's MultiPipe, the engine Vessel Studio 3D uses too, which builds them the way Rhino's MultiPipe (the Grasshopper component) does: an all-quad SubD net round the curves, smoothed into closed pipes, joined softly where they meet. It is not Rhino's code: its rules were worked out by running Rhino's and comparing, and it builds Rhino's own net, point for point, in almost every case tested (99.98 % of the points of 49 grown networks). It is used from hippo-pipe's repository as a git submodule, pinned to a release (v1.1.0); an update there comes here when the pin is moved (see Development). Only these smooth pipes are made, no voxel tubes.
 
 | Scaffold type | What the pipes follow |
 | --- | --- |

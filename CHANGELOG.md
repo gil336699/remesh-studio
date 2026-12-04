@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.1 2026-12-03
+
+- **The pipes come from hippo-pipe 1.1.0**, which builds crowded joints closer to Rhino's MultiPipe: hull corners closer than ρ stay apart where fusing them would leave a pipe's mouth fewer than 4 points, as Rhino does, and a pipe's first ring is joined to its mouth at Rhino's turn (random forks against Rhino: 539 → 581 of 600 exactly).
+- What you'll see: very little. Cells on a cup at 7 mm are unchanged; Woven has 198 more quads of 361,116, with the same 18 touching places and reach; Inside lattices in a 40 × 30 × 20 mm box change by 2 to 14 quads and still stay entirely inside it. Every scaffold is closed, as before.
+
 ## 1.6.0 2026-12-03
 
 **Woven prints as two whole pieces, both on the bed.** Before, the cells' (green) net stopped short of every rim and sharp edge, so each region between two of them was a loose piece, most of them off the bed: 2 on the sample vase at 8 mm, 5 on a cup with a 3 mm wall, 25 on the springpot, and Bambu Studio warned of floating regions. Gil's plan: weave the green across the sharp edges, give each net its own ring at the rims, and follow the model's true edges.

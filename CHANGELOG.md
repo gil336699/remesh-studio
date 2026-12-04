@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.5.4 2026-12-03
+## 1.5.5 2026-12-03
 
 From three QAs of Woven (a maker's print jobs, a first-time user, and the code and claims), and two pictures of hanging strands.
 
@@ -11,7 +11,15 @@ From three QAs of Woven (a maker's print jobs, a first-time user, and the code a
 - **Pipes thick enough to print.** Fit to the cells keeps struts at least 0.8 mm thick, two lines of a 0.4 mm nozzle, where the cells are big enough for it (0.5 mm before at 4 mm cells). The thicknesses follow the cells as they change, until you set one, so the sliders always show what a build makes; before, they were fitted on the first build only, after showing other values.
 - **Weave depth stops at 60 %.** Past that the strands would fold too sharply, so the top of the slider made almost no difference (at 100 %, 6.95 mm apart instead of 10.2).
 - **Clearer Scaffold tab.** A key for Woven's two colours. STEP greyed out, with the reason, when it would be too large, instead of failing. An STL over 50 MB is flagged as large. The stale message says the faded pipes are the last build. "Building the pipes…" once a cells' own remesh is done. The view's mode buttons are greyed out while the pipes show. On a phone, the view scrolls back into sight after a build. Discarding a model mentions an unexported scaffold. The Pipes note is in plain words, with the MultiPipe credit in its tooltip.
+- Built on 1.5.4's hippo-pipe engine; none of these numbers depend on it (they are measured on the curves before MultiPipe).
 - Still to come, as a new feature: a base ring and fusing the two nets so a woven piece stands and prints as one part (the maker's review found up to 23 loose pieces, most off the bed), and a lighter mesh for FDM.
+
+## 1.5.4 2026-12-03
+
+- **The pipes come from [hippo-pipe](https://github.com/gil336699/hippo-pipe) v1.0.0**, MultiPipe's own repository: the engine moved out of Vessel Studio 3D so both apps share it. Its rules were worked out by running Rhino's MultiPipe and comparing, and it builds Rhino's own net, point for point, in almost every case tested (99.98 % of the points of 49 grown networks).
+- It brings MultiPipe's changes since Vessel Studio 3D 1.21.1: the close corners of a crowded joint are fused in the order Rhino fuses them, and a joint's points may reach 12 times its radius, as far as Rhino's own joints reach (it was 9; 1.5.1 called that 6 times, loosely).
+- What you'll see: almost nothing. Cells on a cup at 7 mm are unchanged; Woven has 4 more quads of 376,034 and strays at most 2.03 pipe radii from its curves (1.97); Inside lattices in a 40 × 30 × 20 mm box change by a few quads and still stay entirely inside it.
+- Building from source: the submodule is now `vendor/hippo-pipe`. In an existing clone, after pulling, run `git submodule sync` and `git submodule update --init`.
 
 ## 1.5.3 2026-12-03
 

@@ -74,7 +74,7 @@ export function ScaffoldPanel({ s, set, scale, sizeRange, remeshSize, closed, re
     </section>
     <section>
       <h2>Pipes</h2>
-      <p className="hint" data-tip="Built by Vessel Studio 3D’s MultiPipe, which makes them the way Rhino’s MultiPipe does.">Smooth, round pipes along every line, blended where they meet.</p>
+      <p className="hint" data-tip="Built by hippo-pipe’s MultiPipe (shared with Vessel Studio 3D), which makes them the way Rhino’s MultiPipe does.">Smooth, round pipes along every line, blended where they meet.</p>
       <Slider label="Joint thickness" value={2 * s.sizes.node} min={0.1} max={top} step={0.1} digits={1} unit="mm" disabled={busy}
         tip="How thick the pipes are where three or more meet." onChange={v => setThick('node', v)} />
       <Slider label="Strut thickness" value={2 * s.sizes.strut} min={0.1} max={top} step={0.1} digits={1} unit="mm" disabled={busy}

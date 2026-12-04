@@ -6,7 +6,7 @@ import { Inside, scatterSeeds } from './inside'
 import { cellsNet, graphNet, wovenNet, type Net } from './nets'
 import { netsTouch, pipeNets, type PipeSizes } from './tubes'
 import { voronoiGraph } from './voronoi'
-import { limitPositions, type QuadNet } from '../../vendor/vessel-studio-3d/src/lib/subd'
+import { limitPositions, type QuadNet } from '../../vendor/hippo-pipe/src'
 
 export type ScaffoldKind = 'cells' | 'woven' | 'inside'
 export type ScaffoldSettings = {

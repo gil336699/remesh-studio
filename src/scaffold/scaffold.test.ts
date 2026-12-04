@@ -162,10 +162,11 @@ describe('Scaffold fixes after the 1.4 QA', () => {
     expect(tubeMeshes(b.nets, 2, 1).levels).toBe(1)
   })
 
-  it('hippo-pipe’s MultiPipe builds as it did when the pin was set (v1.1.0): a change shows on a pin move', () => {
+  it('hippo-pipe’s MultiPipe builds as it did when the pin was set (v1.2.0): a change shows on a pin move', () => {
     // An uneven 5-way joint and a small Inside lattice, whose numbers moved from Vessel Studio 3D 1.20.2 (60,550.3 and 9,878) to
     // 1.20.3 (60,591.1 and 9,894), and to 1.21.1; hippo-pipe v1.0.0 (the engine moved out of Vessel Studio 3D) built the same, and 10,432 in the lattice from Remesh 1.5.5, whose clean-up bridges hairpins. hippo-pipe v1.1.0 joins a mouth to
     // its first ring at Rhino's turn and keeps close corners apart where a pipe would be left too few sides: 56,061.7 → 56,383.5 and 10,432 → 10,430.
+    // hippo-pipe v1.2.0 joins bands at Rhino's turns: the same numbers (the joint has no tube between two nodes), though 1,133 of the lattice's quads join differently.
     // When a pin move changes them, look at the scaffolds, then update these numbers with the new pin.
     const net = { x: [0], y: [0], z: [0], edges: [] as number[], sys: [0] }
     for (const a of [[10, 0, 0], [-2, 9, 1], [-3, -4, 8], [-4, -5, -7], [1, 3, -9]]) { net.x.push(a[0]); net.y.push(a[1]); net.z.push(a[2]); net.sys.push(0); net.edges.push(0, net.x.length - 1) }

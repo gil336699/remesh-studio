@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.5 2026-12-04
+
+- **Pipes between two joints are joined round as Rhino joins them.** The Scaffold's pipes now come from hippo-pipe 1.2.0, which joins each pipe's rings at the turn Rhino's MultiPipe takes: the one with the least total distance between the points it joins. The turn with the least total angle, used before, agrees almost everywhere but not where a pipe's ring sits about 45° off a joint, and a box lattice is almost all pipes between two joints: in the Inside lattice of a 40 × 30 × 20 mm box, 1,133 of its 10,430 quads now join differently. Every point stays where it was, and the pipes are no more twisted (the quads' total size is the same to 0.01 %; the most stretched is a little less so). Against Rhino, hippo-pipe's grown networks now match 99.89 % of faces (99.71 % before).
+
 ## 1.6.4 2026-12-04
 
 - **A woven base weaves like the walls.** In 1.6.2 and 1.6.3 the pale (triangles') net lay flat on the bed across a woven base, with only the green rising and dipping, so the base read as a flat pale grid. Now the base is woven round a surface raised by the Weave depth, as every other face is round its own: both nets' points sit up off the bed, and at each crossing the strand going down just reaches the bed and the other rises. Both nets still stand on the bed, at their down crossings and the base ring.

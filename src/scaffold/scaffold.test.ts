@@ -317,7 +317,9 @@ describe('True hard edges (1.6)', () => {
       for (const f of [0.25, 0.5, 0.75]) most = Math.max(most, d(A.map((x, k) => x + (B[k] - x) * f)))
     }
     expect(along).toBeGreaterThan(100)
-    expect(most).toBeLessThan(TOLERANCE + 1e-6)
+    // Within the tolerance, or a little more where a pipe is wider than the model's own points are apart (1.6.1: no
+    // traced piece is shorter than a pipe's width, which made creases beside joints).
+    expect(most).toBeLessThan(TOLERANCE + 0.01)
   })
 })
 
@@ -358,5 +360,31 @@ describe('Woven on a sloping bottom (1.6)', () => {
     const m = (await remesh(model, { size: 8, sharpAngle: 30, keepSharp: true, keepRims: true })).mesh
     const { net } = scaffoldNet({ ...SCAFFOLD_DEFAULTS, kind: 'woven', sizes: fitSizes('woven', 8) }, m, model, 30)
     expect(Math.min(...net.z)).toBeGreaterThan(-1e-6)
+  })
+})
+
+describe('Cells on a very coarse remesh (1.6.1)', () => {
+  it('leaves no wall hanging where the cells stop at a fold of the remesh', async () => {
+    // The sample vase at 31.8 mm: its folds became sharp edges, and 9 cell walls stopped there, round ends pushing into
+    // the pipes beside them.
+    const model = sampleVase(), m = (await remesh(model, { size: 31.8, sharpAngle: 30, keepSharp: true, keepRims: true })).mesh
+    const b = buildScaffold({ ...SCAFFOLD_DEFAULTS, kind: 'cells', sizes: fitSizes('cells', 31.8) }, m, model, 30)
+    expect(b.stats.ends).toBe(0)
+    expect(b.stats.pieces).toEqual([1])
+  })
+})
+
+describe('A woven base (1.6.1)', () => {
+  it('weaves both nets into a base on the bed where there is room above it, and both stand on it', async () => {
+    // The sample vase's base, one sheet: in 1.6.0 it carried the green net alone.
+    const sizes = { node: 0.4, strut: 0.4, end: 0.4 }, model = sampleVase()
+    const m = (await remesh(model, { size: 8, sharpAngle: 30, keepSharp: true, keepRims: true })).mesh
+    const b = buildScaffold({ ...SCAFFOLD_DEFAULTS, kind: 'woven', sizes }, m, model, 30)
+    const c = (b.nets as { curves?: ReturnType<typeof scaffoldNet>['net'] }).curves!
+    const onBase = (s: number) => { let n = 0; for (let e = 0; e < c.edges.length; e += 2) { const a = c.edges[e], d = c.edges[e + 1]; if (c.sys[a] === s && c.z[a] < 0.5 && c.z[d] < 0.5 && Math.hypot(c.x[a], c.y[a]) < 25) n++ } return n }
+    expect(onBase(0)).toBeGreaterThan(100)
+    expect(b.stats.pieces).toEqual([1, 1])
+    expect(b.stats.floating).toBe(0)
+    expect(b.stats.touching).toBe(0)
   })
 })

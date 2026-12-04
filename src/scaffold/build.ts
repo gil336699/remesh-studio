@@ -54,9 +54,9 @@ export function netCounts(net: Net): { nodes: number; ends: number; struts: numb
  * solid: the model, which Inside fills. sharpAngle: the cells' sharp edges, or null for none. */
 export function scaffoldNet(s: ScaffoldSettings, surface: Mesh, solid: Mesh, sharpAngle: number | null): { net: Net; stats: ScaffoldStats } {
   // Rims and sharp edges follow the model's own edges, spaced half a mean edge apart (about a third of a cell).
-  const trueEdges = (net: Net) => traceEdges(net, surface, solid, sharpAngle, 0.5 * meanEdge(surface)).net
+  const trueEdges = (net: Net) => traceEdges(net, surface, solid, sharpAngle, 0.5 * meanEdge(surface), 2 * Math.max(s.sizes.node, s.sizes.strut, s.sizes.end)).net
   if (s.kind === 'cells') {
-    const net = trueEdges(cellsNet(makeCells(surface, sharpAngle)))
+    const net = trueEdges(trimStubs(cellsNet(makeCells(surface, sharpAngle))))
     return { net, stats: { ...netCounts(net), crossings: 0, dropped: 0 } }
   }
   if (s.kind === 'woven') {
@@ -157,5 +157,29 @@ export function piecesOf(net: Net): { pieces: number[]; floating: number } {
   let floating = 0
   for (const o of low.values()) { pieces[o.sys ? 1 : 0]++; if (o.z > z0 + 0.5) floating++ }
   return { pieces: pieces[1] ? pieces : [pieces[0]], floating }
+}
+
+/** The net without hanging walls: a run of segments from an open end back to the joint it hangs from goes. On a very
+ * coarse remesh, whose folds become sharp edges, some cells' walls stop at such an edge with nothing to meet (9 on the
+ * sample vase at 31.8 mm); their round ends hold nothing up and push into the pipe beside them. */
+export function trimStubs(net: Net): Net {
+  const deg = new Int32Array(net.x.length), at: number[][] = net.x.map(() => [])
+  for (let e = 0; e < net.edges.length; e += 2) { const a = net.edges[e], b = net.edges[e + 1]; deg[a]++; deg[b]++; at[a].push(e); at[b].push(e) }
+  const gone = new Uint8Array(net.edges.length / 2), todo: number[] = []
+  for (let v = 0; v < deg.length; v++) if (deg[v] === 1) todo.push(v)
+  while (todo.length) {
+    const v = todo.pop()!
+    if (deg[v] !== 1) continue
+    const e = at[v].find(k => !gone[k / 2])
+    if (e === undefined) continue
+    gone[e / 2] = 1
+    const w = net.edges[e] === v ? net.edges[e + 1] : net.edges[e]
+    deg[v]--; deg[w]--
+    if (deg[w] === 1) todo.push(w)
+  }
+  if (!gone.some(g => g)) return net
+  const edges: number[] = []
+  for (let e = 0; e < net.edges.length; e += 2) if (!gone[e / 2]) edges.push(net.edges[e], net.edges[e + 1])
+  return { ...net, edges }
 }
 

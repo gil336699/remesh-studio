@@ -135,6 +135,9 @@ export function wovenNet(m: Mesh, depth: number, seed: number, sharpAngle: numbe
       const t = Math.min(0.5, (2.5 * radius - dc) / (H - dc))
       for (let j = 0; j < 3; j++) c[j] += (po[j] - c[j]) * t
     }
+    // On a woven base the green points are lifted off the bed by the gap, clear of the pale strands lying flat on it
+    // beside them; the green comes down to the bed where its strands pass under, and across the base's edge.
+    if (bedFace(f) && !bedFlat(f)) c[2] += gap
     return (mid[f] = add(c[0], c[1], c[2], 1))
   }
   const rng = new Rng(seed)
@@ -195,6 +198,34 @@ export function wovenNet(m: Mesh, depth: number, seed: number, sharpAngle: numbe
     return lo
   }
   let crossings = 0, thin = 0, capped = 0, wallBound = 0, edgeCrossings = 0
+  // Each connected region of faces lying on the bed is woven with both nets, or, where most of it has a floor just above
+  // (a face turned against it nearer than a weave needs, as a cup's 3 mm floor) or it reaches a rim, carries the green
+  // net alone, flat. One
+  // choice for the whole region: deciding face by face left pale islands under a floor.
+  const flatOf = new Int8Array(nf).fill(-1)
+  const bedFlat = (f0: number): boolean => {
+    if (flatOf[f0] >= 0) return flatOf[f0] === 1
+    const region: number[] = [], seen = new Set([f0]), todo = [f0]
+    while (todo.length) {
+      const f = todo.pop()!
+      region.push(f)
+      for (let k = 0; k < 3; k++) {
+        const a = F[f * 3 + k], b = F[f * 3 + (k + 1) % 3]
+        for (const g of faces.get(key(a, b)) ?? []) if (!seen.has(g) && bedFace(g)) { seen.add(g); todo.push(g) }
+      }
+    }
+    let under = 0
+    for (const f of region) {
+      const n = fn(f), c = centre(f), dir = n[2] > 0 ? 1 : -1
+      const above = grid.nearestWhere([c[0], c[1], c[2]], g => facing(g, c, n, dir, -0.5), 4 * h + gap)
+      if (above.face >= 0 && (above.distance - gap) / 2 < Math.max(gap, h)) under++
+    }
+    // A region reaching a rim (a sheet laid on the bed) stays green alone, flat: its rim rings would lie in its plane.
+    const rimmed = region.some(f => [0, 1, 2].some(k => (faces.get(key(F[f * 3 + k], F[f * 3 + (k + 1) % 3]))?.length ?? 0) === 1))
+    const flat = rimmed || under > region.length / 2 ? 1 : 0
+    for (const f of region) flatOf[f] = flat
+    return flat === 1
+  }
   // Points on a kept edge (a rim or a sharp edge), where the pale pipe along the edge passes.
   const keptV = new Uint8Array(nv)
   for (const [e, fs] of faces) if (fs.length !== 2 || sharp(fs[0], fs[1])) { keptV[Math.floor(e / nv)] = 1; keptV[e % nv] = 1 }
@@ -224,9 +255,13 @@ export function wovenNet(m: Mesh, depth: number, seed: number, sharpAngle: numbe
       }
       continue
     }
-    // A face lying on the bed carries the green net alone, flat: there is no room to weave two nets, down being the bed.
-    // Between two such faces the green crosses flat and the pale strand goes; their pale points go too, unless used.
-    if (bedFace(fs[0]) && bedFace(fs[1])) { strand(B(fs[0]), B(fs[1]), lerp(pa, pb, 0.5), [0, 0, 0], 1); continue }
+    // A face lying on the bed is woven too, its strand going down flat on the bed and its partner rising twice the depth
+    // (the bed rule below), where there is room above it. Where a floor sits just above, as in a cup with a 3 mm floor,
+    // there isn't: the face carries the green net alone, flat, and the pale strand goes (its pale points too, unless
+    // used elsewhere).
+    if (bedFace(fs[0]) && bedFace(fs[1])) {
+      if (bedFlat(fs[0])) { strand(B(fs[0]), B(fs[1]), lerp(pa, pb, 0.5), [0, 0, 0], 1); continue }
+    }
     const atSharp = sharp(fs[0], fs[1])
     if (atSharp) net.edges.push(A(a), A(b))
     if (atSharp && !crossSharp) continue

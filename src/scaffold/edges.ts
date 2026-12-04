@@ -93,11 +93,11 @@ export type Traced = { net: Net; moved: number; traced: number; farthest: number
  * model as opened and edited; spacing: about the curves' spacing, mm (half a mean edge). A point is on a hard edge when
  * it lies on one of the surface's (within a millionth of the model's size); it moves to the nearest point of the
  * model's hard edges, if one lies within half the spacing. A traced path keeps the model's points it needs to stay within
- * TOLERANCE of the model's edge, and its corners. A segment along a hard edge (both ends and its middle on one) is
+ * TOLERANCE of the model's edge, and its corners, but none nearer the one before, or the end, than minSegment. A segment along a hard edge (both ends and its middle on one) is
  * replaced by the model's edge path between its ends, found by a shortest-path walk over the model's hard edges.
  * farthest: the largest distance a point moved, mm.
  */
-export function traceEdges(net: Net, surface: Mesh, model: Mesh, sharpAngle: number | null, spacing: number): Traced {
+export function traceEdges(net: Net, surface: Mesh, model: Mesh, sharpAngle: number | null, spacing: number, minSegment = 0): Traced {
   const mine = hardEdges(surface, sharpAngle), theirs = hardEdges(model, sharpAngle)
   if (!mine.length || !theirs.length || surface === model) return { net, moved: 0, traced: 0, farthest: 0 }
   let span = 0
@@ -164,7 +164,13 @@ export function traceEdges(net: Net, surface: Mesh, model: Mesh, sharpAngle: num
     }
     let i = 0
     for (let j = 1; j < path.length; j++) if (keep[j]) { dp(i, j); i = j }
-    return path.filter((_, k) => keep[k])
+    const kept = path.filter((_, k) => keep[k])
+    // No piece shorter than minSegment (a pipe's width): beside a joint MultiPipe creases such a piece into a pinch with
+    // spikes, so a point that close to the one before or to the end goes, corner or not.
+    const out = [kept[0]]
+    for (let i = 1; i < kept.length - 1; i++) if (len(sub(kept[i], out[out.length - 1])) >= minSegment && len(sub(kept[i], kept[kept.length - 1])) >= minSegment) out.push(kept[i])
+    out.push(kept[kept.length - 1])
+    return out
   }
   for (let e = 0; e < net.edges.length; e += 2) {
     const a = net.edges[e], b = net.edges[e + 1], A = proj.get(a), B = proj.get(b)

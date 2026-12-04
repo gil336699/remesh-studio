@@ -4,7 +4,7 @@ import { edgeUse } from '../mesh/meshCheck'
 import { remesh } from '../mesh/remesh'
 import { cadCup, openSquareSheet, sampleVase } from '../mesh/samples'
 import type { Mesh } from '../mesh/types'
-import { buildScaffold, netCounts, SCAFFOLD_DEFAULTS } from './build'
+import { buildScaffold, fitSizes, netCounts, SCAFFOLD_DEFAULTS } from './build'
 import { Inside } from './inside'
 import { cellsNet, wovenNet } from './nets'
 import { netRadii, netsTouch, pipeNets, PIPE, tidyNet, tubeMeshes, tubeStep, widenForks } from './tubes'
@@ -31,24 +31,32 @@ describe('Scaffold curves', () => {
     expect(netCounts(net).nodes).toBeGreaterThan(m.indices.length / 3 * 0.9)
   })
 
-  it('Woven: every inner edge crosses its dual once, one strand over and one under, twice the depth apart', () => {
+  it('Woven: every inner edge crosses its dual once, one strand over and one under, twice the depth apart, but for corner stubs', () => {
     const sheet = openSquareSheet(40, 8)
     const nf = sheet.indices.length / 3
     const { net, stats } = wovenNet(sheet, 0.3, 4)
     const edges = new Set<number>(), nv = sheet.positions.length / 3, uses = new Map<number, number>()
     for (let f = 0; f < nf; f++) for (let k = 0; k < 3; k++) { const a = sheet.indices[f * 3 + k], b = sheet.indices[f * 3 + (k + 1) % 3], key = Math.min(a, b) * nv + Math.max(a, b); edges.add(key); uses.set(key, (uses.get(key) ?? 0) + 1) }
     const inner = [...uses.values()].filter(u => u === 2).length
-    expect(stats.crossings).toBe(inner)
     // The sheet lies in z = 0: each crossing's two peaks sit at ±depth × edge, one over and one under.
     const h = 0.3 * stats.edge
     let over = 0, under = 0
     for (let i = 0; i < net.z.length; i++) { if (Math.abs(net.z[i] - h) < 1e-9) over++; else if (Math.abs(net.z[i] + h) < 1e-9) under++; else expect(Math.abs(net.z[i])).toBeLessThan(1e-9) }
-    expect(over + under).toBe(2 * inner)
+    // A corner triangle (two rim edges) has one crossing, and its Voronoi stub into the corner goes: each such corner
+    // takes that crossing away, and the triangles' strand there lies flat along its edge.
+    let corners = 0
+    for (let f = 0; f < nf; f++) { let rim = 0; for (let k = 0; k < 3; k++) { const a = sheet.indices[f * 3 + k], b = sheet.indices[f * 3 + (k + 1) % 3]; if (uses.get(Math.min(a, b) * nv + Math.max(a, b)) === 1) rim++ } if (rim === 2) corners++ }
+    expect(corners).toBeGreaterThan(0)
+    const peaks = (s: number) => net.z.filter((z, i) => net.sys[i] === s && Math.abs(z) > 1e-9).length
+    expect(stats.crossings).toBe(inner - corners)
+    expect(peaks(0)).toBe(inner - corners)
+    expect(peaks(1)).toBe(inner - corners)
+    expect(over + under).toBe(2 * (inner - corners))
     expect(over).toBe(under)
     // Over and under come from a fair coin: system 0 goes over about half the time.
     const aOver = net.z.filter((z, i) => net.sys[i] === 0 && z > 0).length
-    expect(aOver / inner).toBeGreaterThan(0.35)
-    expect(aOver / inner).toBeLessThan(0.65)
+    expect(aOver / (inner - corners)).toBeGreaterThan(0.35)
+    expect(aOver / (inner - corners)).toBeLessThan(0.65)
   })
 
   it('Voronoi edges lie where three seeds are nearest at once, or on the box', () => {
@@ -137,7 +145,7 @@ describe('Scaffold fixes after the 1.4 QA', () => {
 
   it('refuses a scaffold too big for the browser, before building it, and says what to change', () => {
     const fine = openSquareSheet(40, 130)
-    expect(() => buildScaffold({ ...SCAFFOLD_DEFAULTS, kind: 'cells', sizes: { node: 0.05, strut: 0.05, end: 0.05 } }, fine, fine, null)).toThrow(/more than the browser can hold.*larger Triangle size/)
+    expect(() => buildScaffold({ ...SCAFFOLD_DEFAULTS, kind: 'cells', sizes: { node: 0.05, strut: 0.05, end: 0.05 } }, fine, fine, null)).toThrow(/more than the browser can hold.*Triangle size of [0-9.]+ mm or more/)
   })
 
   it('always smooths the pipes at least once, even past the triangle budget', () => {
@@ -146,7 +154,7 @@ describe('Scaffold fixes after the 1.4 QA', () => {
   })
 
   it('MultiPipe from Vessel Studio 3D builds as it did when the pin was set (1.21.1): a change shows on a pin move', () => {
-    // An uneven 5-way joint and a small Inside lattice, whose numbers moved from 1.20.2 (60,550.3 and 9,878) to 1.20.3 (60,591.1 and 9,894), and to 1.21.1.
+    // An uneven 5-way joint and a small Inside lattice, whose numbers moved from 1.20.2 (60,550.3 and 9,878) to 1.20.3 (60,591.1 and 9,894), and to 1.21.1 (10,400; 10,432 from Remesh 1.5.4, whose clean-up bridges hairpins).
     // When a pin move changes them, look at the scaffolds, then update these numbers with the new pin.
     const net = { x: [0], y: [0], z: [0], edges: [] as number[], sys: [0] }
     for (const a of [[10, 0, 0], [-2, 9, 1], [-3, -4, 8], [-4, -5, -7], [1, 3, -9]]) { net.x.push(a[0]); net.y.push(a[1]); net.z.push(a[2]); net.sys.push(0); net.edges.push(0, net.x.length - 1) }
@@ -157,7 +165,7 @@ describe('Scaffold fixes after the 1.4 QA', () => {
     for (let i = 0; i < P.length; i++) sum += Math.abs(P[i])
     expect(sum).toBeCloseTo(56061.723, 1)
     const lattice = buildScaffold({ ...SCAFFOLD_DEFAULTS, kind: 'inside', cells: 60, clearance: 1, sizes: { node: 0.85, strut: 0.7, end: 0.7 } }, box(40, 30, 20), box(40, 30, 20), null)
-    expect(lattice.nets.reduce((k, p) => k + p.net.quads.length / 4, 0)).toBe(10400)
+    expect(lattice.nets.reduce((k, p) => k + p.net.quads.length / 4, 0)).toBe(10432)
   })
 })
 
@@ -192,5 +200,58 @@ describe('Woven Voronoi net', () => {
     const voronoi = (n: typeof net) => { const d = new Map<number, number>(); let segs = 0; for (let e = 0; e < n.edges.length; e += 2) if (n.sys[n.edges[e]] === 1) { segs++; for (const v of [n.edges[e], n.edges[e + 1]]) d.set(v, (d.get(v) ?? 0) + 1) } return { segs, ends: [...d.values()].filter(c => c === 1).length } }
     expect(voronoi(clean).ends).toBe(0)
     expect(voronoi(clean).segs).toBe(voronoi(net).segs)
+  })
+})
+
+describe('Clean-up keeps curves whole', () => {
+  it('bridges a hairpin instead of cutting the curve there', () => {
+    // A closed ring with one point folded back at 20°: dropping its two segments broke the ring into two open ends.
+    const net = { x: [0, 10, 20, 30, 20, 10], y: [0, -5, -5, 0, 5, 5], z: [0, 0, 0, 0, 0, 0], edges: [0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 0], sys: [0, 0, 0, 0, 0, 0] }
+    net.x.push(0); net.y.push(25); net.z.push(0); net.sys.push(0)
+    // Point 6 a spike off point 5's side: 5 → 6 → 0 folds sharply at 6.
+    net.edges.splice(10, 2, 5, 6, 6, 0)
+    net.x[6] = 2; net.y[6] = 40
+    const out = widenForks(net).net
+    const deg = new Map<number, number>()
+    for (const v of out.edges) deg.set(v, (deg.get(v) ?? 0) + 1)
+    expect([...deg.values()].filter(d => d === 1).length).toBe(0)
+    expect(out.x.length).toBe(6)
+  })
+
+  it('leaves Woven with no open ends on stretched cells in a walled cup, either net', async () => {
+    // At 12 mm, stretched 3× up Z and turned 45°: corner triangles' one-strand Voronoi points left 15 stubs.
+    const sizes = { node: 0.85, strut: 0.7, end: 0.7 }
+    const m = (await remesh(cadCup({ radius: 30, height: 60, wall: 3 }), { size: 12, sharpAngle: 30, keepSharp: true, keepRims: true, stretch: { axis: 'z', angle: 45, ratio: 3 } })).mesh
+    const { net } = wovenNet(m, 0.4, 1, 30, sizes.node)
+    const clean = widenForks(tidyNet(net, sizes).net).net
+    const deg = new Map<number, number>()
+    for (const v of clean.edges) deg.set(v, (deg.get(v) ?? 0) + 1)
+    expect([...deg.values()].filter(d => d === 1).length).toBe(0)
+  })
+})
+
+describe('Woven: walls thinner than the depth, and what the counts mean', () => {
+  it('keeps the strands inside a wall thinner than the weave depth', async () => {
+    // A 1.5 mm wall at 7 mm triangles: the depth is 1.9 mm, so from the strand's tip the wall's far face was already
+    // behind, the wall was missed, and the strands went through it (1,565 touching places with 0.4 mm pipes).
+    const sizes = { node: 0.2, strut: 0.2, end: 0.2 }
+    const m = (await remesh(cadCup({ radius: 30, height: 60, wall: 1.5 }), { size: 7, sharpAngle: 30, keepSharp: true, keepRims: true })).mesh
+    const { net, stats } = wovenNet(m, 0.4, 1, 30, sizes.node)
+    expect(netsTouch(net, sizes).places).toBeLessThan(20)
+    expect(stats.thin).toBeGreaterThan(1000)
+  })
+
+  it('counts a weave held shallow by the peak cap apart from one held by a wall', () => {
+    // A flat sheet has no wall: nothing is thin, though some peaks are capped.
+    const { stats } = wovenNet(openSquareSheet(40, 8), 0.6, 4, 30, 0.4)
+    expect(stats.thin).toBe(0)
+    expect(stats.capped).toBeGreaterThan(0)
+  })
+
+  it('fits pipes at least 0.8 mm thick where the cells are big enough, and no thicker than they hold', () => {
+    expect(2 * fitSizes('woven', 4).strut).toBeCloseTo(0.8, 6)
+    expect(2 * fitSizes('woven', 20).strut).toBeCloseTo(2.4, 6)
+    expect(2 * fitSizes('woven', 2).strut).toBeCloseTo(0.6, 6)
+    expect(fitSizes('cells', 8).node).toBeGreaterThan(fitSizes('cells', 8).strut)
   })
 })

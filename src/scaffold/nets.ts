@@ -56,8 +56,11 @@ function pointNormals(m: Mesh): Float64Array {
   return N
 }
 
-// thin: crossings with a strand woven less than the full depth, as another part of the surface was near.
-export type WovenStats = { crossings: number; edge: number; thin: number; lowered: number }
+// thin: crossings woven shallower as another part of the surface was near (a thin wall, a narrow rim, an inside corner);
+// wall: of the thin ones, those held back by a wall's other face, where a smaller depth helps (elsewhere it doesn't);
+// capped: crossings woven shallower only so their peaks don't fold sharper than PEAK; lowered: Voronoi points with two
+// strands whose peaks came down for it.
+export type WovenStats = { crossings: number; edge: number; thin: number; capped: number; wall: number; lowered: number }
 
 /** The triangles' edges (system 0) and their dual, from each triangle's centre to its neighbours' (system 1), woven:
  * at each crossing a seeded coin sends one strand `depth` × the mean edge out along the surface's normal and the other
@@ -91,6 +94,7 @@ export function wovenNet(m: Mesh, depth: number, seed: number, sharpAngle: numbe
     const peak = add(at[0] + lift[0], at[1] + lift[1], at[2] + lift[2], s)
     base.set(peak, { at, lift })
     net.edges.push(from, peak, peak, to)
+    return peak
   }
   const fn = (f: number) => {
     const i = F[f * 3] * 3, j = F[f * 3 + 1] * 3, k = F[f * 3 + 2] * 3
@@ -120,22 +124,26 @@ export function wovenNet(m: Mesh, depth: number, seed: number, sharpAngle: numbe
   }
   const rng = new Rng(seed)
   // How far a strand can go from a crossing along dir (the normal, out or in) before it comes too near the strands of
-  // another part of the surface: a face turned more than 60° from this one that the strand's end sits squarely over (its
-  // foot on the face), on the side that face's own strands go the same way (in front of it going out, behind it going in).
-  // That is a wall's other face, a side wall beside a narrow rim, the wall at an inside corner; never a face at a convex
-  // edge, whose strands lean away. A wall D thick leaves each face (D − 2.5 radii) / 2, so two pipes meeting in its middle
-  // stay half a radius apart. Searched only as far as could matter, so open space and solids cost little.
+  // another part of the surface: a face turned more than 60° from this one, ahead of the point p along dir, with p
+  // squarely over it (its foot on the face). That is a wall's other face, a side wall beside a narrow rim, the wall at
+  // an inside corner; never a face at a convex edge, whose strands lean away. Two looks, the nearer wins:
+  // - from the strand's tip, stepping in, which finds corners and narrow rims;
+  // - from the crossing itself, for a wall's other face only (turned more than 120°): from the tip, a wall thinner than
+  //   the depth had its far face already behind, and was missed.
+  // A wall D thick leaves each face (D − 2.5 radii) / 2, so two pipes meeting in its middle stay half a radius apart.
+  // Searched only as far as could matter, so open space and solids cost little.
   const grid = new FaceGrid(m), gap = 2.5 * radius
-  const facing = (f: number, q: number[], n: number[], dir: number) => {
+  const facing = (f: number, p: number[], n: number[], dir: number, turned: number) => {
     const g = fn(f)
-    if (g[0] * n[0] + g[1] * n[1] + g[2] * n[2] >= 0.5) return false
+    if (g[0] * n[0] + g[1] * n[1] + g[2] * n[2] >= turned) return false
     const i = F[f * 3] * 3, j = F[f * 3 + 1] * 3, k = F[f * 3 + 2] * 3
-    const s0 = (q[0] - P[i]) * g[0] + (q[1] - P[i + 1]) * g[1] + (q[2] - P[i + 2]) * g[2]
+    // Ahead: going out, p is in front of that face (its strands come out towards p); going in, behind it.
+    const s0 = (p[0] - P[i]) * g[0] + (p[1] - P[i + 1]) * g[1] + (p[2] - P[i + 2]) * g[2]
     if (s0 * dir <= 0) return false
-    // The foot of q on the face's plane, in the face's barycentric coordinates, with a little slack at its edges.
-    const x = [q[0] - s0 * g[0] - P[i], q[1] - s0 * g[1] - P[i + 1], q[2] - s0 * g[2] - P[i + 2]]
+    // The foot of p on the face's plane, in the face's barycentric coordinates, with a little slack at its edges.
+    const x = [p[0] - s0 * g[0] - P[i], p[1] - s0 * g[1] - P[i + 1], p[2] - s0 * g[2] - P[i + 2]]
     const u = [P[j] - P[i], P[j + 1] - P[i + 1], P[j + 2] - P[i + 2]], v = [P[k] - P[i], P[k + 1] - P[i + 1], P[k + 2] - P[i + 2]]
-    const d = (p: number[], r: number[]) => p[0] * r[0] + p[1] * r[1] + p[2] * r[2]
+    const d = (q: number[], r: number[]) => q[0] * r[0] + q[1] * r[1] + q[2] * r[2]
     const uu = d(u, u), uv = d(u, v), vv = d(v, v), xu = d(x, u), xv = d(x, v), den = uu * vv - uv * uv
     if (den <= 0) return false
     const bu = (vv * xu - uv * xv) / den, bv = (uu * xv - uv * xu) / den
@@ -145,12 +153,17 @@ export function wovenNet(m: Mesh, depth: number, seed: number, sharpAngle: numbe
     let t = want
     for (let k = 0; k < 3 && t > 0; k++) {
       const q = [pc[0] + n[0] * dir * t, pc[1] + n[1] * dir * t, pc[2] + n[2] * dir * t]
-      const other = grid.nearestWhere([q[0], q[1], q[2]], f => facing(f, q, n, dir), t + gap)
+      const other = grid.nearestWhere([q[0], q[1], q[2]], f => facing(f, q, n, dir, 0.5), t + gap)
       if (other.face < 0) break
       t = Math.max(0, Math.min(t, (t + other.distance - gap) / 2))
     }
-    return t
+    const wall = grid.nearestWhere([pc[0], pc[1], pc[2]], f => facing(f, pc, n, dir, -0.5), 2 * want + gap)
+    const w = wall.face < 0 ? want : Math.max(0, (wall.distance - gap) / 2)
+    walled = w < t
+    return Math.min(t, w)
   }
+  // Whether the last room() was held back by a wall's other face, not a corner or rim.
+  let walled = false
   // The most a strand from point u to point w through pc may be lifted along dir × n, up to twice the depth, so the angle
   // at its peak stays at least PEAK. The angle only narrows as the lift grows, so a bisection finds it.
   const peakAngle = (pc: number[], n: number[], H: number, u: number, w: number) => {
@@ -166,7 +179,8 @@ export function wovenNet(m: Mesh, depth: number, seed: number, sharpAngle: numbe
     for (let k = 0; k < 24; k++) { const mid = (lo + hi) / 2; if (peakAngle(pc, m, mid, u, w) >= PEAK) lo = mid; else hi = mid }
     return lo
   }
-  let crossings = 0, thin = 0
+  let crossings = 0, thin = 0, capped = 0, wallBound = 0
+  const partner = new Map<number, number>()
   for (const e of [...faces.keys()].sort((p, q) => p - q)) {
     const a = Math.floor(e / nv), b = e % nv, fs = faces.get(e)!
     const pa = [P[a * 3], P[a * 3 + 1], P[a * 3 + 2]], pb = [P[b * 3], P[b * 3 + 1], P[b * 3 + 2]]
@@ -188,13 +202,47 @@ export function wovenNet(m: Mesh, depth: number, seed: number, sharpAngle: numbe
     const ia = A(a), ib = A(b), ja = B(fs[0]), jb = B(fs[1])
     const cap0 = peakLift(pc, nc, over, ia, ib), cap1 = peakLift(pc, nc, -over, ja, jb)
     const capIn = over > 0 ? cap1 : cap0, capOut = over > 0 ? cap0 : cap1
-    const hin = Math.min(capIn, room(pc, nc, -1, h)), hout = Math.min(capOut, room(pc, nc, 1, 2 * h - hin))
-    if (hin < h || hout < h) thin++
+    const rin = room(pc, nc, -1, h), inWall = walled, hin = Math.min(capIn, rin)
+    const want = 2 * h - hin, rout = room(pc, nc, 1, want), hout = Math.min(capOut, rout)
+    if (inWall || walled) wallBound++
+    // Counted apart: a crossing the surface's other parts held shallower (a thin wall, a narrow rim, an inside corner),
+    // and one held shallower only so its peaks don't fold too sharply.
+    if (rin < h || rout < want) thin++
+    else if (hin < h || hout < h) capped++
     const l0 = over > 0 ? hout : -hin, l1 = over > 0 ? -hin : hout
-    strand(ia, ib, pc, [nc[0] * l0, nc[1] * l0, nc[2] * l0], 0)
+    const p0 = strand(ia, ib, pc, [nc[0] * l0, nc[1] * l0, nc[2] * l0], 0)
     // The dual strand: centre, crossing, centre, passing the other way at the same point.
-    strand(ja, jb, pc, [nc[0] * l1, nc[1] * l1, nc[2] * l1], 1)
+    const p1 = strand(ja, jb, pc, [nc[0] * l1, nc[1] * l1, nc[2] * l1], 1)
+    partner.set(p1, p0)
     crossings++
+  }
+  // A triangle with two kept edges (a corner of a rim or sharp edge) has one crossing, so its Voronoi point has one
+  // strand: a stub into the corner, its round end hanging. Such strands go, and again while that leaves another.
+  {
+    const deg = new Map<number, number>()
+    for (const v of net.edges) deg.set(v, (deg.get(v) ?? 0) + 1)
+    const gone = new Uint8Array(net.edges.length / 2), at = new Map<number, number[]>()
+    for (let e = 0; e < net.edges.length; e += 2) for (const v of [net.edges[e], net.edges[e + 1]]) { const l = at.get(v); if (l) l.push(e); else at.set(v, [e]) }
+    const end = (v: number) => net.sys[v] === 1 && !base.has(v) && deg.get(v) === 1
+    const todo = [...deg.keys()].filter(end)
+    while (todo.length) {
+      const v = todo.pop()!
+      if (!end(v)) continue
+      const e = at.get(v)!.find(k => !gone[k / 2])
+      if (e === undefined) continue
+      const p = net.edges[e] === v ? net.edges[e + 1] : net.edges[e]
+      // Its crossing is gone, so the triangles' strand there lies flat along its edge instead of a lone bump.
+      const q = partner.get(p)
+      if (q !== undefined) { const b = base.get(q)!; b.lift = [0, 0, 0]; net.x[q] = b.at[0]; net.y[q] = b.at[1]; net.z[q] = b.at[2] }
+      crossings--
+      for (const k of at.get(p)!) if (!gone[k / 2]) { gone[k / 2] = 1; for (const w of [net.edges[k], net.edges[k + 1]]) deg.set(w, deg.get(w)! - 1) }
+      for (const k of at.get(p)!) { const u = net.edges[k] === p ? net.edges[k + 1] : net.edges[k]; if (end(u)) todo.push(u) }
+    }
+    if (gone.some(g => g)) {
+      const kept: number[] = []
+      for (let e = 0; e < net.edges.length; e += 2) if (!gone[e / 2]) kept.push(net.edges[e], net.edges[e + 1])
+      net.edges = kept
+    }
   }
   // A Voronoi point beside a sharp edge or rim has two strands only. Where both rise steeply to their peaks, they leave
   // it folded sharper than PEAK, and the clean-up dropped both as a hairpin, leaving the net open there. Lower the two
@@ -219,5 +267,9 @@ export function wovenNet(m: Mesh, depth: number, seed: number, sharpAngle: numbe
     place(p, sp * lo); place(q, sq * lo)
     lowered++
   }
-  return { net, stats: { crossings, edge, thin, lowered } }
+  // Points no strand reaches any more (the stubs' own) are left out, so the clean-up can't join them to the rest.
+  const used = new Int32Array(net.x.length).fill(-1), out: Net = { x: [], y: [], z: [], edges: [], sys: [] }
+  for (const v of net.edges) if (used[v] < 0) { used[v] = out.x.length; out.x.push(net.x[v]); out.y.push(net.y[v]); out.z.push(net.z[v]); out.sys.push(net.sys[v]) }
+  out.edges = net.edges.map(v => used[v])
+  return { net: out, stats: { crossings, edge, thin, capped, wall: wallBound, lowered } }
 }

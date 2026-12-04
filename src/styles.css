@@ -571,3 +571,9 @@ label.switch-row > span { display: block; }
 .gap-legend .gap-here { color: var(--label); font-variant-numeric: tabular-nums; }
 .gap-legend > .hint { margin: 0; }
 @media (max-width: 600px) { .gap-legend { flex-wrap: wrap; gap: 6px; } .gap-legend .gap-scale { flex-basis: 100%; } }
+
+/* Woven's key: the view's two pipe colours, outlined so the pale one shows on light glass. */
+.legend .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; vertical-align: -1px; box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.25); }
+.legend .swatch.pale { background: #eef1ec; }
+.legend .swatch.green { background: #24533f; margin-left: 4px; }
+@media (forced-colors: active) { .legend .swatch { forced-color-adjust: none; } }

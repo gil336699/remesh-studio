@@ -5,8 +5,10 @@ import type { OwnCells, ScaffoldKind, ScaffoldSettings } from '../scaffold/build
 import { STRETCH_RANGE, TURNS_TOWARD, type Axis, type Stretch } from '../mesh/stretch'
 import { MAX_STEP_FACES, tubeSizes, type PipeSizes } from '../scaffold/tubes'
 import type { Scaffolded } from '../worker/messages'
+import { wovenAdvice } from './advice'
 
 const fmt = (n: number, digits = 0) => n.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })
+
 
 function Slider({ label, value, min, max, step, digits, unit = '', tip, disabled, onChange }: {
   label: string; value: number; min: number; max: number; step: number; digits: number; unit?: string; tip: string; disabled: boolean; onChange: (v: number) => void
@@ -44,16 +46,17 @@ export function ScaffoldPanel({ s, set, scale, sizeRange, remeshSize, closed, re
     <section>
       <h2>Scaffold type</h2>
       <div className="button-row three" role="group" aria-label="Scaffold type">
-        {kinds.map(k => <button key={k.id} type="button" aria-pressed={s.kind === k.id} aria-disabled={busy || (k.id === 'inside' && !closed)} data-tip={k.tip}
+        {kinds.map(k => <button key={k.id} type="button" aria-label={`${k.label} scaffold`} aria-pressed={s.kind === k.id} aria-disabled={busy || (k.id === 'inside' && !closed)} data-tip={k.tip}
           onClick={() => { if (!busy && !(k.id === 'inside' && !closed)) set({ kind: k.id }) }}>{k.label}</button>)}
       </div>
       <p className="hint">{s.kind === 'inside' ? (closed ? 'A 3D foam of cells filling the model, like spongy bone. More cells make finer struts.' : 'Inside fills a closed model; this one is open.')
         : s.cellsFrom === 'own' ? `From cells of their own shape, made when you build: the remesh you export stays as it is.${s.kind === 'woven' ? ' Large cells weave best: each edge makes two strands.' : ''}`
           : remeshed ? `From the remesh: its Triangle size sets the cells’ size.${s.kind === 'woven' ? ' A large Triangle size weaves best: each edge makes two strands.' : ''}`
             : 'From the model as it is. Remesh it first for even cells, or give the cells their own shape.'}</p>
+      {s.kind === 'woven' && <p className="hint legend"><span className="swatch pale" aria-hidden="true" /> Pale: the triangles’ edges. <span className="swatch green" aria-hidden="true" /> Green: the cells’ walls. At each crossing one goes over, the other under.</p>}
       {s.kind !== 'inside' && <CellShape s={s} set={set} sizeRange={sizeRange} remeshSize={remeshSize} busy={busy} />}
-      {s.kind === 'woven' && <Slider label="Weave depth" value={s.depth * 100} min={5} max={100} step={5} digits={0} unit="% of an edge" disabled={busy}
-        tip="How far each strand leaves the surface where it crosses another, over or under, as a share of the mean edge. The two pass twice this apart: keep that wider than the Strut thickness, or their pipes touch." onChange={v => set({ depth: v / 100 })} />}
+      {s.kind === 'woven' && <Slider label="Weave depth" value={s.depth * 100} min={5} max={60} step={5} digits={0} unit="% of an edge" disabled={busy}
+        tip="How far each strand rises over, or dips under, the other where they cross, as a share of the mean triangle edge. The two pass twice this apart. On a thin wall a smaller depth keeps the strands inside it; past 60 % the strands would fold too sharply to build." onChange={v => set({ depth: v / 100 })} />}
       {s.kind === 'inside' && <>
         <Slider label="Cells" value={s.cells} min={10} max={2000} step={10} digits={0} disabled={busy}
           tip="How many cells fill the model. More makes a finer foam of shorter struts." onChange={cells => set({ cells })} />
@@ -71,7 +74,7 @@ export function ScaffoldPanel({ s, set, scale, sizeRange, remeshSize, closed, re
     </section>
     <section>
       <h2>Pipes</h2>
-      <p className="hint">Smooth, round pipes along every curve, joined softly where they meet: Vessel Studio 3D’s MultiPipe, made the way Rhino’s MultiPipe makes them.</p>
+      <p className="hint" data-tip="Built by Vessel Studio 3D’s MultiPipe, which makes them the way Rhino’s MultiPipe does.">Smooth, round pipes along every line, blended where they meet.</p>
       <Slider label="Joint thickness" value={2 * s.sizes.node} min={0.1} max={top} step={0.1} digits={1} unit="mm" disabled={busy}
         tip="How thick the pipes are where three or more meet." onChange={v => setThick('node', v)} />
       <Slider label="Strut thickness" value={2 * s.sizes.strut} min={0.1} max={top} step={0.1} digits={1} unit="mm" disabled={busy}
@@ -80,14 +83,14 @@ export function ScaffoldPanel({ s, set, scale, sizeRange, remeshSize, closed, re
         tip="How thick the pipes are at open ends, where a curve stops." onChange={v => setThick('end', v)} />
       {thinnest < 0.8 && <p className="hint">Thinner than 0.8 mm in places: too fine for a 0.4 mm nozzle, which needs about two lines. Fine for resin printers.</p>}
       <div className="button-row">
-        <button type="button" aria-disabled={busy} data-tip="Set the thicknesses to suit the cells: struts about a fifth of the cells’ size thick, joints a little thicker. They follow the cells until you set one yourself." onClick={() => { if (!busy) onFit() }}>Fit to the cells</button>
+        <button type="button" aria-disabled={busy} data-tip={`Set the thicknesses to suit the cells: struts about ${s.kind === 'woven' ? 'an eighth' : s.kind === 'inside' ? 'a seventh' : 'a fifth'} of the cells’ size thick, joints a little thicker, and at least 0.8 mm where the cells allow. They follow the cells until you set one yourself.`} onClick={() => { if (!busy) onFit() }}>Fit to the cells</button>
         <button type="button" aria-disabled={!!cantBuild} data-key="Space" data-tip={cantBuild || 'Build the curves and the pipes round them, and show them. The button at the bottom does the same.'} onClick={() => { if (!cantBuild) onBuild() }}>{built && !stale ? 'Build again' : 'Build scaffold'}</button>
       </div>
-      {built && <p className="hint" role="status" data-tip={`MultiPipe’s net: ${fmt(built.quads)} quads, smoothed into the pipes.`}>{stale ? 'Changed since it was built: build again to see it. ' : ''}
+      {built && <p className="hint" role="status" data-tip={`The pipes’ control net: ${fmt(built.quads)} four-sided faces, smoothed into the pipes. The file sizes follow from it.`}>{stale ? 'Settings changed: the faded pipes are the last build. Build again to update them. ' : ''}
         {fmt(built.stats.nodes)} joints, {fmt(built.stats.struts)} struts{built.stats.ends ? `, ${fmt(built.stats.ends)} open ends` : ''}{built.stats.crossings ? `, ${fmt(built.stats.crossings)} crossings` : ''}, built in {fmt(built.ms / 1000, 1)} s.
-        {built.stats.touching ? ` The two nets’ pipes touch in ${fmt(built.stats.touching)} ${built.stats.touching === 1 ? 'place' : 'places'}: ${built.stats.thin ? 'thinner struts part them, as the wall is too thin there to weave deeper' : 'thinner struts or a deeper weave part them'}.` : ''}
+        {wovenAdvice(built.stats)}
         {built.stats.outside ? ` ${fmt(built.stats.outside)} points of the pipes lie outside the skin: a larger Edge clearance keeps them in.` : ''}
-        {sizes && !stale ? ` Files: STL about ${mb(sizes.stl)}${sizes.stlLevels === 1 ? ' (smoothed once, to keep it small enough)' : ''}; STEP about ${mb(sizes.step)}${built.quads > MAX_STEP_FACES ? ', too large to export' : ''}. Export from the bottom bar or the Export tab.` : ''}</p>}
+        {sizes && !stale ? ` Files: STL about ${mb(sizes.stl)}${sizes.stlLevels === 1 ? ' (smoothed once)' : ''}${sizes.stl > 50e6 ? ', large: slicers can be slow to open it, and larger cells make a smaller file' : ''}; ${built.quads > MAX_STEP_FACES ? `no STEP: it would be about ${mb(sizes.step)}, too large for CAD apps` : `STEP about ${mb(sizes.step)}`}. Export from the bottom bar or the Export tab.` : ''}</p>}
     </section>
   </>
 }

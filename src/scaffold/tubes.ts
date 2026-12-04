@@ -139,12 +139,19 @@ export function widenForks(net: Net): { net: Net; fixed: number } {
     const busy = new Uint8Array(out.x.length * 2 + 8)
     let changed = 0
     for (let v = 0, n = adj.length; v < n; v++) {
-      // A hairpin: a point two segments fold back at, sharper than FOLD. Both go; MultiPipe can't bend round it.
+      // A hairpin: a point two segments fold back at, sharper than FOLD; MultiPipe can't bend round it. The point is
+      // left out and its two neighbours joined straight, so the curve stays whole (dropping both segments left the
+      // pieces on either side hanging as stubs). A later pass checks the new bends.
       if (adj[v].length === 2 && !busy[v]) {
         const [e1, e2] = adj[v], w1 = out.edges[e1] === v ? out.edges[e1 + 1] : out.edges[e1], w2 = out.edges[e2] === v ? out.edges[e2 + 1] : out.edges[e2]
+        if (busy[w1] || busy[w2]) continue
         const ax = out.x[w1] - out.x[v], ay = out.y[w1] - out.y[v], az = out.z[w1] - out.z[v], bx = out.x[w2] - out.x[v], by = out.y[w2] - out.y[v], bz = out.z[w2] - out.z[v]
         const c = (ax * bx + ay * by + az * bz) / (Math.hypot(ax, ay, az) * Math.hypot(bx, by, bz) || 1)
-        if (Math.acos(Math.max(-1, Math.min(1, c))) < FOLD) { gone[e1 / 2] = 1; gone[e2 / 2] = 1; busy[v] = busy[w1] = busy[w2] = 1; changed++ }
+        if (Math.acos(Math.max(-1, Math.min(1, c))) < FOLD) {
+          gone[e1 / 2] = 1; gone[e2 / 2] = 1; busy[v] = busy[w1] = busy[w2] = 1; changed++
+          const joined = w1 === w2 || adj[w1].some(e => !gone[e / 2] && (out.edges[e] === w2 || out.edges[e + 1] === w2))
+          if (!joined) out.edges.push(w1, w2)
+        }
         continue
       }
       if (adj[v].length < 3 || busy[v]) continue
@@ -247,7 +254,8 @@ function segmentGap(p0: number[], p1: number[], q0: number[], q1: number[]): { d
  * where a segment of one comes nearer a segment of the other than their two radii, and the closest such gap, mm
  * (below 0 when they overlap). */
 export function netsTouch(given: Net, s: PipeSizes): { places: number; closest: number; at: number[][] } {
-  const { net } = tidyNet(given, s), r = netRadii(net, s)
+  // The curves as MultiPipe is given them: tidied, and their forks widened and hairpins bridged.
+  const net = widenForks(tidyNet(given, s).net).net, r = netRadii(net, s)
   const most = Math.max(s.node, s.strut, s.end), cell = Math.max(1e-6, 4 * most)
   const grid = new Map<string, number[]>()
   const key = (i: number, j: number, k: number) => `${i},${j},${k}`

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.8 2026-12-05
+
+- **Short pipes between two joints are joined as Rhino's.** The Scaffold's pipes now come from hippo-pipe 1.4.0. Where two joints are so close that the pipe between them has no ring, its two ends are joined directly, and drawn from the joint with fewer points round it Rhino places the triangles as it does at a pipe's far end, measured from its own first point of that joint; before, the point left over always went to the nearer neighbour. A box lattice has many such short pipes: in the Inside lattice of a 40 × 30 × 20 mm box, 179 of its 10,430 quads change (78 of its 10,224 smoothed points move with them). Against Rhino, in a Voronoi box lattice of 985 pipes: 98.3 % of faces (98.2 % before).
+
 ## 1.6.7 2026-12-05
 
 - **Pipes between two joints turn and join as Rhino's.** The Scaffold's pipes now come from hippo-pipe 1.3.0. A pipe's rings take their turn from a pair of points, one at each joint; that was the pair closest in angle round the pipe, and Rhino's MultiPipe takes the pair nearest each other seen along the pipe. Where a straight pipe meets a joint with more points round it, the triangles there are now placed as Rhino places them. A box lattice is almost all straight pipes between two joints: in the Inside lattice of a 40 × 30 × 20 mm box, 39 of its 10,224 points move (by 0.14 mm typically, 0.58 mm at most) and 73 of its 10,430 quads change; the pipes' total surface is the same to 0.001 %. Against Rhino, in a Voronoi box lattice of 985 pipes: 99.77 % of points (99.59 % before) and 98.2 % of faces (97.9 % before).

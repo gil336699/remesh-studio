@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.8.0 2026-12-05
+
+- **Finer at rims.** Graded can now make its triangles finest along the rims and sharp edges you pick, growing evenly to the Largest size over a **Reach** you set, measured along the surface (inspired by the net-like veil of the bamboo fungus). Pick them from a list (Rim at the top, 116 mm); pointing at one shows it in the view. On Gil's Vpenholder_2 (12 mm across, 3 mm smallest, stretched 1.5×), the edges round the top rim go from 9.6 to 2.4 mm while those near the base stay about 8.6 mm.
+- **Follow curves** can be turned off in Graded, so a rounded model is graded from its rims or painted sizes alone. Before, its curves made it fine everywhere.
+- **Graded and stretched at once.** Graded has a **Stretched too** switch with the usual stretch controls. Before, a remesh was one or the other, and a recipe with both was refused.
+- **The Overhang view** colours the model by what a scaffold's cells need to climb at the Scaffold tab's Least angle: green where your stretch is enough for cells pointing up, amber where they need more (with how much), red where the surface itself is flatter than the angle, so struts there print as bridges or need supports. Its key gives each share and reads the face under the pointer. It is a best case: it assumes cells pointing up, the way that climbs best. The remesh turns its cells every way, so even on green faces some walls stay flatter than the angle, for Self-supporting to steepen.
+- Recipes keep Finer at rims (each pick found again by where its line is and how long, so of a thick cup's inner and outer lip the right one), Follow curves and the stretch. A new model starts with no picks.
+- On phones, the six view buttons fit across without scrolling.
+
 ## 1.7.0 2026-12-05
 
 - **Self-supporting Cells, so a lattice can print without supports.** A new Printing section in the Scaffold tab. With **Self-supporting** on (the default for Cells), no strut leans flatter than the **Least angle** (35° to start, 10 to 60°), measured from level with Z up (55° from vertical). Flat cell tops become pointed, gable-shaped tops, two straight halves climbing at the angle; struts only a little flat have their joints eased steeper instead. Struts on the bed and along rims and sharp edges keep the model's line, and no change may leave a joint in mid-air, crowd another, or lift an arch over the rim. Gil's 120 mm penholder, built as the scaffold that curled at 25.8 mm on an A1 mini (Cells at 17.5 mm, stretched 1.5× up, 3 mm pipes): 214 struts were flatter than 35°, none are now (66 arches, 255 joints eased), and it is still one piece standing on the bed; its wall's down-facing surface flatter than 35° falls from 1,168 to 560 mm², mostly joint undersides now. The status says what it changed, and names any strut it couldn't fix with the flattest angle. This is geometry: no print has proven it yet.

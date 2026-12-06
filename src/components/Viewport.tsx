@@ -5,8 +5,9 @@ import { BufferAttribute, BufferGeometry, Color, type DirectionalLight, NeutralT
 import type { ScaffoldPart, ViewMesh } from '../worker/messages'
 import type { Frame } from './frame'
 import { GAP_STOPS } from './gap'
+import { type ClimbFaces, CLIMB_COLOURS } from './climb'
 
-export type ViewMode = 'shaded' | 'triangles' | 'quality' | 'cells' | 'gap'
+export type ViewMode = 'shaded' | 'triangles' | 'quality' | 'cells' | 'gap' | 'climb'
 export type Pick = { face: number; point: [number, number, number]; kind: 'down' | 'move' | 'up'; alt: boolean }
 
 // Colours inside the 3D view. Rims are drawn thicker than sharp edges, and flags darker than thin triangles, so each
@@ -18,6 +19,9 @@ const SELECTED = new Color('#3d8bff'), KEPT = new Color('#9b7be0')
 const FINER = new Color('#237a6e'), COARSER = new Color('#c08a1e')
 const ARROW = '#0a6cf0'
 const SHARP = '#0055c4', RIM = '#137038'
+// Finer at rims: picked lines in the painted-finer teal, the one pointed at in the list in the stretch arrow's blue.
+const PICKED = '#237a6e'
+const climbCols = { covered: new Color(CLIMB_COLOURS.covered), little: new Color(CLIMB_COLOURS.little), lot: new Color(CLIMB_COLOURS.lot), flat: new Color(CLIMB_COLOURS.flat) }
 const gapStops = GAP_STOPS.map(([g, c]) => [g, new Color(c)] as const)
 function gapColour(g: number, out: Color) {
   if (g <= 0) return out.copy(gapStops[0][1])
@@ -35,10 +39,10 @@ const allowClipping = ({ gl }: { gl: { localClippingEnabled: boolean } }) => { g
 const shared = { position: new Vector3(1.55, 1.15, 2.3), quaternion: new Quaternion() }
 
 // marks: bit 1 selected, 2 kept, 4 painted finer, 8 painted coarser. arrow: a stretch direction to draw through the model.
-type ModelProps = { view: ViewMesh; frame: Frame; mode: ViewMode; marks?: Uint8Array | null; clipX?: number | null; cells?: Float32Array | null; onPick?: (p: Pick) => void; onHover?: (face: number | null) => void; arrow?: [number, number, number] | null; pipes?: ScaffoldPart[] | null; pipesStale?: boolean }
+type ModelProps = { view: ViewMesh; frame: Frame; mode: ViewMode; climb?: ClimbFaces | null; picked?: Float32Array | null; hovered?: Float32Array | null; marks?: Uint8Array | null; clipX?: number | null; cells?: Float32Array | null; onPick?: (p: Pick) => void; onHover?: (face: number | null) => void; arrow?: [number, number, number] | null; pipes?: ScaffoldPart[] | null; pipesStale?: boolean }
 
 // The model drawn at unit size about its centre, Z up turned to the view's Y up, as Growth Studio does.
-function Model({ view, frame, mode, marks, clipX, cells, onPick, onHover, arrow, pipes, pipesStale }: ModelProps) {
+function Model({ view, frame, mode, climb, picked, hovered, marks, clipX, cells, onPick, onHover, arrow, pipes, pipesStale }: ModelProps) {
   const { center, scale } = frame
   // Each triangle gets its own corners, so it can be shaded flat and coloured on its own.
   const geometry = useMemo(() => {
@@ -54,13 +58,22 @@ function Model({ view, frame, mode, marks, clipX, cells, onPick, onHover, arrow,
   useLayoutEffect(() => {
     const col = geometry.getAttribute('color') as BufferAttribute, flags = view.flags, gaps = mode === 'gap' ? view.gaps : undefined
     const g = new Color()
+    // The Overhang view's faces, worked out once for the view and its key.
+    const cl = mode === 'climb' && climb && climb.kind.length === flags.length ? climb : null
+    const climbColour = (f: number) => {
+      const k = cl!.kind[f]
+      if (k === 0) return CLAY
+      if (k === 1) return climbCols.covered
+      if (k === 3) return climbCols.flat
+      return g.copy(climbCols.little).lerp(climbCols.lot, Math.min(1, Math.max(0, cl!.need[f] / Math.max(1e-9, cl!.have[f]) - 1)))
+    }
     for (let f = 0; f < flags.length; f++) {
       const m = marks?.[f] ?? 0
-      const c = m & 1 ? SELECTED : m & 2 ? KEPT : m & 4 ? FINER : m & 8 ? COARSER : gaps ? gapColour(gaps[f], g) : mode === 'quality' && flags[f] === 2 ? FLAG : mode === 'quality' && flags[f] === 1 ? THIN : CLAY
+      const c = m & 1 ? SELECTED : m & 2 ? KEPT : m & 4 ? FINER : m & 8 ? COARSER : gaps ? gapColour(gaps[f], g) : cl ? climbColour(f) : mode === 'quality' && flags[f] === 2 ? FLAG : mode === 'quality' && flags[f] === 1 ? THIN : CLAY
       for (let k = 0; k < 3; k++) col.setXYZ(3 * f + k, c.r, c.g, c.b)
     }
     col.needsUpdate = true
-  }, [geometry, view, mode, marks])
+  }, [geometry, view, mode, marks, climb])
   useEffect(() => () => geometry.dispose(), [geometry])
   // The Cells view's walls, drawn as plain line segments (tens of thousands of them).
   const walls = useMemo(() => {
@@ -77,6 +90,8 @@ function Model({ view, frame, mode, marks, clipX, cells, onPick, onHover, arrow,
   }
   const sharp = useMemo(() => pairs(view.sharp), [view])
   const rims = useMemo(() => pairs(view.rims), [view])
+  const pickedPts = useMemo(() => (picked ? pairs(picked) : []), [picked])
+  const hoveredPts = useMemo(() => (hovered ? pairs(hovered) : []), [hovered])
   // A section cuts away everything with x greater than the cut, in the model's own millimetres.
   const planes = useMemo(() => (clipX == null ? [] : [new Plane(new Vector3(-1, 0, 0), (clipX - center[0]) * scale)]), [clipX, center, scale])
   const pick = (kind: Pick['kind']) => (e: ThreeEvent<PointerEvent>) => {
@@ -101,6 +116,8 @@ function Model({ view, frame, mode, marks, clipX, cells, onPick, onHover, arrow,
       </mesh>}
       {sharp.length > 0 && clipX == null && !pipes && <Line points={sharp} segments color={SHARP} lineWidth={1.6} raycast={() => null} />}
       {rims.length > 0 && clipX == null && !pipes && <Line points={rims} segments color={RIM} lineWidth={3.6} raycast={() => null} />}
+      {pickedPts.length > 0 && clipX == null && !pipes && <Line points={pickedPts} segments color={PICKED} lineWidth={6} raycast={() => null} />}
+      {hoveredPts.length > 0 && clipX == null && !pipes && <Line points={hoveredPts} segments color={ARROW} lineWidth={6} raycast={() => null} />}
       {arrow && <StretchArrow d={arrow} center={center} radius={0.62 / scale} scale={scale} positions={view.positions} />}
     </group>
   </group>
@@ -187,13 +204,14 @@ function Follower() {
 export function Viewport(props: {
   view: ViewMesh | null; frame: Frame | null; mode: ViewMode; frameKey: number; orbit: boolean
   marks?: Uint8Array | null; clipX?: number | null; cells?: Float32Array | null; onPick?: (p: Pick) => void
+  climb?: ClimbFaces | null; picked?: Float32Array | null; hovered?: Float32Array | null
   onHover?: (face: number | null) => void; arrow?: [number, number, number] | null; pipes?: ScaffoldPart[] | null; pipesStale?: boolean
 }) {
   return <Canvas className="stage-canvas" camera={{ position: [1.55, 1.15, 2.3], fov: 40 }} gl={RENDERER} dpr={[1, 2]} onCreated={allowClipping}
     role="img" aria-label="3D view of the model. Drag to orbit, scroll to zoom.">
     <hemisphereLight args={['#ffffff', '#8b95a3', 1.25]} />
     <Lamp />
-    {props.view && props.frame && <Model view={props.view} frame={props.frame} mode={props.mode} marks={props.marks} clipX={props.clipX} cells={props.cells} onPick={props.onPick} onHover={props.onHover} arrow={props.arrow} pipes={props.pipes} pipesStale={props.pipesStale} />}
+    {props.view && props.frame && <Model view={props.view} frame={props.frame} mode={props.mode} climb={props.climb} picked={props.picked} hovered={props.hovered} marks={props.marks} clipX={props.clipX} cells={props.cells} onPick={props.onPick} onHover={props.onHover} arrow={props.arrow} pipes={props.pipes} pipesStale={props.pipesStale} />}
     <OrbitControls makeDefault enableDamping={false} enabled={props.orbit} />
     <Framer frameKey={props.frameKey} />
   </Canvas>

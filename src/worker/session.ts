@@ -10,7 +10,8 @@ import { sizeRange } from '../mesh/export'
 import { backDistance, FaceGrid, faceNormal, gapMap, measure, selfCrossings, wallCheck } from '../mesh/quality'
 import { UNITS, type Pick, type Recipe, type Source, type Step, type Unit } from '../mesh/recipe'
 import { stepName } from '../mesh/recipe'
-import { checkSize, remesh, type RemeshResult, type RemeshSettings, shapeOf } from '../mesh/remesh'
+import { checkSize, remesh, type RemeshResult, type RemeshSettings, smallestSize, stretchOf } from '../mesh/remesh'
+import { edgeLines, findPick, rimFactors, spanOf, surfaceDistance } from '../mesh/rimfield'
 import { scaleAlong, stretchDirection } from '../mesh/stretch'
 import { extendFactors, pointFactors } from '../mesh/sizes'
 import type { Mesh } from '../mesh/types'
@@ -264,7 +265,7 @@ export class Session {
     // A stretched remesh is even on the model squeezed along its direction, so its sizes are measured squeezed. A
     // midpoint squeezes to the squeezed midpoint, so splits made squeezed are the same splits; the points the model
     // already had are put back exactly, and the splits only add points at the end.
-    const st = shapeOf(asked) === 'stretched' ? asked.stretch! : null, dir = st ? stretchDirection(st) : null
+    const st = stretchOf(asked), dir = st ? stretchDirection(st) : null
     const squeeze = (x: Mesh): Mesh => (st && dir ? { ...x, positions: scaleAlong(x.positions, dir, 1 / st.ratio) } : x)
     const unsqueeze = (x: Mesh, from: Mesh): Mesh => {
       if (!st || !dir) return x
@@ -279,11 +280,31 @@ export class Session {
       const longSq = settings.splitLong ? splitLongEdges(squeeze(m), this.keep, settings.size) : null
       const long = longSq ? { mesh: unsqueeze(longSq.mesh, m), keep: longSq.keep } : { mesh: m, keep: this.keep }
       const prepSq = splitKeptEdges(squeeze(long.mesh), long.keep, settings.size)
-      const prep = { mesh: unsqueeze(prepSq.mesh, long.mesh), keep: prepSq.keep }
+      const kept = { mesh: unsqueeze(prepSq.mesh, long.mesh), keep: prepSq.keep }
+      // Finer at rims: long edges split first, so the engine has points to carry the ramp (it follows the factor
+      // linearly across a triangle): none longer than a third of the Reach, nor split below the Smallest size. Only
+      // within the Reach (and a tenth more, as the distance runs a little long), and not in kept faces.
+      const rims = settings.graded?.rims?.picks.length ? settings.graded.rims : null
+      const span = rims ? spanOf(kept.mesh) : 0
+      const findAll = (x: Mesh) => { const lines = edgeLines(x, settings.sharpAngle); return rims!.picks.map(p => findPick(lines, p, span)).filter(l => l !== null) }
+      let prep = kept
+      if (rims && settings.graded) {
+        const before = findAll(kept.mesh)
+        if (!before.length) throw new Error('None of the rims or sharp edges picked for Finer at rims is on the model now: pick them again.')
+        const dist = Array.from(surfaceDistance(kept.mesh, before.flatMap(l => l.points)))
+        prep = splitLongEdges(kept.mesh, kept.keep, Math.max(rims.reach / 3, smallestSize(settings)), 1, undefined, { dist, within: 1.1 * rims.reach })
+      }
       const locked = keptPoints(prep.mesh, prep.keep)
       // Painted sizes count only in a Graded remesh; the splits above add points, which take their neighbours' factor.
       const painted = settings.graded ? pointFactors(m, this.sizes) : null
-      const run = settings.graded ? { ...settings, graded: { ...settings.graded, factor: painted ? extendFactors(prep.mesh, painted) : null } } : settings
+      let factor = painted ? extendFactors(prep.mesh, painted) : null
+      if (rims && settings.graded) {
+        const found = findAll(prep.mesh)
+        const f = rimFactors(prep.mesh, found, rims.reach, smallestSize(settings), settings.size)
+        if (factor) for (let i = 0; i < f.length; i++) f[i] *= factor[i]
+        factor = f
+      }
+      const run = settings.graded ? { ...settings, graded: { ...settings.graded, factor } } : settings
       return { out: await this.remesher(prep.mesh, run, locked, (p, ps) => onProgress?.(p, ps, retried)), locked }
     }
     let settings = { ...asked }, retried = false, run

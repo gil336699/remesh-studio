@@ -5,6 +5,7 @@
 import createRemeshEngine, { type RemeshModule } from '../engine/remesh.mjs'
 import { rimLoops } from './clean'
 import { kinkPoints, scaleAlong, sharpEdgePairs, type Stretch, stretchDirection } from './stretch'
+import type { RimGrading } from './rimfield'
 import type { Mesh } from './types'
 
 export const AIM_SHARE = 0.75
@@ -13,14 +14,19 @@ export const SHARP_RANGE: [number, number] = [10, 60]
 export const ITERATIONS = 10
 
 // Graded: pmp's adaptive remesh. Triangles are sized from how much the surface bends, so they stay within error mm of
-// the curve, between minSize and maxSize (size is then maxSize). factor: a painted size factor per point (1 for none).
-export type Graded = { minSize: number; error: number; factor?: Float64Array | null }
+// the curve, between minSize and maxSize (size is then maxSize). factor: a size factor per point (1 for none), from
+// painted sizes and Finer at rims, worked out by the session. curves: false sizes them from the factor alone (1.8).
+// rims: Finer at rims (1.8), the Smallest size along the picked rims and sharp edges, growing to the largest over the
+// reach. A Graded remesh may be stretched too (1.8): it is graded on the model squeezed along the direction.
+export type Graded = { minSize: number; error: number; factor?: Float64Array | null; curves?: boolean; rims?: RimGrading | null }
 // Stretched: triangles stretch times longer along one direction; size is then the size across it.
 // slideRims: false keeps rim points where they are, as before 1.7, for comparisons; otherwise they slide along the rim.
 export type RemeshSettings = { graded?: Graded | null; stretch?: Stretch | null; size: number; sharpAngle: number; keepSharp: boolean; keepRims: boolean; cadBorders?: boolean; splitLong?: boolean; guard?: boolean; maxPoints?: number; slideRims?: boolean }
 // features: the result's sharp edges as the engine kept them, pairs of points.
 export type RemeshResult = { mesh: Mesh; sources: Int32Array; sharpEdges: number; borderEdges: number; ms: number; features: Uint32Array }
 
+// The stretch a remesh makes, Graded or not, or null: a stretch of 1 or less is none.
+export const stretchOf = (s: Pick<RemeshSettings, 'stretch'> | null | undefined): Stretch | null => (s?.stretch && s.stretch.ratio > 1 ? s.stretch : null)
 // How a remesh sizes its triangles. A stretch of 1 or less is even.
 export const shapeOf = (s: Pick<RemeshSettings, 'graded' | 'stretch'> | null | undefined): 'even' | 'graded' | 'stretched' =>
   s?.graded ? 'graded' : s?.stretch && s.stretch.ratio > 1 ? 'stretched' : 'even'
@@ -89,8 +95,12 @@ const capFor = (m: Mesh, s: RemeshSettings) => s.graded
 // How a remesh sized its triangles, for export headers: null for an even one.
 export function shapeNote(s: RemeshSettings | null): string | null {
   const mm = (x: number) => `${+x.toFixed(2)} mm`
-  if (s?.graded) return `graded from ${mm(s.graded.minSize)} to ${mm(s.size)}, following curves within ${mm(s.graded.error)}`
-  if (s && shapeOf(s) === 'stretched' && s.stretch) return `stretched ${s.stretch.ratio} times along ${s.stretch.axis.toUpperCase()}${s.stretch.angle ? ` turned ${s.stretch.angle}°` : ''}, ${mm(s.size)} across`
+  const st = stretchOf(s), stretched = st ? `stretched ${st.ratio} times along ${st.axis.toUpperCase()}${st.angle ? ` turned ${st.angle}°` : ''}` : ''
+  if (s?.graded) {
+    const g = s.graded, rims = g.rims?.picks.length ? `finer at ${g.rims.picks.length} ${g.rims.picks.length === 1 ? 'edge' : 'edges'} over ${mm(g.rims.reach)}` : ''
+    return [`graded from ${mm(g.minSize)} to ${mm(s.size)}${st ? ' across' : ''}`, g.curves === false ? '' : `following curves within ${mm(g.error)}`, rims, stretched].filter(Boolean).join(', ')
+  }
+  if (s && st) return `${stretched}, ${mm(s.size)} across`
   return null
 }
 
@@ -99,7 +109,7 @@ export const smallestSize = (s: RemeshSettings) => s.graded ? Math.min(s.size, s
 
 export async function remesh(mesh: Mesh, s: RemeshSettings, keep: Uint8Array | null = null,
   onProgress?: (pass: number, passes: number, points: number) => void): Promise<RemeshResult> {
-  const st = shapeOf(s) === 'stretched' ? s.stretch! : null, dir = st ? stretchDirection(st) : null
+  const st = stretchOf(s), dir = st ? stretchDirection(st) : null
   // A stretched remesh works on the model squeezed along the direction, then stretches the result back.
   const work: Mesh = st && dir ? { ...mesh, positions: scaleAlong(mesh.positions, dir, 1 / st.ratio) } : mesh
   checkSize(work, s.size)
@@ -130,7 +140,8 @@ export async function remesh(mesh: Mesh, s: RemeshSettings, keep: Uint8Array | n
     if (cad) m.HEAP32.set(cad, pCad / 4)
     if (factor) m.HEAPF64.set(factor, pFactor / 8)
     if (pairs?.length) { m.HEAPU32.set(pairs, pPairs / 4); m._rs_features(pPairs, pairs.length / 2) }
-    if (s.graded) m._rs_graded(smallestSize(s) * AIM_SHARE, s.size * AIM_SHARE, s.graded.error, pFactor)
+    // With Follow curves off, a tolerance no curve reaches, so the factor alone sizes the triangles.
+    if (s.graded) m._rs_graded(smallestSize(s) * AIM_SHARE, s.size * AIM_SHARE, s.graded.curves === false ? 1e9 : s.graded.error, pFactor)
     m.onProgress = onProgress
     const t0 = performance.now()
     const sharpDeg = pairs ? 0 : s.keepSharp ? s.sharpAngle : 0

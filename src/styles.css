@@ -578,3 +578,11 @@ label.switch-row > span { display: block; }
 .legend .swatch.pale { background: #eef1ec; }
 .legend .swatch.green { background: #24533f; margin-left: 4px; }
 @media (forced-colors: active) { .legend .swatch { forced-color-adjust: none; } }
+/* The Overhang view's key (1.8): a swatch, what it means and its share of the surface on each line. */
+.climb-key { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.climb-key li { display: grid; grid-template-columns: 12px 1fr auto; align-items: center; gap: 6px; }
+.climb-key b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.climb-swatch { width: 12px; height: 12px; border-radius: 3px; box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .25); }
+@media (max-width: 600px) { .climb-key { flex-basis: 100%; } }
+/* Phones: the six views fit across without scrolling (Overhang made six in 1.8). */
+@media (max-width: 420px) { .floating-bar[aria-label='View'] button { padding: 0 5px; font-size: 12px; } }

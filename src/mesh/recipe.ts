@@ -4,6 +4,7 @@
 // pick is stored as triangle numbers with a fingerprint of the model it was made on, and works only on that model.
 import type { CadShape } from './cad'
 import type { RemeshSettings } from './remesh'
+import { REACH_RANGE, type RimPick } from './rimfield'
 import { STRETCH_RANGE, type Stretch } from './stretch'
 import { LEAST_ANGLE_RANGE, SCAFFOLD_DEFAULTS, type ScaffoldKind, type ScaffoldSettings } from '../scaffold/build'
 import type { PipeSizes } from '../scaffold/tubes'
@@ -108,13 +109,24 @@ function readStep(x: unknown, n: number): Step {
     if (g && typeof g === 'object') {
       if (!isNum(g.minSize) || !(g.minSize > 0) || !isNum(g.error) || !(g.error > 0)) throw bad('has a Graded remesh without its smallest size and curve error in mm')
       settings.graded = { minSize: g.minSize, error: g.error }
+      // Follow curves off and Finer at rims (1.8).
+      if (g.curves === false) settings.graded.curves = false
+      const r = g.rims as Record<string, unknown> | null | undefined
+      if (r && typeof r === 'object') {
+        if (!isNum(r.reach) || !(r.reach >= REACH_RANGE[0] && r.reach <= REACH_RANGE[1]) || !Array.isArray(r.picks)) throw bad(`has Finer at rims without its picks and a Reach from ${REACH_RANGE[0]} to ${REACH_RANGE[1]} mm`)
+        const picks = r.picks.map(x => {
+          const q = x as Record<string, unknown> | null
+          if (!q || (q.kind !== 'rim' && q.kind !== 'sharp') || !isV3(q.centre) || !isNum(q.length) || !(q.length > 0)) throw bad('has a Finer at rims pick without its kind, centre and length')
+          return { kind: q.kind, centre: q.centre, length: q.length } as RimPick
+        })
+        settings.graded.rims = { picks, reach: r.reach }
+      }
     }
     const st = t.stretch as Record<string, unknown> | null | undefined
     if (st && typeof st === 'object') {
       if ((st.axis !== 'x' && st.axis !== 'y' && st.axis !== 'z') || !isNum(st.ratio) || !(st.ratio >= STRETCH_RANGE[0] && st.ratio <= STRETCH_RANGE[1])) throw bad(`has a Stretched remesh without its direction and a stretch from ${STRETCH_RANGE[0]} to ${STRETCH_RANGE[1]}`)
       settings.stretch = { axis: st.axis, angle: isNum(st.angle) ? st.angle : 0, ratio: st.ratio }
     }
-    if (settings.graded && settings.stretch) throw bad('is both Graded and Stretched, which can’t be combined')
     return { type: 'remesh', settings }
   }
   if (s.type === 'delete' || s.type === 'keep' || s.type === 'unkeep' || s.type === 'finer' || s.type === 'coarser' || s.type === 'resetSize') {
@@ -151,7 +163,7 @@ export function stepName(s: Step): string {
   if (s.type === 'remesh') {
     const mm = (x: number) => `${x.toLocaleString('en-US', { maximumSignificantDigits: 3 })} mm`
     const g = s.settings.graded, st = s.settings.stretch
-    if (g) return `Remesh graded, ${mm(g.minSize)} to ${mm(s.settings.size)}`
+    if (g) return `Remesh graded, ${mm(g.minSize)} to ${mm(s.settings.size)}${g.rims?.picks.length ? ', finer at rims' : ''}${st && st.ratio > 1 ? `, stretched ${st.ratio}× along ${st.axis.toUpperCase()}` : ''}`
     if (st) return `Remesh stretched ${st.ratio}× along ${st.axis.toUpperCase()}${st.angle ? ` turned ${st.angle}°` : ''}, ${mm(s.settings.size)} across`
     return `Remesh at ${mm(s.settings.size)}`
   }

@@ -6,6 +6,8 @@ import { Histogram } from './components/Histogram'
 import { Modal } from './components/Modal'
 import { SectionInset } from './components/SectionInset'
 import { GapLegend } from './components/GapLegend'
+import { ClimbLegend } from './components/ClimbLegend'
+import { type Climb, climbFaces } from './components/climb'
 import { setHoverFace } from './components/hover'
 import { TabPanel, Tabs } from './components/Tabs'
 import { TooltipLayer } from './components/Tooltip'
@@ -21,7 +23,8 @@ import { growthRange, MOST_TRIANGLES_OFFERED, roundSize, sizeRange } from './mes
 import { selectionArea, splitKeptEdges } from './mesh/edit'
 import { estimateTriangles, sizeForTriangles } from './mesh/estimate'
 import { type Axis, squeezedArea, STRETCH_RANGE, type Stretch, stretchDirection, TURNS_TOWARD } from './mesh/stretch'
-import { type Graded, type RemeshSettings as Settings, shapeOf } from './mesh/remesh'
+import { type Graded, type RemeshSettings as Settings, shapeOf, stretchOf } from './mesh/remesh'
+import { edgeLines, type EdgeLine, findPick, pickOf, REACH_RANGE, type RimGrading, spanOf } from './mesh/rimfield'
 import type { Measure } from './mesh/quality'
 import { SHARP_DEFAULT, SHARP_RANGE, type RemeshSettings } from './mesh/remesh'
 import type { Mesh } from './mesh/types'
@@ -32,6 +35,7 @@ import { GROWTH_URL, makeRecord, watchGrowth } from './lib/send'
 
 // The Compare divider stays between the side panels, so it can always be grabbed again.
 const SPLIT_MIN = 25, SPLIT_MAX = 75
+const RIMS_GONE = 'None of the rims or sharp edges picked for Finer at rims is on the model now: pick them again, or turn Finer at rims off.'
 const QUICK_START_KEY = 'remesh-studio:quick-start-dismissed'
 const GROWTH_SLOW = 30_000
 const SLIDER_STEPS = 400
@@ -121,6 +125,11 @@ export default function App() {
   const [sizes, setSizes] = useState<Int8Array>(new Int8Array(0))
   // The Graded and Stretched settings last used, so switching to Even and back keeps them. minSize 0: a third of the size.
   const [gradedDraft, setGradedDraft] = useState<Graded>({ minSize: 0, error: 0.05 })
+  // Finer at rims as last set, so turning it off and on keeps the picks; the line pointed at in its list; and whether
+  // the list shows every line or the first few.
+  const [rimDraft, setRimDraft] = useState<RimGrading | null>(null)
+  const [hoverLine, setHoverLine] = useState<number | null>(null)
+  const [allLines, setAllLines] = useState(false)
   const [stretchDraft, setStretchDraft] = useState<Stretch>({ axis: 'z', angle: 0, ratio: 3 })
   const [selection, setSelection] = useState<{ faces: Uint8Array; count: number; area: number }>({ faces: new Uint8Array(0), count: 0, area: 0 })
   const [history, setHistory] = useState({ undo: false, redo: false })
@@ -200,7 +209,8 @@ export default function App() {
     if (!r.measure.closed) setScaffold(s => (s.kind === 'inside' ? { ...s, kind: 'cells' } : s))
     setKeep(new Uint8Array(r.measure.triangles))
     setSizes(new Int8Array(r.measure.triangles))
-    setGradedDraft(g => ({ ...g, minSize: 0 }))
+    // Finer at rims' picks belong to the model they were picked on.
+    setGradedDraft(g => ({ ...g, minSize: 0, rims: null })); setRimDraft(null); setHoverLine(null); setAllLines(false)
     setSelection({ faces: new Uint8Array(r.measure.triangles), count: 0, area: 0 })
     setHistory({ undo: false, redo: false })
     setUnsaved(false)
@@ -209,7 +219,7 @@ export default function App() {
     // The cut starts through the middle of the new model.
     setSection({ on: false, at: frameOf(r.view).center[0], cut: null })
     // A new model starts at its own size, with long-triangle splitting off again (it is per model) and no old note.
-    setSettings(s => ({ ...s, size: startSize(r.measure.radius), splitLong: false, graded: s.graded ? { ...s.graded, minSize: Math.round(startSize(r.measure.radius) / 3 * 10) / 10 } : s.graded }))
+    setSettings(s => ({ ...s, size: startSize(r.measure.radius), splitLong: false, graded: s.graded ? { ...s.graded, minSize: Math.round(startSize(r.measure.radius) / 3 * 10) / 10, rims: null } : s.graded }))
     setSizeNote('')
     setFrameKey(k => k + 1)
     setProblem(r.report.problem ?? null)
@@ -448,6 +458,8 @@ export default function App() {
   const fromSlider = (t: number) => Math.min(sizeMax, Math.max(sizeMin, roundSize(sizeMin * (sizeMax / sizeMin) ** (t / SLIDER_STEPS))))
   const showingModel = editing || showOriginal || !result
   const shown = showingModel ? model?.view ?? null : result!.view
+  // The remesh is stretched (Stretched, or Graded with Stretched too), so Growth Studio splits its long edges at once.
+  const sentStretched = result?.shape === 'stretched' || !!stretchOf(result?.settings)
   // The Cells view's walls, asked for when the view is on and the mesh shown changes.
   // Cells split at sharp edges at the Sharp edges angle, or only at rims with Sharp edges off.
   const cellAngle = settings.keepSharp ? settings.sharpAngle : null
@@ -544,7 +556,7 @@ export default function App() {
       else if (e.key === 'Delete' || e.key === 'Backspace') { if (tab === 'edit' && selection.count) void edit('delete') }
       else if (e.key === '[') setBrushSize(s => Math.max(0.5, Math.round(s * 0.8 * 10) / 10))
       else if (e.key === ']') setBrushSize(s => Math.min(brushMax, Math.round(s * 1.25 * 10) / 10))
-      else if (k === 'v') setMode(m => (m === 'shaded' ? 'triangles' : m === 'triangles' ? 'quality' : m === 'quality' ? 'cells' : m === 'cells' ? 'gap' : 'shaded'))
+      else if (k === 'v') setMode(m => (m === 'shaded' ? 'triangles' : m === 'triangles' ? 'quality' : m === 'quality' ? 'cells' : m === 'cells' ? 'gap' : m === 'gap' ? 'climb' : 'shaded'))
       else if (k === 'g') { if (result && !editing) setShowOriginal(o => !o) }
       else if (e.key === 'Escape') setTool('orbit')
       else if (e.key === '?') setHelp(true)
@@ -594,10 +606,56 @@ export default function App() {
   const shape = shapeOf(settings)
   // Stretched: even on the model squeezed along the direction, so the estimate uses the squeezed area.
   const stretchArea = useMemo(() => (model && settings.stretch ? squeezedArea(model.original, settings.stretch) : 0), [model, settings.stretch])
-  const areaFor = shape === 'stretched' && model && model.measure.area > 0 ? freeArea * stretchArea / model.measure.area : freeArea
+  const areaFor = stretchOf(settings) && model && model.measure.area > 0 ? freeArea * stretchArea / model.measure.area : freeArea
   const estimate = model ? estimateTriangles(areaFor, lineLength, settings.size, settings.keepSharp) + keptTriangles : 0
   // Graded: between all at the largest size and all at the smallest; where it lands depends on how the surface bends.
-  const gradedMost = model && settings.graded ? estimateTriangles(freeArea, lineLength, settings.graded.minSize, settings.keepSharp) + keptTriangles : 0
+  const gradedMost = model && settings.graded ? estimateTriangles(areaFor, lineLength, settings.graded.minSize, settings.keepSharp) + keptTriangles : 0
+  // Finer at rims (1.8): the model's rims and lines of sharp edges, the ones picked (null where a pick's line is gone)
+  // and the one pointed at in the list, drawn in the view.
+  // Only in Graded, where they are picked: on a big model they take a while.
+  const current = model?.original ?? null, gradedOn = !!settings.graded
+  const lines = useMemo(() => (current && gradedOn ? edgeLines(current, settings.sharpAngle) : []), [current, gradedOn, settings.sharpAngle])
+  // The Overhang view: the Scaffold tab's Least angle and the remesh's stretch, and each face's colour, worked out once
+  // for the view and its key.
+  const stretchSet = settings.stretch
+  const climb = useMemo<Climb>(() => ({ angle: scaffold.leastAngle, stretch: stretchSet && stretchSet.ratio > 1 ? stretchSet : null }), [scaffold.leastAngle, stretchSet])
+  const climbView = useMemo(() => (mode === 'climb' && shown ? climbFaces(shown.positions, shown.indices, climb) : null), [mode, shown, climb])
+  const span = useMemo(() => (model ? spanOf(model.original) : 0), [model])
+  const rimGrading = settings.graded?.rims ?? null
+  const picked = useMemo(() => (rimGrading ? rimGrading.picks.map(p => findPick(lines, p, span)) : []), [rimGrading, lines, span])
+  const segmentsOf = useCallback((ls: (EdgeLine | null)[]) => {
+    if (!model || !ls.some(Boolean)) return null
+    const P = model.original.positions, out: number[] = []
+    for (const l of ls) if (l) for (const v of l.segments) out.push(P[3 * v], P[3 * v + 1], P[3 * v + 2])
+    return Float32Array.from(out)
+  }, [model])
+  const pickedOn = picked.filter(Boolean).length, pickedGone = picked.length - pickedOn
+  const rimsGone = !!rimGrading && rimGrading.picks.length > 0 && pickedOn === 0
+  const pickedLines = useMemo(() => (tab === 'remesh' && rimGrading ? segmentsOf(picked) : null), [tab, rimGrading, picked, segmentsOf])
+  const hoverLines = useMemo(() => (tab === 'remesh' && hoverLine !== null && lines[hoverLine] ? segmentsOf([lines[hoverLine]]) : null), [tab, hoverLine, lines, segmentsOf])
+  // A line's name: where it is (at the top or bottom of the model, or its height), and how long.
+  const zRange = useMemo(() => { let lo = Infinity, hi = -Infinity; if (model) for (let i = 2; i < model.original.positions.length; i += 3) { lo = Math.min(lo, model.original.positions[i]); hi = Math.max(hi, model.original.positions[i]) } return [lo, hi] }, [model])
+  const lineName = (l: EdgeLine) => {
+    const near = Math.max(0.05, (zRange[1] - zRange[0]) * 0.01), what = l.kind === 'rim' ? 'Rim' : 'Sharp edge'
+    const where = l.high >= zRange[1] - near && l.low >= zRange[1] - 2 * near ? 'at the top' : l.low <= zRange[0] + near && l.high <= zRange[0] + 2 * near ? 'at the bottom'
+      : Math.abs(l.high - l.low) < near ? `at Z ${fmt(l.low, 1)}` : `from Z ${fmt(l.low, 1)} to ${fmt(l.high, 1)}`
+    return `${what} ${where}, ${mm(l.length)}`
+  }
+  const setRims = (on: boolean) => {
+    if (!settings.graded) return
+    if (!on) { setRimDraft(settings.graded.rims ?? rimDraft); setGraded({ rims: null }); return }
+    // The highest rim at least half as long as the longest, so not a small hole in a scan.
+    const rims = lines.filter(l => l.kind === 'rim'), longest = Math.max(0, ...rims.map(l => l.length))
+    const first = rims.find(l => l.length >= longest / 2) ?? lines[0]
+    const back = rimDraft && rimDraft.picks.some(p => findPick(lines, p, span)) ? rimDraft : null
+    const reach = Math.min(REACH_RANGE[1], Math.max(REACH_RANGE[0], Math.round(span / 3)))
+    setGraded({ rims: back ?? { picks: first ? [pickOf(first)] : [], reach } })
+  }
+  const toggleLine = (l: EdgeLine) => {
+    if (!rimGrading) return
+    // Off drops every pick standing for it; on adds it, and drops picks whose lines are gone.
+    setGraded({ rims: { ...rimGrading, picks: picked.includes(l) ? rimGrading.picks.filter((_, i) => picked[i] !== l) : [...rimGrading.picks.filter((_, i) => picked[i]), pickOf(l)] } })
+  }
   const painted = useMemo(() => { let finer = 0, coarser = 0; for (const l of sizes) { if (l < 0) finer++; else if (l > 0) coarser++ } return { finer, coarser } }, [sizes])
   const setShape = (to: 'even' | 'graded' | 'stretched') => {
     setSizeNote('')
@@ -660,7 +718,7 @@ export default function App() {
   }}>
     <TooltipLayer />
     <div className="stage" ref={stage}>
-      <Viewport view={shown} frame={frame} mode={editing && mode === 'quality' ? 'triangles' : mode} frameKey={frameKey} orbit={!editing || tool === 'orbit'} marks={marks} clipX={clipX} cells={cellsShown} onPick={onPick} onHover={mode === 'gap' ? setHoverFace : undefined} pipes={pipesShown ? scaffoldBuilt!.parts : null} pipesStale={scaffoldStale}
+      <Viewport view={shown} frame={frame} mode={editing && mode === 'quality' ? 'triangles' : mode} frameKey={frameKey} orbit={!editing || tool === 'orbit'} marks={marks} clipX={clipX} cells={cellsShown} picked={pickedLines} hovered={hoverLines} onPick={onPick} onHover={mode === 'gap' || mode === 'climb' ? setHoverFace : undefined} climb={climbView} pipes={pipesShown ? scaffoldBuilt!.parts : null} pipesStale={scaffoldStale}
         arrow={tab === 'remesh' && settings.stretch ? stretchDirection(settings.stretch) : tab === 'scaffold' && ownCells && scaffold.own.stretch ? stretchDirection(scaffold.own.stretch) : null} />
       {compare && result && !showingModel && model && frame && <>
         <CompareLayer view={model.view} frame={frame} mode={mode} split={split} clipX={clipX} />
@@ -787,7 +845,7 @@ export default function App() {
             <button type="button" aria-pressed={sizeBy === 'count'} aria-disabled={shape === 'graded'} data-tip={shape === 'graded' ? 'A Graded remesh’s count depends on how the surface bends, so set its sizes instead.' : 'Type how many triangles you want; the Triangle size is worked out from the estimate.'} onClick={() => { setSizeBy('count'); setSizeNote('') }}>Count</button>
           </div>
           <div className="size-row" data-tip={sizeBy === 'size' ? (shape === 'graded' ? 'The largest triangles, where the surface is flat or bends gently. Drag, or type a size and press Enter.' : shape === 'stretched' ? 'The triangles’ size across the direction; along it they are Stretch times longer. Drag, or type a size and press Enter.' : 'The longest edge you want; most edges come out a little shorter. Drag, or type a size and press Enter.') : 'Type a number of triangles and press Enter: the Triangle size is set to make about that many.'}>
-            <label htmlFor="size-range">{shape === 'graded' ? 'Largest size' : shape === 'stretched' ? 'Size across' : 'Triangle size'}</label>
+            <label htmlFor="size-range">{shape === 'graded' ? (settings.stretch ? 'Largest size across' : 'Largest size') : shape === 'stretched' ? 'Size across' : 'Triangle size'}</label>
             <span className="unit-field">
               <input type="text" inputMode="decimal" aria-label={sizeBy === 'count' ? 'Number of triangles' : shape === 'graded' ? 'Largest size in mm' : shape === 'stretched' ? 'Size across in mm' : 'Triangle size in mm'} aria-disabled={!model || !!busy}
                 value={fieldText} onFocus={() => { fieldFocused.current = true }} onChange={e => setFieldText(e.target.value)}
@@ -806,11 +864,41 @@ export default function App() {
                 style={{ ['--fill' as string]: `${((Math.min(settings.graded.minSize, settings.size) - sizeMin) / Math.max(0.01, settings.size - sizeMin)) * 100}%` }}
                 onChange={e => setGraded({ minSize: +e.target.value })} />
             </label>
+            <label className="switch-row" data-tip="Smaller triangles where the surface bends, so they follow its curves. Off, the sizes come from Finer at rims and painted sizes alone, so a rounded model can grade from its rims.">
+              <span>Follow curves</span>
+              <input type="checkbox" checked={settings.graded.curves !== false} disabled={!model || !!busy} onChange={e => setGraded({ curves: e.target.checked ? undefined : false })} />
+            </label>
             <label data-tip="How far a triangle may sit from the curved surface: smaller makes more, smaller triangles where it bends. Most triangles stay within it while the Smallest size allows: pmp lets edges run a third longer than it asks, so a few, where a curve meets a flat, reach nearly twice it, and where the Smallest size holds the triangles back, more. Details finer than the triangles aren't followed. The Gap view shows where.">
               <span>Follow curves within<b>{fmt(settings.graded.error, 2)} mm</b></span>
-              <input type="range" min={0.01} max={0.2} step={0.01} value={settings.graded.error} disabled={!model || !!busy} aria-valuetext={`${fmt(settings.graded.error, 2)} mm`}
+              <input type="range" min={0.01} max={0.2} step={0.01} value={settings.graded.error} disabled={!model || !!busy || settings.graded.curves === false} aria-valuetext={`${fmt(settings.graded.error, 2)} mm`}
                 style={{ ['--fill' as string]: `${((settings.graded.error - 0.01) / 0.19) * 100}%` }}
                 onChange={e => setGraded({ error: +e.target.value })} />
+            </label>
+            <label className="switch-row" data-tip={lines.length ? 'The Smallest size along the rims and sharp edges you pick, growing evenly to the Largest size over the Reach, measured along the surface.' : 'This model has no rims or sharp edges to pick.'}>
+              <span>Finer at rims</span>
+              <input type="checkbox" checked={!!rimGrading} disabled={!model || !!busy || (!lines.length && !rimGrading)} onChange={e => setRims(e.target.checked)} />
+            </label>
+            {rimGrading && <>
+              <div className="edge-choice" role="group" aria-label="Rims and sharp edges to grade from" onMouseLeave={() => setHoverLine(null)}>
+                {(allLines ? lines : lines.slice(0, 6)).map((l, i) => <label key={i} className="switch-row" data-tip={`${l.kind === 'rim' ? 'A rim: a loop of open edges.' : 'A line of edges bending more than the Sharp edges angle.'} Point at it to see it in the view, blue; picked lines show teal.`}
+                  onMouseEnter={() => setHoverLine(i)} onFocus={() => setHoverLine(i)} onBlur={() => setHoverLine(null)}>
+                  <span>{lineName(l)}</span>
+                  <input type="checkbox" checked={picked.includes(l)} disabled={!!busy} onChange={() => toggleLine(l)} />
+                </label>)}
+                {lines.length > 6 && <button type="button" onClick={() => setAllLines(a => !a)}>{allLines ? 'Fewer' : `${lines.length - 6} more`}</button>}
+              </div>
+              <p className="hint">{pickedOn ? `Finest along ${pickedOn} ${pickedOn === 1 ? 'line' : 'lines'}.` : 'Pick a rim or sharp edge above.'}{pickedGone ? ` ${pickedGone} picked ${pickedGone === 1 ? 'line is' : 'lines are'} no longer on the model and ${pickedGone === 1 ? 'is' : 'are'} left out.` : ''}</p>
+              <label data-tip="How far from the picked lines, along the surface, the triangles grow from the Smallest to the Largest size. Beyond it they stay at the Largest.">
+                <span>Reach<b>{mm(rimGrading.reach)}</b></span>
+                <input type="range" min={REACH_RANGE[0]} max={Math.max(REACH_RANGE[0] + 1, Math.min(REACH_RANGE[1], Math.ceil(span)))} step={span > 50 ? 1 : 0.5} value={rimGrading.reach} disabled={!model || !!busy} aria-valuetext={mm(rimGrading.reach)}
+                  style={{ ['--fill' as string]: `${((rimGrading.reach - REACH_RANGE[0]) / Math.max(1, Math.min(REACH_RANGE[1], Math.ceil(span)) - REACH_RANGE[0])) * 100}%` }}
+                  onChange={e => setGraded({ rims: { ...rimGrading, reach: +e.target.value } })} />
+              </label>
+              {settings.graded.curves !== false && <p className="hint">Follow curves is on too, so where the surface bends the triangles stay small past the Reach. Turn it off to grade from the rims alone.</p>}
+            </>}
+            <label className="switch-row" data-tip="Longer triangles along one direction as well, as Stretched makes them: graded on the model squeezed along it, then stretched back. Sizes are then across the direction.">
+              <span>Stretched too</span>
+              <input type="checkbox" checked={!!settings.stretch} disabled={!model || !!busy} onChange={e => setSettings(s => ({ ...s, stretch: e.target.checked ? stretchDraft : null }))} />
             </label>
           </>}
           {settings.stretch && <>
@@ -900,9 +988,9 @@ export default function App() {
         </section>
         <section>
           <h2>Growth Studio</h2>
-          <p className="hint">{result ? `Sends the remesh with its split length, ${fmt(result.size, 1)} mm${result.shape === 'graded' ? ' (its largest size)' : result.shape === 'stretched' ? ' (its size across)' : ''}${result.shape === 'stretched' ? '.' : ', so Growth Studio leaves its triangles as they are.'}` : 'Sends the model as it is; remesh it first to send even triangles Growth Studio leaves as they are.'}</p>
+          <p className="hint">{result ? `Sends the remesh with its split length, ${fmt(result.size, 1)} mm${result.shape === 'graded' ? (sentStretched ? ' (its largest size across)' : ' (its largest size)') : result.shape === 'stretched' ? ' (its size across)' : ''}${sentStretched ? '.' : ', so Growth Studio leaves its triangles as they are.'}` : 'Sends the model as it is; remesh it first to send even triangles Growth Studio leaves as they are.'}</p>
           {result?.shape === 'graded' && <p className="hint">Graded: Growth Studio splits any edge that grows past the split length, here the largest size, so the small triangles split later, once they have grown.</p>}
-          {result?.shape === 'stretched' && <p className="hint">Stretched: Growth Studio splits the long edges along the stretch at once and grows evenly from there, so the stretch fades. Stretched is mainly for cells and patterns.</p>}
+          {sentStretched && <p className="hint">Stretched: Growth Studio splits the long edges along the stretch at once and grows evenly from there, so the stretch fades. Stretched is mainly for cells and patterns.</p>}
           <button type="button" className="wide primary" aria-disabled={!model || !!busy} data-tip={model ? 'Open the mesh in Growth Studio, in the tab already open or a new one. Growth Studio asks before replacing unsaved work.' : 'Open a model first.'} onClick={sendToGrowth}>Send to Growth Studio</button>
           <p className="hint">Needs Growth Studio 0.19.0 or later at the same address (gil336699.github.io). Export OBJ works anywhere.</p>
         </section>
@@ -912,9 +1000,9 @@ export default function App() {
     <section className="center" aria-label="3D view">
       <div className="viewport-bars"><div className="viewport-bar-row">
         <div className="floating-bar glass" role="group" aria-label="View">
-          {(['shaded', 'triangles', 'quality', 'cells', 'gap'] as ViewMode[]).map(m => <button key={m} type="button" aria-pressed={mode === m && !pipesShown} aria-disabled={pipesShown} data-key="V"
-            data-tip={pipesShown ? 'The view shows the scaffold’s pipes now. These views show the mesh: open another tab to see them.' : m === 'shaded' ? 'The surface alone.' : m === 'triangles' ? 'The surface with its triangles.' : m === 'quality' ? 'Thin triangles light orange, flagged ones dark red.' : m === 'gap' ? 'How far each new triangle sits from the model before the remesh, in mm: light red at 0.05 mm, deep red at 0.2 mm and more.' : `Each point's cell: the polygon through the centres of its triangles, as Export cells writes them.${cellsReady ? ` ${fmt(cellsView!.count)} cells.` : ''}`}
-            onClick={() => { if (!pipesShown) setMode(m) }}>{m[0].toUpperCase() + m.slice(1)}</button>)}
+          {(['shaded', 'triangles', 'quality', 'cells', 'gap', 'climb'] as ViewMode[]).map(m => <button key={m} type="button" aria-pressed={mode === m && !pipesShown} aria-disabled={pipesShown} data-key="V"
+            data-tip={pipesShown ? 'The view shows the scaffold’s pipes now. These views show the mesh: open another tab to see them.' : m === 'shaded' ? 'The surface alone.' : m === 'triangles' ? 'The surface with its triangles.' : m === 'quality' ? 'Thin triangles light orange, flagged ones dark red.' : m === 'climb' ? `Where a scaffold’s cells can climb at the Least angle, ${scaffold.leastAngle}°, and the stretch they need: green enough if cells point up, amber needs more, red flatter than the angle, so struts there bridge or need supports.` : m === 'gap' ? 'How far each new triangle sits from the model before the remesh, in mm: light red at 0.05 mm, deep red at 0.2 mm and more.' : `Each point's cell: the polygon through the centres of its triangles, as Export cells writes them.${cellsReady ? ` ${fmt(cellsView!.count)} cells.` : ''}`}
+            onClick={() => { if (!pipesShown) setMode(m) }}>{m === 'climb' ? 'Overhang' : m[0].toUpperCase() + m.slice(1)}</button>)}
         </div>
         <div className="floating-bar glass" role="group" aria-label="Compare and cut">
           <button type="button" aria-pressed={showingModel && !!result && !editing} aria-disabled={!result || editing} data-key="G"
@@ -933,6 +1021,7 @@ export default function App() {
             <b>{fmt(section.at - cx, 1)} mm</b>
           </label>
         </div></div>}
+        {mode === 'climb' && <div className="viewport-bar-row"><ClimbLegend view={shown} climb={climb} faces={climbView} /></div>}
         {mode === 'gap' && <div className="viewport-bar-row"><GapLegend gaps={showingModel ? null : result?.view.gaps ?? null} why={!result ? 'none' : editing ? 'editing' : showingModel ? 'original' : null} /></div>}
       </div>
       {quickStart && <section className="quick-start glass" aria-labelledby="quick-start-title">
@@ -951,8 +1040,8 @@ export default function App() {
                 : tab === 'scaffold' ? <button type="button" className="primary" data-key="Space" aria-disabled={!model || !!busy || (scaffold.kind === 'inside' && !model.measure.closed)}
                   data-tip={!model ? 'Open a model first.' : scaffold.kind === 'inside' && !model.measure.closed ? 'Inside fills a closed model; this one is open.' : busy?.kind === 'scaffold' ? 'Building the pipes: this step can’t be stopped.' : 'Build the curves and the pipes round them, and show them.'}
                   onClick={() => void buildScaffold()}>{scaffoldBuilt && !scaffoldStale ? 'Build again' : 'Build scaffold'}</button>
-                : <button type="button" className="primary" data-key="Space" aria-disabled={!model || !!busy}
-                  data-tip={model ? (shape === 'graded' ? 'Rebuild the triangles, smaller where the surface bends.' : shape === 'stretched' ? 'Rebuild the triangles, stretched along the direction.' : 'Rebuild the triangles evenly at the Triangle size.') : 'Open a model first.'} onClick={() => void runRemesh()}>Remesh</button>}
+                : <button type="button" className="primary" data-key="Space" aria-disabled={!model || !!busy || rimsGone}
+                  data-tip={model ? rimsGone ? RIMS_GONE : (shape === 'graded' ? 'Rebuild the triangles, smaller where the surface bends.' : shape === 'stretched' ? 'Rebuild the triangles, stretched along the direction.' : 'Rebuild the triangles evenly at the Triangle size.') : 'Open a model first.'} onClick={() => void runRemesh()}>Remesh</button>}
             </div>
             <div className="timeline-status" role="status" data-error={!busy && isError(status)}>{busy?.kind === 'scaffold' ? (busy.passes && (busy.pass ?? 0) < busy.passes ? `Making the cells’ own remesh: pass ${busy.pass ?? 0} of ${busy.passes}…` : 'Building the pipes…') : tab === 'scaffold' && scaffoldBuilt && scaffoldStale && !busy ? 'Settings changed: the faded pipes are the last build. Build again to update them.' : busy?.kind === 'remesh' && busy.passes ? (busy.retrying ? `It ran away on long CAD triangles; splitting them and running again${busy.pass ? `: pass ${busy.pass} of ${busy.passes}` : ''}…` : busy.pass ? `Remeshing: pass ${busy.pass} of ${busy.passes}…` : kept ? 'Preparing: splitting the long edges of kept faces, then the first pass…' : 'Remeshing: first pass…') : busy?.kind === 'run' ? `Running the recipe: step ${busy.step} of ${busy.steps}${busy.passes ? `, remesh pass ${busy.pass} of ${busy.passes}` : ''}…` : status}</div>
             {tab === 'scaffold' && scaffoldBuilt && !scaffoldStale && !busy && <div className="next-step" role="group" aria-label="Next step">
@@ -1026,13 +1115,13 @@ export default function App() {
         <div><dt><kbd>[</kbd> <kbd>]</kbd></dt><dd>Brush size</dd></div>
         <div><dt><kbd>⌘Z</kbd> <kbd>⇧⌘Z</kbd></dt><dd>Undo, redo an edit</dd></div>
         <div><dt><kbd>⌘S</kbd></dt><dd>Save the recipe</dd></div>
-        <div><dt><kbd>V</kbd></dt><dd>Next view: Shaded, Triangles, Quality, Cells, Gap</dd></div>
+        <div><dt><kbd>V</kbd></dt><dd>Next view: Shaded, Triangles, Quality, Cells, Gap, Overhang</dd></div>
         <div><dt><kbd>G</kbd></dt><dd>Original on or off</dd></div>
         <div><dt><kbd>Esc</kbd></dt><dd>Back to Orbit, or close a dialog</dd></div>
         <div><dt><kbd>?</kbd></dt><dd>This list</dd></div>
       </dl>
       <h2>Even, Graded, Stretched</h2>
-      <p className="hint"><b>Even</b> makes one size everywhere, the most even triangles, for printing, simulation, cells or growing. <b>Graded</b> makes triangles smaller where the surface bends, between its smallest and largest size, so most stay within the distance you set of its curves, as far as the Smallest size allows; paint Finer or Coarser on faces in the Edit tab to change it there. On CAD files with many small faces it can make more triangles cross. <b>Stretched</b> makes triangles longer along one straight direction, for cells and patterns: the model is squeezed along it, remeshed evenly and stretched back. Faces the direction runs along get the full stretch; faces facing it stay even. A direction that turns across the surface, such as a helix, isn’t possible this way. A stretch across a curve makes facets that cut it, so check the Gap view. Anything stacked along the direction, such as a saucer’s steps, comes closer while squeezed, so check Quality afterwards. The Gap view shows how far each triangle sits from the model before the remesh.</p>
+      <p className="hint"><b>Even</b> makes one size everywhere, the most even triangles, for printing, simulation, cells or growing. <b>Graded</b> makes triangles smaller where the surface bends, between its smallest and largest size, so most stay within the distance you set of its curves, as far as the Smallest size allows; paint Finer or Coarser on faces in the Edit tab to change it there. On CAD files with many small faces it can make more triangles cross. <b>Finer at rims</b> makes it finest along the rims and sharp edges you pick, growing to the largest size over the Reach; turn <b>Follow curves</b> off to grade from them alone, and <b>Stretched too</b> stretches it as well. <b>Stretched</b> makes triangles longer along one straight direction, for cells and patterns: the model is squeezed along it, remeshed evenly and stretched back. Faces the direction runs along get the full stretch; faces facing it stay even. A direction that turns across the surface, such as a helix, isn’t possible this way. A stretch across a curve makes facets that cut it, so check the Gap view. Anything stacked along the direction, such as a saucer’s steps, comes closer while squeezed, so check Quality afterwards. The Gap view shows how far each triangle sits from the model before the remesh. The Overhang view shows where a scaffold’s cells can climb at the Scaffold tab’s Least angle, and how much stretch up the surface they need if they point up.</p>
       <h2>Scaffold: Cells, Woven, Inside</h2>
       <p className="hint"><b>Cells</b> puts a pipe along every wall of the remesh’s cells, as the Cells view shows them: a honeycomb-like lattice over the surface. <b>Woven</b> weaves two nets over and under each other: the triangles’ edges (pale) and the cells’ walls (green). <b>Inside</b> fills a closed model with a 3D foam of cells, like spongy bone, its struts stopping the Edge clearance inside the skin. Cells and Woven can take cells of their own shape, even or stretched, while the remesh you export stays as it is. The pipes are built with hippo-pipe’s MultiPipe (the engine Vessel Studio 3D uses too), which builds them the way Rhino’s MultiPipe does: smooth, round pipes, joined softly where they meet.</p>
       <p className="hint">Remesh Studio {version}. Everything runs in your browser; files stay on your computer. The remesh engine is pmp-library (MIT), with Eigen (MPL-2.0); the view uses three.js (MIT). STEP files are read by occt-import-js and Open CASCADE (LGPL-2.1), loaded separately and only for STEP; their source is on each <a href="https://github.com/gil336699/remesh-studio/releases" data-tip="The releases on GitHub, with the STEP reader’s source attached.">release</a>. See the <a href="THIRD-PARTY-NOTICES.txt" target="_blank" rel="noreferrer" data-tip="Every licence the app includes, in a new tab.">third-party notices</a>.</p>

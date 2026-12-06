@@ -202,7 +202,13 @@ export function splitKeptEdges(m: Mesh, keep: Uint8Array, size: number, maxSplit
 // and these splits stop that. Off by default: on the compost box, with its many small CAD faces, it made more
 // triangles cross. New faces inherit their parent's keep mark and CAD face.
 export const LONG_SPLIT = 4
-export function splitLongEdges(m: Mesh, keep: Uint8Array, size: number, k = LONG_SPLIT, maxSplits = 1_000_000): { mesh: Mesh; keep: Uint8Array; splits: number } {
+// Only near some lines (1.8, Finer at rims): each point's distance from them along the surface, mm (Infinity where none
+// leads), and how far out to split. An edge is split only if a face beside it has a corner within that, plus the
+// face's longest edge (a point anywhere on the face can be that much nearer than its corners), and neither face is
+// kept. A new point is taken as near as it can be: as the farther end of its edge, less half the edge (a distance
+// changes no faster than the way along), so the splits never stop short. The list grows with the points.
+export type SplitNear = { dist: number[]; within: number }
+export function splitLongEdges(m: Mesh, keep: Uint8Array, size: number, k = LONG_SPLIT, maxSplits = 1_000_000, near?: SplitNear): { mesh: Mesh; keep: Uint8Array; splits: number } {
   if (!(size > 0)) return { mesh: m, keep, splits: 0 }
   const P = Array.from(m.positions), F = Array.from(m.indices), K = Array.from(keep), C = m.cad ? Array.from(m.cad) : null
   const key = (a: number, b: number) => (a < b ? `${a},${b}` : `${b},${a}`)
@@ -211,13 +217,21 @@ export function splitLongEdges(m: Mesh, keep: Uint8Array, size: number, k = LONG
   const unlink = (f: number) => { for (let q = 0; q < 3; q++) { const e = key(F[3 * f + q], F[3 * f + (q + 1) % 3]); const l = faces.get(e)!; l.splice(l.indexOf(f), 1); if (!l.length) faces.delete(e) } }
   for (let f = 0; f < F.length / 3; f++) link(f)
   const dist = (a: number, x: number, y: number, z: number) => Math.hypot(P[3 * a] - x, P[3 * a + 1] - y, P[3 * a + 2] - z)
+  const wanted = (list: number[]) => !near || (list.every(f => !K[f]) && list.some(f => {
+    let corner = Infinity, longest = 0
+    for (let q = 0; q < 3; q++) {
+      const u = F[3 * f + q], v = F[3 * f + (q + 1) % 3]
+      corner = Math.min(corner, near.dist[u]); longest = Math.max(longest, dist(u, P[3 * v], P[3 * v + 1], P[3 * v + 2]))
+    }
+    return corner <= near.within + longest
+  }))
   let splits = 0
   for (let pass = 0; pass < 64 && splits < maxSplits; pass++) {
     const long: [number, number, number][] = []
     for (const [e, list] of faces) {
       if (list.length > 2) continue
       const [a, b] = e.split(',').map(Number), l = dist(a, P[3 * b], P[3 * b + 1], P[3 * b + 2])
-      if (l > k * size) long.push([l, a, b])
+      if (l > k * size && wanted(list)) long.push([l, a, b])
     }
     if (!long.length) break
     long.sort((x, y) => y[0] - x[0])
@@ -239,6 +253,7 @@ export function splitLongEdges(m: Mesh, keep: Uint8Array, size: number, k = LONG
       if (far.some(v => height(v) < 0.05 * size)) continue
       const mid = P.length / 3
       P.push(mx, my, mz)
+      if (near) near.dist[mid] = Math.max(0, Math.max(near.dist[a], near.dist[b]) - lab / 2)
       for (const f of [...list]) {
         let q = 0
         while (!((F[3 * f + q] === a && F[3 * f + (q + 1) % 3] === b) || (F[3 * f + q] === b && F[3 * f + (q + 1) % 3] === a))) q++

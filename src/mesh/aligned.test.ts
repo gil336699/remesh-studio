@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { ALIGNED_SHARE, revolutionProfile, taller } from './aligned'
+import { ALIGNED_SHARE, alignedRemesh, BEND, revolutionProfile, roundProfile, taller } from './aligned'
 import { rimLoops } from './clean'
 import { edgeProblems } from './meshCheck'
+import { smallestAngles, wallCheck } from './quality'
 import { parseRecipe, stepName } from './recipe'
 import { remesh, type RemeshSettings } from './remesh'
 import { cadCup, cadRevolve, STEPPED_POT } from './samples'
+import { STEP_PARAMS } from './step'
+import { scaleAlong } from './stretch'
 import { readStepRaw } from './stepFixtures'
 import { buildScaffold, SCAFFOLD_DEFAULTS } from '../scaffold/build'
 import { alongHardEdges } from '../scaffold/edges'
@@ -16,6 +19,18 @@ import type { Mesh } from './types'
 const SCAFFOLD3: RemeshSettings = { size: 17.5, sharpAngle: 60, keepSharp: true, keepRims: true, cadBorders: true, splitLong: false, graded: null, stretch: { axis: 'z', angle: 0, ratio: 1.5 } }
 const PIPES = { node: 1.5, strut: 1.5, end: 1.5 }
 const cup = () => cadCup({ radius: 55, height: 120, segments: 96 })
+const D = Math.PI / 180
+
+// The heights of a remesh's rings above the bed, lowest first: points off the axis, a ring's points within 0.05 mm of
+// each other in height (projected onto a leaning model's facets, they spread by about 0.01 mm).
+function ringHeights(m: Mesh) {
+  const zs: number[] = []
+  for (let i = 0; i < m.positions.length; i += 3) if (Math.hypot(m.positions[i], m.positions[i + 1]) > 1 && m.positions[i + 2] > 0.25) zs.push(m.positions[i + 2])
+  zs.sort((a, b) => a - b)
+  const rings: number[] = []
+  for (let i = 0; i < zs.length; i++) if (!i || zs[i] - zs[i - 1] > 0.05) rings.push(zs[i])
+  return rings
+}
 
 // The Cells scaffold's struts flatter than 35°, counted as Self-supporting counts them (not on the bed, rims or sharp
 // edges), and what Self-supporting does with them.
@@ -169,6 +184,68 @@ describe('Aligned rows (1.9)', () => {
     for (const v of rim) expect(Math.abs(r.positions[3 * v + 2] - 100)).toBeLessThan(1e-9)
   })
 
+  it('gives a soft corner of the profile a ring of its own, so rows don’t cut it, without keeping it as a sharp edge (1.9.1)', async () => {
+    // A cone widening at 37° from upright meets its floor turning 53°, under the sharp-edge angle of 60°. Rows crossed
+    // that corner and cut it: 198 triangles off the model, and the gap loop made the lower wall's rows even.
+    const cone = cadCup({ radius: 60, height: 90, segments: 192, taper: 90 * Math.tan(37 * D) })
+    const out = await remesh(cone, { ...SCAFFOLD3, size: 6, aligned: true })
+    expect(wallCheck(cone, out.mesh, 6).flagged).toHaveLength(0)
+    // Not kept as a sharp edge: it isn't one at this angle.
+    expect(out.sharpEdges).toBe(0)
+    // Rows about twice as tall as even all the way up (7 mm apart in height), not 18 rings with the lower ones 3.6 apart.
+    const zs = ringHeights(out.mesh)
+    expect(zs.length).toBeLessThanOrEqual(13)
+    for (let i = 1; i < zs.length; i++) expect(zs[i] - zs[i - 1]).toBeGreaterThan(5.5)
+    // A STEP import's facets turn at most its angular deflection, 14.3°, so a smooth curve read from STEP gets no bends.
+    expect(BEND).toBeGreaterThan((STEP_PARAMS.angularDeflection * 180) / Math.PI)
+  })
+
+  it('leaves out a bend within a quarter of a row of another, so close corners don’t make sliver triangles (1.9.1)', async () => {
+    // Open cylinders 40 mm across. A 0.3 mm 45° chamfer at the bed edge is two bends a tenth of a row apart, and two 35°
+    // kinks 0.5 mm apart up a wall the same: a ring at each made triangles down to 10.5° and 6.8°. A 1 mm chamfer, a
+    // third of a row, keeps both rings, so its rows don't cut it (66 triangles off the model in 1.9.0).
+    const open = (prof: [number, number][]) => without(cadRevolve(prof, 192), f => f >= (prof.length - 1) * 384 + 192)
+    const s35 = Math.sin(35 * D), c35 = Math.cos(35 * D)
+    const models = [open([[39.7, 0], [40, 0.3], [40, 60]]), open([[40, 0], [40, 30], [40 + 0.5 * s35, 30 + 0.5 * c35], [40 + 0.5 * s35, 60]]), open([[39, 0], [40, 1], [40, 60]])]
+    for (const model of models) {
+      const out = await remesh(model, { ...SCAFFOLD3, size: 6, aligned: true })
+      // Judged before stretching, as the app judges a stretched remesh.
+      const own = smallestAngles(out.mesh), squeezed = smallestAngles({ positions: scaleAlong(out.mesh.positions, [0, 0, 1], 1 / 1.5), indices: out.mesh.indices })
+      expect(Math.min(...Array.from(own, (a, f) => Math.max(a, squeezed[f])))).toBeGreaterThan(25)
+      expect(wallCheck(model, out.mesh, 6).flagged).toHaveLength(0)
+    }
+    // Of the 0.3 mm chamfer's two bends, the lower is kept: the bed edge, 39.7 mm round on the bed, is a ring of points,
+    // and the chamfer's top, 0.3 mm up, isn't.
+    const P = (await remesh(models[0], { ...SCAFFOLD3, size: 6, aligned: true })).mesh.positions
+    let onBedEdge = 0, atTop = 0
+    for (let i = 0; i < P.length; i += 3) {
+      const r = Math.hypot(P[i], P[i + 1])
+      if (Math.abs(P[i + 2]) < 1e-6 && Math.abs(r - 39.7) < 0.01) onBedEdge++
+      if (Math.abs(P[i + 2] - 0.3) < 0.02) atTop++
+    }
+    expect(onBedEdge).toBeGreaterThan(50)
+    expect(atTop).toBe(0)
+  })
+
+  it('makes rows less tall only near a tight curve, so a rounded bed edge leaves a leaning wall its taller rows (1.9.1)', async () => {
+    // The same cone with its bed edge rounded, 8 mm radius in five facets of under 11° each, so no bend. Rows across
+    // the round cut it and are made less tall there. The straight wall above is two segments of the profile (the cut
+    // crosses a facet's diagonal), and without splitting them every row on the lower one was made less tall too: 6.2 mm
+    // apart in height up to 39 mm above the bed, against 7.2 above it.
+    const prof: [number, number][] = []
+    for (let i = 0; i <= 5; i++) { const t = (53 * D * i) / 5; prof.push([60 + 8 * Math.sin(t), 8 - 8 * Math.cos(t)]) }
+    prof.push([prof[5][0] + (90 - prof[5][1]) * Math.tan(37 * D), 90])
+    // Open at the top: a lid fanned from its centre makes every nearest-face search slow.
+    const bands = (prof.length - 1) * 192 * 2, model = without(cadRevolve(prof, 192), f => f >= bands + 192)
+    const out = await remesh(model, { ...SCAFFOLD3, size: 6, aligned: true })
+    expect(wallCheck(model, out.mesh, 6).flagged).toHaveLength(0)
+    // Their full height from 20 mm up: 1.99 × 3.64 mm apart on the model squeezed 1.5×, 9.02 mm up the wall, 7.20 in
+    // height (7.11 as built, a whole number of rows between breaks).
+    const zs = ringHeights(out.mesh).filter(z => z > 15)
+    expect(zs.length).toBeGreaterThan(8)
+    for (let i = 1; i < zs.length; i++) if (zs[i - 1] > 20) expect(zs[i] - zs[i - 1]).toBeGreaterThan(6.9)
+  })
+
   it('makes rows taller where the wall leans, so their slanted walls climb as on an upright wall', () => {
     // A wall crossing the rows at 30° on the surface, on a wall leaning by β (on the model as squeezed by k), rows q
     // times taller: its slope on the model, from level.
@@ -206,6 +283,11 @@ describe('Aligned rows (1.9)', () => {
 
   it('refuses what it can’t do yet and says why: a model not round, a stretch not along Z, kept faces, Graded', async () => {
     await expect(remesh(cadCup({ radius: 40, height: 60, segments: 6 }), { ...SCAFFOLD3, size: 8, aligned: true })).rejects.toThrow(/turned about Z.*strays up to/)
+    // The Overhang view asks the same question, without remeshing, and gets the same answer.
+    const hexagon = cadCup({ radius: 40, height: 60, segments: 6 }), why = roundProfile(hexagon)
+    expect(why).toMatch(/strays up to/)
+    expect(() => alignedRemesh(hexagon, { ...SCAFFOLD3, size: 8, aligned: true })).toThrow(why as string)
+    expect(typeof roundProfile(cup())).toBe('object')
     await expect(remesh(cup(), { ...SCAFFOLD3, stretch: { axis: 'z', angle: 30, ratio: 1.5 }, aligned: true })).rejects.toThrow(/along Z, not turned/)
     await expect(remesh(cup(), { ...SCAFFOLD3, stretch: { axis: 'x', angle: 0, ratio: 1.5 }, aligned: true })).rejects.toThrow(/along Z, not turned/)
     const m = cup(), keep = new Uint8Array(m.positions.length / 3); keep[0] = 1
@@ -216,8 +298,11 @@ describe('Aligned rows (1.9)', () => {
   it('refuses a model it would cover over: slots or windows in its wall', async () => {
     // Six slots from bottom to rim: still round, one rim, but 15 % of the turn missing.
     await expect(remesh(bandedCup((_b, i) => [10, 26, 42, 58, 74, 90].some(s => i >= s && i < s + 3)), { ...SCAFFOLD3, aligned: true })).rejects.toThrow(/covers 85 % of its profile turned round/)
-    // Two small windows: under 1 % of the surface, but two more rims than its profile has.
-    await expect(remesh(bandedCup((b, i) => b === 1 && (i === 20 || i === 60)), { ...SCAFFOLD3, aligned: true })).rejects.toThrow(/3 rims where its profile turned round has 1/)
+    // Two small windows: under 1 % of the surface, but two more rims than its profile has. The Overhang view's check
+    // finds them too, without building the rings.
+    const windows = bandedCup((b, i) => b === 1 && (i === 20 || i === 60))
+    await expect(remesh(windows, { ...SCAFFOLD3, aligned: true })).rejects.toThrow(/3 rims where its profile turned round has 1/)
+    expect(roundProfile(windows)).toMatch(/3 rims where its profile turned round has 1/)
     // The same cup whole is laid out.
     expect((await remesh(bandedCup(() => false), { ...SCAFFOLD3, aligned: true })).borderEdges).toBeGreaterThan(20)
   })

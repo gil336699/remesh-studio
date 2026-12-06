@@ -25,6 +25,7 @@ import { estimateTriangles, sizeForTriangles } from './mesh/estimate'
 import { type Axis, squeezedArea, STRETCH_RANGE, type Stretch, stretchDirection, TURNS_TOWARD } from './mesh/stretch'
 import { type Graded, type RemeshSettings as Settings, shapeOf, stretchOf } from './mesh/remesh'
 import { edgeLines, type EdgeLine, findPick, pickOf, REACH_RANGE, type RimGrading, spanOf } from './mesh/rimfield'
+import { KEEP_REFUSAL, roundProfile } from './mesh/aligned'
 import type { Measure } from './mesh/quality'
 import { SHARP_DEFAULT, SHARP_RANGE, type RemeshSettings } from './mesh/remesh'
 import type { Mesh } from './mesh/types'
@@ -618,9 +619,12 @@ export default function App() {
   const current = model?.original ?? null, gradedOn = !!settings.graded
   const lines = useMemo(() => (current && gradedOn ? edgeLines(current, settings.sharpAngle) : []), [current, gradedOn, settings.sharpAngle])
   // The Overhang view: the Scaffold tab's Least angle and the remesh's stretch, and each face's colour, worked out once
-  // for the view and its key.
-  const stretchSet = settings.stretch
-  const climb = useMemo<Climb>(() => ({ angle: scaffold.leastAngle, stretch: stretchSet && stretchSet.ratio > 1 ? stretchSet : null }), [scaffold.leastAngle, stretchSet])
+  // for the view and its key. With Aligned rows on, their taller rows count, if the remesh can lay this model in them;
+  // if not (not round, openings, kept faces), it says why and shows the remesh without them.
+  const stretchSet = settings.stretch, alignedSet = !!settings.aligned && !settings.graded
+  const alignedRound = useMemo(() => (mode === 'climb' && alignedSet && current ? roundOf(current) : null), [mode, alignedSet, current])
+  const alignedWhyNot = !alignedSet ? null : kept > 0 ? KEEP_REFUSAL : typeof alignedRound === 'string' ? alignedRound : null
+  const climb = useMemo<Climb>(() => ({ angle: scaffold.leastAngle, stretch: stretchSet && stretchSet.ratio > 1 ? stretchSet : null, aligned: alignedSet && !alignedWhyNot }), [scaffold.leastAngle, stretchSet, alignedSet, alignedWhyNot])
   const climbView = useMemo(() => (mode === 'climb' && shown ? climbFaces(shown.positions, shown.indices, climb) : null), [mode, shown, climb])
   const span = useMemo(() => (model ? spanOf(model.original) : 0), [model])
   const rimGrading = settings.graded?.rims ?? null
@@ -1032,7 +1036,7 @@ export default function App() {
             <b>{fmt(section.at - cx, 1)} mm</b>
           </label>
         </div></div>}
-        {mode === 'climb' && <div className="viewport-bar-row"><ClimbLegend view={shown} climb={climb} faces={climbView} /></div>}
+        {mode === 'climb' && <div className="viewport-bar-row"><ClimbLegend view={shown} climb={climb} faces={climbView} alignedWhyNot={alignedWhyNot} /></div>}
         {mode === 'gap' && <div className="viewport-bar-row"><GapLegend gaps={showingModel ? null : result?.view.gaps ?? null} why={!result ? 'none' : editing ? 'editing' : showingModel ? 'original' : null} /></div>}
       </div>
       {quickStart && <section className="quick-start glass" aria-labelledby="quick-start-title">
@@ -1166,6 +1170,15 @@ function gradedNote(r: Remeshed) {
 // Aligned rows run level round Z, so they need a stretch along Z, not turned.
 // What Aligned rows give at a stretch, against the Least angle: the cells' slanted walls on an upright wall climb at
 // atan(k · tan 30°), so they clear an angle θ from k = tan θ / tan 30° (1.21× for 35°, 1.73× for 45°).
+// Whether Aligned rows can lay each model in rings, asked once a model: on a model of a few million faces it takes a few
+// hundred milliseconds, and the Overhang view asks each time it is opened.
+const roundChecks = new WeakMap<Mesh, ReturnType<typeof roundProfile>>()
+const roundOf = (m: Mesh) => {
+  let r = roundChecks.get(m)
+  if (r === undefined) { r = roundProfile(m); roundChecks.set(m, r) }
+  return r
+}
+
 const alignedNote = (k: number, least: number) => {
   const wall = (Math.atan(k * Math.tan(Math.PI / 6)) * 180) / Math.PI, need = Math.tan((least * Math.PI) / 180) / Math.tan(Math.PI / 6)
   const climb = wall >= least

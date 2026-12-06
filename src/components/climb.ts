@@ -10,14 +10,25 @@
 // A Stretched remesh is even on the model squeezed along its direction, so its triangles come out longer up a face by
 // how much less the squeeze shortens a step across it than a step up it: the full stretch on a wall along the
 // direction, less as the face gets flatter. Exact for a stretch straight along an axis; a turned one is approximated.
+//
+// With Aligned rows (1.9.1) the cells do point up, and where the wall leans the rows are made taller, by taller() in
+// mesh/aligned.ts, so the stretch a face has is the remesh's times that: on a cone leaning 27° in at 1.5× along Z,
+// 1.34 × 1.40 = 1.88×, where it needs 1.46×. On cones leaning 0 to 55° in and out, the flattest tenth of the slanted
+// cell walls an Aligned remesh builds starts at most 1.1° below what this predicts. A best case still: rows are made
+// less tall where the profile curves tightly, where neighbouring rings differ in count a few walls lie level, and on
+// steeply narrowing walls some slanted walls fall a degree or two short.
+import { taller } from '../mesh/aligned'
 import { type Stretch, stretchDirection } from '../mesh/stretch'
 
-export type Climb = { angle: number; stretch: Stretch | null }
+// aligned: the remesh lays the model in Aligned rows (a stretch along Z, a round model).
+export type Climb = { angle: number; stretch: Stretch | null; aligned?: boolean }
 // The stretch is enough green; needs more from light amber (a little) to deep orange (twice or more what it has);
 // flatter than the angle dark red; on the bed clay. They differ in grayscale too.
 export const CLIMB_COLOURS = { covered: '#4caf72', little: '#f2c14e', lot: '#c25e00', flat: '#a3221a', bed: '#e4e0da' }
 // Each face: 0 on the bed (it holds struts up), 1 the stretch is enough, 2 it needs more, 3 flatter than the angle.
-export type ClimbFaces = { kind: Uint8Array; need: Float32Array; have: Float32Array; area: [number, number, number, number]; most: number }
+// need: the stretch up the face cells pointing up need there; have: what they get; rows: with Aligned rows, how much
+// taller its rows are made (have includes it), else null.
+export type ClimbFaces = { kind: Uint8Array; need: Float32Array; have: Float32Array; rows: Float32Array | null; area: [number, number, number, number]; most: number }
 
 // Faces lower than this above the model's lowest point, and facing within about 8° of straight down or up, are on the
 // bed, mm.
@@ -31,6 +42,7 @@ export function needFor(angle: number, lean: number): number {
 
 export function climbFaces(P: ArrayLike<number>, F: ArrayLike<number>, c: Climb): ClimbFaces {
   const nf = F.length / 3, kind = new Uint8Array(nf), need = new Float32Array(nf), have = new Float32Array(nf)
+  const rows = c.aligned ? new Float32Array(nf).fill(1) : null
   const area: [number, number, number, number] = [0, 0, 0, 0]
   let z0 = Infinity
   for (let i = 2; i < P.length; i += 3) z0 = Math.min(z0, P[i])
@@ -55,10 +67,14 @@ export function climbFaces(P: ArrayLike<number>, F: ArrayLike<number>, c: Climb)
     const lu = Math.hypot(up[0], up[1], up[2]) || 1
     up = [up[0] / lu, up[1] / lu, up[2] / lu]
     const level = [ny * up[2] - nz * up[1], nz * up[0] - nx * up[2], nx * up[1] - ny * up[0]]
-    const h = squeezed(level) / squeezed(up)
+    // With Aligned rows: taller by how far the face leans from upright on the model as squeezed, as the remesh lays it.
+    const sz = d ? up[2] - (up[0] * d[0] + up[1] * d[1] + up[2] * d[2]) * shrink * d[2] : up[2]
+    const t = rows ? taller(Math.abs(sz) / squeezed(up)) : 1
+    if (rows) rows[f] = t
+    const h = (squeezed(level) / squeezed(up)) * t
     have[f] = h
     // The most any face still short of it needs.
     if (h >= r - 1e-9) { kind[f] = 1; area[1] += ar } else { kind[f] = 2; area[2] += ar; most = Math.max(most, r) }
   }
-  return { kind, need, have, area, most }
+  return { kind, need, have, rows, area, most }
 }

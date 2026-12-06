@@ -570,6 +570,9 @@ label.switch-row > span { display: block; }
 .gap-legend figcaption { display: grid; gap: 2px; color: var(--label-2); }
 .gap-legend .gap-here { color: var(--label); font-variant-numeric: tabular-nums; }
 .gap-legend > .hint { margin: 0; }
+/* The Overhang key's note that Aligned rows can't be used: a line of its own above the key. */
+.gap-legend:has(> .climb-note) { flex-wrap: wrap; row-gap: 4px; }
+.gap-legend > .climb-note { flex-basis: 100%; }
 @media (max-width: 600px) { .gap-legend { flex-wrap: wrap; gap: 6px; } .gap-legend .gap-scale { flex-basis: 100%; } }
 
 /* Woven's key: the view's two pipe colours, outlined so the pale one shows on light glass. */

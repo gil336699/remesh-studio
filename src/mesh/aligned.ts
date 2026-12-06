@@ -174,8 +174,32 @@ const segDist = (x: number, y: number, ax: number, ay: number, bx: number, by: n
 export const roundTolerance = (radius: number) => Math.max(0.3, 0.006 * radius)
 
 // A row: where it sits on the profile, and what it is. pole: a single point on the axis; rim: the model's rim; edge: a
-// sharp edge or CAD face border; plain: between them. fromPole: in the span next to a pole, how many rows from it.
-type Row = { r: number; z: number; u: number; kind: 'pole' | 'rim' | 'edge' | 'plain'; fromPole?: number }
+// sharp edge or CAD face border, kept as one; bend: a corner of the profile too soft to keep as a sharp edge but too
+// sharp for rows to cross, such as the floor of a bowl meeting its wall; plain: between them. fromPole: in the span next
+// to a pole, how many rows from it.
+type Row = { r: number; z: number; u: number; kind: 'pole' | 'rim' | 'edge' | 'bend' | 'plain'; fromPole?: number }
+type Break = 'edge' | 'bend' | null
+
+// A corner of the profile turning more than this, degrees, gets a ring of its own, as a sharp edge does but not kept
+// as one. Rows crossing it would cut it, leaving triangles off the model: a cone widening at 37° from upright meets its
+// floor turning 53°, under a Sharp edges angle of 60°, and rows across that corner left 198 triangles more than the
+// remesh allows off it (up to 0.57 mm at Triangle size 6 mm). It matters only with Sharp edges above it or off: at the
+// default, 30°, such corners are sharp edges. Above a STEP import's facets, which turn at most its angular deflection
+// (14.3°), and those of the models tested (Gil's penholders and the sample vase at most 4.3°); a coarsely exported
+// STL's smooth round can turn more a facet, and each such corner would get a ring.
+export const BEND = 30
+const COS_BEND = Math.cos((BEND * Math.PI) / 180)
+
+// A profile line with each segment longer than most split evenly, each piece on the segment's CAD face.
+export function finer(l: ProfileLine, most: number): ProfileLine {
+  const n = l.r.length, segs = l.closed ? n : n - 1, r: number[] = [], z: number[] = [], cad: number[] = []
+  for (let i = 0; i < segs; i++) {
+    const j = (i + 1) % n, m = Math.max(1, Math.ceil(Math.hypot(l.r[j] - l.r[i], l.z[j] - l.z[i]) / most))
+    for (let t = 0; t < m; t++) { r.push(l.r[i] + ((l.r[j] - l.r[i]) * t) / m); z.push(l.z[i] + ((l.z[j] - l.z[i]) * t) / m); cad.push(l.cad[i] ?? -1) }
+  }
+  if (!l.closed) { r.push(l.r[n - 1]); z.push(l.z[n - 1]) }
+  return { r, z, cad, closed: l.closed }
+}
 
 // How much taller rows are made where the wall leans, in or out. On an upright wall the rows' slanted walls climb at
 // atan(k·tan 30°); where the wall leans by β from upright (on the model as squeezed), a wall crossing the rows at the
@@ -192,10 +216,10 @@ export function taller(cosLean: number): number {
   return Math.min(MOST_TALLER, 1 / Math.sqrt(d))
 }
 
-// The rows along one profile line: its ends, rims and sharp corners are rows, and between them rows as close to the
-// height h apart as fit (taller where the wall leans, up to cap[i] times on segment i), measured along the profile
+// The rows along one profile line: its ends, rims, sharp corners and bends are rows, and between them rows as close to
+// the height h apart as fit (taller where the wall leans, up to cap[i] times on segment i), measured along the profile
 // squeezed by k. Each row's u: how many rows from the line's start; q: each segment's height factor as used.
-function rowsOf(l: ProfileLine, k: number, h: number, cap: Float64Array, isBreak: (i: number) => boolean, poleR: number) {
+function rowsOf(l: ProfileLine, k: number, h: number, cap: Float64Array, breakAt: (i: number) => Break, poleR: number) {
   const n = l.r.length, segs = l.closed ? n : n - 1
   // Arc length along the squeezed profile, at each point (and back to the start, for a loop), and U, the count of rows
   // that fit up to it.
@@ -214,9 +238,23 @@ function rowsOf(l: ProfileLine, k: number, h: number, cap: Float64Array, isBreak
     const t = U[hi] > U[lo] ? (u - U[lo]) / (U[hi] - U[lo]) : 0, j = hi % n
     return [l.r[lo] + t * (l.r[j] - l.r[lo]), l.z[lo] + t * (l.z[j] - l.z[lo])]
   }
+  const kinds: Break[] = l.r.map((_, i) => breakAt(i)), total = U[segs]
+  // How many rows apart two points of the line are (either way round a loop).
+  const apart = (i: number, j: number) => { const d = Math.abs(U[i] - U[j]); return l.closed ? Math.min(d, total - d) : d }
+  // The ends and sharp edges are rows; a bend is one only if it is a quarter of a row or more from every row kept so
+  // far, the lowest bends first (then the sharpest), so a chamfered bed edge keeps its bed edge. Two rings closer than
+  // that make sliver triangles (a 0.3 mm chamfer at a bed edge, a tenth of a row, gave triangles down to 10.5°), and
+  // rows crossing so small a corner stay near it anyway; at a quarter the smallest angle is about 23°.
   const breaks: number[] = []
-  for (let i = 0; i < n; i++) if ((!l.closed && (i === 0 || i === n - 1)) || isBreak(i)) breaks.push(i)
-  const kindAt = (i: number): Row['kind'] => !l.closed && (i === 0 || i === n - 1) ? (l.r[i] <= poleR ? 'pole' : 'rim') : 'edge'
+  for (let i = 0; i < n; i++) if ((!l.closed && (i === 0 || i === n - 1)) || kinds[i] === 'edge') breaks.push(i)
+  const turnOf = (i: number) => {
+    const p = (i + n - 1) % n, q = (i + 1) % n, u = [l.r[i] - l.r[p], l.z[i] - l.z[p]], w = [l.r[q] - l.r[i], l.z[q] - l.z[i]]
+    return (u[0] * w[0] + u[1] * w[1]) / (Math.hypot(u[0], u[1]) * Math.hypot(w[0], w[1]) || 1)
+  }
+  const bends = [...kinds.keys()].filter(i => kinds[i] === 'bend').sort((x, y) => l.z[x] - l.z[y] || turnOf(x) - turnOf(y))
+  for (const i of bends) { if (breaks.every(j => apart(i, j) >= 0.25)) breaks.push(i); else kinds[i] = null }
+  breaks.sort((x, y) => x - y)
+  const kindAt = (i: number): Row['kind'] => !l.closed && (i === 0 || i === n - 1) ? (l.r[i] <= poleR ? 'pole' : 'rim') : kinds[i] ?? 'edge'
   const rows: Row[] = []
   // pole: the span starts (1) or ends (−1) at a pole, or both (2). least: the fewest rows it may have.
   const span = (u0: number, u1: number, first: Row['kind'] | null, pole = 0, least = 1) => {
@@ -237,8 +275,32 @@ function rowsOf(l: ProfileLine, k: number, h: number, cap: Float64Array, isBreak
   } else if (!breaks.length) span(0, U[segs], null, 0, 3)
   // A loop: from its first break round to it again, or all the way round from its start; at least three rows, so it
   // closes into a solid however short it is.
-  else for (let b = 0; b < breaks.length; b++) span(U[breaks[b]], b + 1 < breaks.length ? U[breaks[b + 1]] : U[segs] + U[breaks[0]], 'edge', 0, Math.ceil(3 / breaks.length))
+  else for (let b = 0; b < breaks.length; b++) span(U[breaks[b]], b + 1 < breaks.length ? U[breaks[b + 1]] : U[segs] + U[breaks[0]], kindAt(breaks[b]), 0, Math.ceil(3 / breaks.length))
   return { rows, closed: l.closed, U, q }
+}
+
+export const KEEP_REFUSAL = 'Aligned rows can’t keep faces as they are yet. Choose Stop keeping on them in the Edit tab, or turn Aligned rows off.'
+const rimRefusal = (rims: number, rows: number) => `Aligned rows need a model turned about Z without openings. This one has ${rims} ${rims === 1 ? 'rim' : 'rims'} where its profile turned round has ${rows}, so the rings would cover an opening over. Turn Aligned rows off for this model.`
+// How near the axis a profile's end is a pole, a single point, rather than a rim, mm.
+const poleOf = (prof: Profile) => Math.max(1e-3, 1e-4 * prof.radius)
+
+/** The model's profile if Aligned rows can lay it in rings: turned about Z, round within roundTolerance, covering its
+ * profile turned round, and with as many rims as the profile has rim ends (no openings, not part of a turn). Otherwise
+ * why not, as the remesh says it. The Overhang view asks too, so it shows Aligned rows' climb only where the remesh
+ * will use them. The remesh counts the rim rows it builds again, as a check. */
+export function roundProfile(mesh: Mesh): Profile | string {
+  const prof = revolutionProfile(mesh)
+  if (typeof prof === 'string') return `Aligned rows need a model turned about Z, such as a cup or vase. ${prof} Turn Aligned rows off for this model.`
+  const tol = roundTolerance(prof.radius)
+  if (prof.deviation > tol) return `Aligned rows need a model turned about Z, such as a cup or vase. This one strays up to ${prof.deviation.toFixed(1)} mm from round (more than ${tol.toFixed(1)} mm), so it can’t be laid out in rings yet. Turn Aligned rows off for this model.`
+  if (Math.abs(prof.coverage - 1) > COVERAGE_TOLERANCE) return prof.coverage < 1
+    ? `Aligned rows need a model turned all the way round Z. This one covers ${Math.round(prof.coverage * 100)} % of its profile turned round: it has openings, or is part of a turn, and the rings would cover them over. Turn Aligned rows off for this model.`
+    : `Aligned rows need a model turned about Z. This one has ${Math.round((prof.coverage - 1) * 100)} % more surface than its profile turned round, so something on it isn’t round. Turn Aligned rows off for this model.`
+  // Each open line's ends off the axis are rims, as rowsOf lays them.
+  const poleR = poleOf(prof), rimEnds = prof.lines.reduce((n, l) => n + (l.closed ? 0 : +(l.r[0] > poleR) + +(l.r[l.r.length - 1] > poleR)), 0)
+  const rims = rimLoops(mesh).length
+  if (rims !== rimEnds) return rimRefusal(rims, rimEnds)
+  return prof
 }
 
 /** The remesh in level rows. Even, or stretched along Z only; nothing kept as it is. */
@@ -247,17 +309,12 @@ export function alignedRemesh(mesh: Mesh, s: RemeshSettings, keep: Uint8Array | 
   if (s.graded) throw new Error('Aligned rows are for an Even or Stretched remesh, not a Graded one.')
   const st = s.stretch && s.stretch.ratio > 1 ? s.stretch : null
   if (st && (st.axis !== 'z' || ((st.angle % 180) + 180) % 180 !== 0)) throw new Error('Aligned rows run level round Z, so they need the stretch along Z, not turned. Turn Aligned rows off for this direction.')
-  if (keep?.some(x => x)) throw new Error('Aligned rows can’t keep faces as they are yet. Choose Stop keeping on them in the Edit tab, or turn Aligned rows off.')
-  const prof = revolutionProfile(mesh)
-  if (typeof prof === 'string') throw new Error(`Aligned rows need a model turned about Z, such as a cup or vase. ${prof} Turn Aligned rows off for this model.`)
-  const tol = roundTolerance(prof.radius)
-  if (prof.deviation > tol) throw new Error(`Aligned rows need a model turned about Z, such as a cup or vase. This one strays up to ${prof.deviation.toFixed(1)} mm from round (more than ${tol.toFixed(1)} mm), so it can’t be laid out in rings yet. Turn Aligned rows off for this model.`)
-  if (Math.abs(prof.coverage - 1) > COVERAGE_TOLERANCE) throw new Error(prof.coverage < 1
-    ? `Aligned rows need a model turned all the way round Z. This one covers ${Math.round(prof.coverage * 100)} % of its profile turned round: it has openings, or is part of a turn, and the rings would cover them over. Turn Aligned rows off for this model.`
-    : `Aligned rows need a model turned about Z. This one has ${Math.round((prof.coverage - 1) * 100)} % more surface than its profile turned round, so something on it isn’t round. Turn Aligned rows off for this model.`)
-  const k = st?.ratio ?? 1, a = s.size * ALIGNED_SHARE, h = (a * Math.sqrt(3)) / 2
+  if (keep?.some(x => x)) throw new Error(KEEP_REFUSAL)
+  const prof = roundProfile(mesh)
+  if (typeof prof === 'string') throw new Error(prof)
+  const tol = roundTolerance(prof.radius), k = st?.ratio ?? 1, a = s.size * ALIGNED_SHARE, h = (a * Math.sqrt(3)) / 2
   const cosSharp = Math.cos((s.sharpAngle * Math.PI) / 180), cadOn = !!mesh.cad && s.cadBorders === true
-  const poleR = Math.max(1e-3, 1e-4 * prof.radius), far = TALL_FAR * farLimit(s.size)
+  const poleR = poleOf(prof), far = TALL_FAR * farLimit(s.size)
   const grid = new FaceGrid(mesh)
   // The model's rims and its sharp edges (or CAD face borders), as segments, for the rows on them.
   const segsOf = (pairs: number[][]) => pairs.map(([u, w]) => [0, 1, 2].map(c => mesh.positions[3 * u + c]).concat([0, 1, 2].map(c => mesh.positions[3 * w + c])))
@@ -339,25 +396,31 @@ export function alignedRemesh(mesh: Mesh, s: RemeshSettings, keep: Uint8Array | 
   // Appended one by one: spreading a fine mesh's hundreds of thousands of numbers into push overflows the call stack.
   const append = (to: number[], from: number[]) => { for (const x of from) to.push(x) }
   let borderEdges = 0, rimRows = 0
-  for (const line of prof.lines) {
+  for (const whole of prof.lines) {
+    // Segments split to a triangle's edge at most, so the gap loop below makes rows less tall only near the curve that
+    // needs it: a straight wall is one segment, and a rounded bed edge would otherwise cost the whole wall its taller
+    // rows. Where nothing is made less tall, the rows are the same.
+    const line = finer(whole, a)
     const n = line.r.length, segs = line.closed ? n : n - 1
-    // A break where the profile turns more than the sharp-edge angle (the turn is the angle between the faces there),
-    // or, with CAD face borders on, where it passes from one CAD face to another.
-    const isBreak = (i: number) => {
-      if (!line.closed && (i === 0 || i === n - 1)) return false
+    // An edge where the profile turns more than the sharp-edge angle (the turn is the angle between the faces there),
+    // or, with CAD face borders on, where it passes from one CAD face to another; a bend where it turns more than BEND.
+    const breakAt = (i: number): Break => {
+      if (!line.closed && (i === 0 || i === n - 1)) return null
       const p = (i + n - 1) % n, q = (i + 1) % n
       const u = [line.r[i] - line.r[p], line.z[i] - line.z[p]], w = [line.r[q] - line.r[i], line.z[q] - line.z[i]]
       const lu = Math.hypot(u[0], u[1]), lw = Math.hypot(w[0], w[1])
-      if (s.keepSharp && lu > 0 && lw > 0 && (u[0] * w[0] + u[1] * w[1]) / (lu * lw) < cosSharp) return true
+      const turn = lu > 0 && lw > 0 ? (u[0] * w[0] + u[1] * w[1]) / (lu * lw) : 1
+      if (s.keepSharp && turn < cosSharp) return 'edge'
       const before = line.cad[(i + line.cad.length - 1) % line.cad.length], after = line.cad[i % line.cad.length]
-      return cadOn && before >= 0 && after >= 0 && before !== after
+      if (cadOn && before >= 0 && after >= 0 && before !== after) return 'edge'
+      return turn < COS_BEND ? 'bend' : null
     }
     // Taller rows cut more off a curved profile. Built, then measured: where a strip's triangles sit farther than far
     // from the model, its rows are made less tall (never less than even) and the line is built again.
     const cap = new Float64Array(segs).fill(MOST_TALLER)
     let out: ReturnType<typeof build> | null = null
     for (let pass = 0; pass < 12; pass++) {
-      const laid = rowsOf(line, k, h, cap, isBreak, poleR)
+      const laid = rowsOf(line, k, h, cap, breakAt, poleR)
       out = build(laid.rows, laid.closed, positions.length / 3)
       const total = laid.U[segs], bad: [number, number][] = []
       out.gap.forEach((g, f) => {
@@ -376,7 +439,7 @@ export function alignedRemesh(mesh: Mesh, s: RemeshSettings, keep: Uint8Array | 
     borderEdges += out!.border; rimRows += out!.rimRows
   }
   // Each rim of the model is a rim ring of its profile; more rims are openings the rings would cover over.
-  if (rims.length !== rimRows) throw new Error(`Aligned rows need a model turned about Z without openings. This one has ${rims.length} ${rims.length === 1 ? 'rim' : 'rims'} where its profile turned round has ${rimRows}, so the rings would cover an opening over. Turn Aligned rows off for this model.`)
+  if (rims.length !== rimRows) throw new Error(rimRefusal(rims.length, rimRows))
   const nv = positions.length / 3
   return {
     mesh: { positions: Float64Array.from(positions), indices: Uint32Array.from(indices) }, sources: new Int32Array(nv).fill(-1),

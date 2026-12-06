@@ -219,6 +219,12 @@ export function backDistance(original: Mesh, remeshed: Mesh): number {
 
 // Distance from a point to a triangle (Ericson, Real-Time Collision Detection, 5.1.5).
 function pointTriangle(p: V3, m: Mesh, f: number): number {
+  const q = closestOnTriangle(p, m, f)
+  return len([p[0] - q[0], p[1] - q[1], p[2] - q[2]])
+}
+
+// The nearest point to p on triangle f (Ericson, Real-Time Collision Detection, 5.1.5).
+export function closestOnTriangle(p: V3, m: Mesh, f: number): V3 {
   const P = m.positions, F = m.indices
   const A: V3 = [P[3 * F[3 * f]], P[3 * F[3 * f] + 1], P[3 * F[3 * f] + 2]]
   const B: V3 = [P[3 * F[3 * f + 1]], P[3 * F[3 * f + 1] + 1], P[3 * F[3 * f + 1] + 2]]
@@ -226,21 +232,20 @@ function pointTriangle(p: V3, m: Mesh, f: number): number {
   const d = (u: V3, v: V3) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2]
   const s = (u: V3, v: V3): V3 => [u[0] - v[0], u[1] - v[1], u[2] - v[2]]
   const ab = s(B, A), ac = s(C, A), ap = s(p, A)
-  const dist = (q: V3) => len(s(p, q))
   const d1 = d(ab, ap), d2 = d(ac, ap)
-  if (d1 <= 0 && d2 <= 0) return dist(A)
+  if (d1 <= 0 && d2 <= 0) return A
   const bp = s(p, B), d3 = d(ab, bp), d4 = d(ac, bp)
-  if (d3 >= 0 && d4 <= d3) return dist(B)
+  if (d3 >= 0 && d4 <= d3) return B
   const vc = d1 * d4 - d3 * d2
-  if (vc <= 0 && d1 >= 0 && d3 <= 0) { const v = d1 / (d1 - d3); return dist([A[0] + v * ab[0], A[1] + v * ab[1], A[2] + v * ab[2]]) }
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) { const v = d1 / (d1 - d3); return [A[0] + v * ab[0], A[1] + v * ab[1], A[2] + v * ab[2]] }
   const cp = s(p, C), d5 = d(ab, cp), d6 = d(ac, cp)
-  if (d6 >= 0 && d5 <= d6) return dist(C)
+  if (d6 >= 0 && d5 <= d6) return C
   const vb = d5 * d2 - d1 * d6
-  if (vb <= 0 && d2 >= 0 && d6 <= 0) { const w = d2 / (d2 - d6); return dist([A[0] + w * ac[0], A[1] + w * ac[1], A[2] + w * ac[2]]) }
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) { const w = d2 / (d2 - d6); return [A[0] + w * ac[0], A[1] + w * ac[1], A[2] + w * ac[2]] }
   const va = d3 * d6 - d5 * d4
-  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) { const w = (d4 - d3) / ((d4 - d3) + (d5 - d6)); return dist([B[0] + w * (C[0] - B[0]), B[1] + w * (C[1] - B[1]), B[2] + w * (C[2] - B[2])]) }
+  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) { const w = (d4 - d3) / ((d4 - d3) + (d5 - d6)); return [B[0] + w * (C[0] - B[0]), B[1] + w * (C[1] - B[1]), B[2] + w * (C[2] - B[2])] }
   const den = 1 / (va + vb + vc), v = vb * den, w = vc * den
-  return dist([A[0] + ab[0] * v + ac[0] * w, A[1] + ab[1] * v + ac[1] * w, A[2] + ab[2] * v + ac[2] * w])
+  return [A[0] + ab[0] * v + ac[0] * w, A[1] + ab[1] * v + ac[1] * w, A[2] + ab[2] * v + ac[2] * w]
 }
 
 // The thinnest wall: from a sample of points, the distance to the nearest face turned the other way, within

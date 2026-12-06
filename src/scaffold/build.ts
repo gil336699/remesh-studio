@@ -3,10 +3,12 @@ import { makeCells } from '../mesh/cells'
 import type { Mesh } from '../mesh/types'
 import type { Stretch } from '../mesh/stretch'
 import { Inside, scatterSeeds } from './inside'
-import { offsetRings, traceEdges } from './edges'
+import { alongHardEdges, hardEdgeGap, offsetRings, traceEdges } from './edges'
 import { cellsNet, graphNet, wovenNet, type Net } from './nets'
 import { netsTouch, pipeNets, type PipeSizes } from './tubes'
 import { voronoiGraph } from './voronoi'
+import { leastSlope, steepen, type SteepStats } from './steep'
+import { closestOnTriangle, FaceGrid, faceNormal } from '../mesh/quality'
 import { limitPositions, type QuadNet } from '../../vendor/hippo-pipe/src'
 
 export type ScaffoldKind = 'cells' | 'woven' | 'inside'
@@ -22,9 +24,17 @@ export type ScaffoldSettings = {
   // Woven: rim rings (1.6), the triangles' outside and the Voronoi net's inside, and the least gap between a ring and the
   // other net's pipes beside it, mm.
   rings: boolean; ringGap: number
+  // Cells: Self-supporting (1.7), no strut flatter than leastAngle degrees from level (the recipe's up, Z), for FDM
+  // prints without supports. Flat struts become pointed arches, or are eased steeper when only a little flat
+  // (scaffold/steep). Not yet for Woven, whose crossings' two strands would have to move together, nor Inside, whose
+  // foam has low points that start in mid-air whatever its struts' angles.
+  selfSupport: boolean; leastAngle: number
 }
 export type OwnCells = { size: number; stretch: Stretch | null }
-export const SCAFFOLD_DEFAULTS: Omit<ScaffoldSettings, 'sizes'> = { kind: 'cells', depth: 0.4, seed: 1, cells: 150, clearance: 1, even: true, cellsFrom: 'remesh', own: { size: 6, stretch: null }, rings: true, ringGap: 0.4 }
+export const SCAFFOLD_DEFAULTS: Omit<ScaffoldSettings, 'sizes'> = { kind: 'cells', depth: 0.4, seed: 1, cells: 150, clearance: 1, even: true, cellsFrom: 'remesh', own: { size: 6, stretch: null }, rings: true, ringGap: 0.4, selfSupport: true, leastAngle: 35 }
+// The least angle's range, degrees. Low enough for a printer's own measured limit (the flattest rung between two joints
+// that prints clean, plus 5°: short rungs bridge, so it can be well under the 45° rule); above 60 most cells become arches.
+export const LEAST_ANGLE_RANGE: [number, number] = [10, 60]
 
 // touching: Woven, places where the two nets' pipes run into each other; closest: the closest the two nets' pipes come,
 // mm (below 0 where they touch); thin: crossings woven shallower as a thin wall, narrow rim or inside corner was near;
@@ -32,7 +42,8 @@ export const SCAFFOLD_DEFAULTS: Omit<ScaffoldSettings, 'sizes'> = { kind: 'cells
 // point over 0.5 mm above the scaffold's). wall: of those, the ones held back by a wall's other face; capped: crossings woven shallower only so their peaks
 // don't fold too sharply. outside: Inside, points of the pipes' net that
 // lie outside the model's skin. reach: how far MultiPipe's net strays from the curves, in radii (about 1.5 when sound).
-export type ScaffoldStats = { nodes: number; struts: number; ends: number; crossings: number; dropped: number; touching?: number; closest?: number; thin?: number; capped?: number; wall?: number; pieces?: number[]; floating?: number; outside?: number; reach?: number }
+// steep: Self-supporting's work (scaffold/steep), and least: the flattest counted strut as piped, degrees.
+export type ScaffoldStats = { nodes: number; struts: number; ends: number; crossings: number; dropped: number; touching?: number; closest?: number; thin?: number; capped?: number; wall?: number; pieces?: number[]; floating?: number; outside?: number; reach?: number; steep?: SteepStats }
 
 // MultiPipe's quads for each curve segment, measured: about 22 on cells, 23 on weaves, 45 on Inside's 4- to 8-way nodes.
 const QUADS_PER_SEGMENT = { cells: 22, woven: 23, inside: 45 }
@@ -55,9 +66,14 @@ export function netCounts(net: Net): { nodes: number; ends: number; struts: numb
 export function scaffoldNet(s: ScaffoldSettings, surface: Mesh, solid: Mesh, sharpAngle: number | null): { net: Net; stats: ScaffoldStats } {
   // Rims and sharp edges follow the model's own edges, spaced half a mean edge apart (about a third of a cell).
   const trueEdges = (net: Net) => traceEdges(net, surface, solid, sharpAngle, 0.5 * meanEdge(surface), 2 * Math.max(s.sizes.node, s.sizes.strut, s.sizes.end)).net
+  const radius = Math.max(s.sizes.node, s.sizes.strut, s.sizes.end)
   if (s.kind === 'cells') {
-    const net = trueEdges(trimStubs(cellsNet(makeCells(surface, sharpAngle))))
-    return { net, stats: { ...netCounts(net), crossings: 0, dropped: 0 } }
+    let net = trueEdges(trimStubs(cellsNet(makeCells(surface, sharpAngle)))), steep: SteepStats | undefined
+    if (s.selfSupport) {
+      const gap = hardEdgeGap([surface, solid], sharpAngle)
+      ;({ net, stats: steep } = steepen(net, { angle: s.leastAngle, ...surfaceOf(surface), edgeGap: p => gap(p, 2 * radius), edgeMin: Math.min(s.sizes.node, s.sizes.strut, s.sizes.end) * 1.1, kept: alongHardEdges([surface, solid], sharpAngle), minPiece: radius }))
+    }
+    return { net, stats: { ...netCounts(net), crossings: 0, dropped: 0, ...(steep ? { steep } : {}) } }
   }
   if (s.kind === 'woven') {
     const woven = wovenNet(surface, s.depth, s.seed, sharpAngle, Math.max(s.sizes.node, s.sizes.strut, s.sizes.end), true, s.rings), stats = woven.stats
@@ -75,7 +91,8 @@ export function scaffoldNet(s: ScaffoldSettings, surface: Mesh, solid: Mesh, sha
   return { net, stats: { ...netCounts(net), crossings: 0, dropped } }
 }
 
-export type Built = { nets: { name: string; net: QuadNet }[]; stats: ScaffoldStats; ms: number }
+// nets: each system's MultiPipe net, and the curves they were built round, once tidied.
+export type Built = { nets: { name: string; net: QuadNet }[] & { curves?: Net }; stats: ScaffoldStats; ms: number }
 
 /** The scaffold: its curves and MultiPipe's nets round them. */
 export function buildScaffold(s: ScaffoldSettings, surface: Mesh, solid: Mesh, sharpAngle: number | null): Built {
@@ -97,6 +114,8 @@ export function buildScaffold(s: ScaffoldSettings, surface: Mesh, solid: Mesh, s
   // The counts of the curves as piped, once tidied.
   if (nets.curves) { Object.assign(stats, netCounts(nets.curves)); Object.assign(stats, piecesOf(nets.curves)) }
   if (s.kind === 'woven') { const t = netsTouch(net, s.sizes); stats.touching = t.places; stats.closest = t.closest }
+  // The flattest strut as MultiPipe is given it, once tidied.
+  if (stats.steep && nets.curves) stats.steep.least = leastSlope(nets.curves, alongHardEdges([surface, solid], sharpAngle))
   if (s.kind === 'inside') {
     const inside = new Inside(solid)
     let out = 0
@@ -105,6 +124,16 @@ export function buildScaffold(s: ScaffoldSettings, surface: Mesh, solid: Mesh, s
     stats.outside = out
   }
   return { nets, stats, ms: performance.now() - t0 }
+}
+
+/** The surface near a point: its nearest triangle's normal, and how far the point lies from it. */
+export function surfaceOf(m: Mesh): { normal: (p: number[]) => number[] | null; distance: (p: number[]) => number; project: (p: number[]) => number[] } {
+  const grid = new FaceGrid(m)
+  return {
+    normal: p => { const h = grid.nearest([p[0], p[1], p[2]]); return h.face >= 0 ? faceNormal(m, h.face) : null },
+    distance: p => grid.nearest([p[0], p[1], p[2]]).distance,
+    project: p => { const h = grid.nearest([p[0], p[1], p[2]]); return h.face >= 0 ? closestOnTriangle([p[0], p[1], p[2]], m, h.face) : p },
+  }
 }
 
 // The remesh's Triangle size, from its mean edge: the engine makes edges about 0.7 of the size asked for (measured on the

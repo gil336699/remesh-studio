@@ -1,8 +1,17 @@
 diff --git a/src/pmp/algorithms/remeshing.cpp b/src/pmp/algorithms/remeshing.cpp
-index 59040a56..31cf7968 100644
+index 59040a56..a9b1127c 100644
 --- a/src/pmp/algorithms/remeshing.cpp
 +++ b/src/pmp/algorithms/remeshing.cpp
-@@ -18,6 +18,18 @@
+@@ -9,6 +9,8 @@
+ #include <memory>
+ #include <limits>
+ #include <numbers>
++#include <unordered_map>
++#include <vector>
+ 
+ #include "pmp/algorithms/curvature.h"
+ #include "pmp/algorithms/normals.h"
+@@ -18,6 +20,23 @@
  #include "pmp/bounding_box.h"
  
  namespace pmp {
@@ -17,11 +26,16 @@ index 59040a56..31cf7968 100644
 +size_t pmp_remesh_max_vertices = 0;
 +size_t pmp_remesh_pass_max_vertices = 0;
 +bool pmp_remesh_capped = false;
++// Remesh Studio: rim points slide along the model's own rim, so the rim's points come out evenly spaced (see
++// slide_rims). pmp leaves rim points where they are and only splits and collapses rim edges, which on a round rim leaves
++// short and long edges alternating (7.3 and 14.5 mm on a 120 mm penholder at a 13 mm aim), neither of which can change:
++// collapsing the short one would make an edge past the split length. Thin triangles fan in under each short edge.
++bool pmp_remesh_slide_rims = true;
 +
  namespace {
  
  class TriangleKdTree
-@@ -36,6 +48,8 @@ public:
+@@ -36,6 +55,8 @@ public:
      };
  
      NearestNeighbor nearest(const Point& p) const;
@@ -30,7 +44,7 @@ index 59040a56..31cf7968 100644
  
  private:
      using Faces = std::vector<Face>;
-@@ -63,6 +77,8 @@ private:
+@@ -63,6 +84,8 @@ private:
  
      void nearest_recurse(Node* node, const Point& point,
                           NearestNeighbor& data) const;
@@ -39,7 +53,7 @@ index 59040a56..31cf7968 100644
  
      Node* root_;
      std::vector<std::array<Point, 3>> face_points_;
-@@ -207,6 +223,53 @@ TriangleKdTree::NearestNeighbor TriangleKdTree::nearest(const Point& p) const
+@@ -207,6 +230,53 @@ TriangleKdTree::NearestNeighbor TriangleKdTree::nearest(const Point& p) const
      return data;
  }
  
@@ -93,7 +107,7 @@ index 59040a56..31cf7968 100644
  void TriangleKdTree::nearest_recurse(Node* node, const Point& point,
                                       NearestNeighbor& data) const
  {
-@@ -266,6 +329,7 @@ private:
+@@ -266,6 +336,7 @@ private:
      void split_long_edges();
      void collapse_short_edges();
      void flip_edges();
@@ -101,7 +115,27 @@ index 59040a56..31cf7968 100644
      void tangential_smoothing(unsigned int iterations);
      void remove_caps();
  
-@@ -347,6 +411,17 @@ void Remeshing::uniform_remeshing(Scalar edge_length, unsigned int iterations,
+@@ -274,6 +345,19 @@ private:
+ 
+     void project_to_reference(Vertex v);
+ 
++    // Remesh Studio: the model's rims as segments in a grid, so rim points can slide along them.
++    void build_rims();
++    int nearest_on_rim(const Point& p, int loop, Point& q) const;
++    long long rim_key(long long i, long long j, long long k) const
++    {
++        const long long o = 1 << 20, m = (1 << 21) - 1;
++        return (((i + o) & m) << 42) | (((j + o) & m) << 21) | ((k + o) & m);
++    }
++    std::vector<Point> rim_a_, rim_b_;
++    std::vector<int> rim_loop_;
++    std::unordered_map<long long, std::vector<int>> rim_grid_;
++    Scalar rim_cell_{0};
++
+     bool is_too_long(Vertex v0, Vertex v1) const
+     {
+         return distance(points_[v0], points_[v1]) >
+@@ -347,6 +431,17 @@ void Remeshing::uniform_remeshing(Scalar edge_length, unsigned int iterations,
          flip_edges();
  
          tangential_smoothing(5);
@@ -119,7 +153,7 @@ index 59040a56..31cf7968 100644
      }
  
      remove_caps();
-@@ -377,6 +452,18 @@ void Remeshing::adaptive_remeshing(Scalar min_edge_length,
+@@ -377,6 +472,18 @@ void Remeshing::adaptive_remeshing(Scalar min_edge_length,
          flip_edges();
  
          tangential_smoothing(5);
@@ -138,7 +172,7 @@ index 59040a56..31cf7968 100644
      }
  
      remove_caps();
-@@ -424,6 +511,9 @@ void Remeshing::preprocessing()
+@@ -424,6 +531,9 @@ void Remeshing::preprocessing()
      }
  
      // lock feature corners
@@ -148,7 +182,7 @@ index 59040a56..31cf7968 100644
      for (auto v : mesh_.vertices())
      {
          if (vfeature_[v])
-@@ -433,7 +523,7 @@ void Remeshing::preprocessing()
+@@ -433,7 +543,7 @@ void Remeshing::preprocessing()
                  if (efeature_[mesh_.edge(h)])
                      ++c;
  
@@ -157,7 +191,7 @@ index 59040a56..31cf7968 100644
                  vlocked_[v] = true;
          }
      }
-@@ -548,6 +638,14 @@ void Remeshing::preprocessing()
+@@ -548,6 +658,14 @@ void Remeshing::preprocessing()
              // store target edge length
              vsizing_[v] = h;
          }
@@ -172,7 +206,103 @@ index 59040a56..31cf7968 100644
      }
  
      if (use_projection_)
-@@ -597,6 +695,16 @@ void Remeshing::project_to_reference(Vertex v)
+@@ -569,6 +687,95 @@ void Remeshing::preprocessing()
+         // build kd-tree
+         kd_tree_ = std::make_unique<TriangleKdTree>(refmesh_, 0);
+     }
++
++    build_rims();
++}
++
++// Remesh Studio: the model's rims, as it was before the remesh, one loop number per rim, in a grid of cells the size of
++// the aim (the largest size, graded). Each segment is entered in the cell of a point every half cell along it, so any
++// point within 3/4 of a cell of a segment finds it among the 27 cells round its own.
++void Remeshing::build_rims()
++{
++    rim_a_.clear(), rim_b_.clear(), rim_loop_.clear(), rim_grid_.clear();
++    if (!pmp_remesh_slide_rims)
++        return;
++    auto seen = mesh_.add_halfedge_property<bool>("h:rim_seen", false);
++    int loop = 0;
++    for (auto h0 : mesh_.halfedges())
++    {
++        if (!mesh_.is_boundary(h0) || seen[h0])
++            continue;
++        Halfedge h = h0;
++        size_t n = 0;
++        do
++        {
++            seen[h] = true;
++            rim_a_.push_back(points_[mesh_.from_vertex(h)]);
++            rim_b_.push_back(points_[mesh_.to_vertex(h)]);
++            rim_loop_.push_back(loop);
++            h = mesh_.next_halfedge(h);
++        } while (h != h0 && !seen[h] && ++n < mesh_.n_halfedges());
++        ++loop;
++    }
++    mesh_.remove_halfedge_property(seen);
++    rim_cell_ = uniform_ ? target_edge_length_ : max_edge_length_;
++    if (rim_a_.empty() || !(rim_cell_ > 0))
++        return;
++    for (size_t s = 0; s < rim_a_.size(); ++s)
++    {
++        const Point a = rim_a_[s], d = rim_b_[s] - rim_a_[s];
++        const int steps = 1 + (int)std::ceil(norm(d) / (0.5 * rim_cell_));
++        long long last = -1;
++        for (int k = 0; k <= steps; ++k)
++        {
++            const Point p = a + d * ((Scalar)k / steps);
++            const long long key = rim_key((long long)std::floor(p[0] / rim_cell_), (long long)std::floor(p[1] / rim_cell_),
++                                          (long long)std::floor(p[2] / rim_cell_));
++            if (key == last)
++                continue;
++            auto& cell = rim_grid_[key];
++            if (cell.empty() || cell.back() != (int)s)
++                cell.push_back((int)s);
++            last = key;
++        }
++    }
++}
++
++// Remesh Studio: the nearest point q on the model's rim to p, on the given loop (−1: any). Returns the loop, or −1 if
++// there is no rim. Searches the cells round p first, and every segment of the loop if none is there.
++int Remeshing::nearest_on_rim(const Point& p, int loop, Point& q) const
++{
++    Scalar best = std::numeric_limits<Scalar>::max();
++    int found = -1;
++    auto try_segment = [&](int s) {
++        if (loop >= 0 && rim_loop_[s] != loop)
++            return;
++        const Point a = rim_a_[s], d = rim_b_[s] - rim_a_[s];
++        const Scalar dd = dot(d, d);
++        const Scalar t = dd > 0 ? std::clamp(dot(p - a, d) / dd, (Scalar)0, (Scalar)1) : 0;
++        const Point c = a + d * t;
++        const Scalar dist = sqrnorm(p - c);
++        if (dist < best)
++            best = dist, q = c, found = rim_loop_[s];
++    };
++    if (rim_cell_ > 0)
++    {
++        const long long i = (long long)std::floor(p[0] / rim_cell_), j = (long long)std::floor(p[1] / rim_cell_),
++                        k = (long long)std::floor(p[2] / rim_cell_);
++        for (long long di = -1; di <= 1; ++di)
++            for (long long dj = -1; dj <= 1; ++dj)
++                for (long long dk = -1; dk <= 1; ++dk)
++                {
++                    auto it = rim_grid_.find(rim_key(i + di, j + dj, k + dk));
++                    if (it != rim_grid_.end())
++                        for (int s : it->second)
++                            try_segment(s);
++                }
++    }
++    if (found < 0)
++        for (size_t s = 0; s < rim_a_.size(); ++s)
++            try_segment((int)s);
++    return found;
+ }
+ 
+ void Remeshing::postprocessing()
+@@ -597,6 +804,16 @@ void Remeshing::project_to_reference(Vertex v)
  
      // find closest triangle of reference mesh
      auto nn = kd_tree_->nearest(points_[v]);
@@ -189,7 +319,7 @@ index 59040a56..31cf7968 100644
      const Point p = nn.nearest;
      const Face f = nn.face;
  
-@@ -643,6 +751,7 @@ void Remeshing::split_long_edges()
+@@ -643,6 +860,7 @@ void Remeshing::split_long_edges()
      Edge enew;
      bool ok, is_feature, is_boundary;
      int i;
@@ -197,7 +327,7 @@ index 59040a56..31cf7968 100644
  
      for (ok = false, i = 0; !ok && i < 10; ++i)
      {
-@@ -653,6 +762,12 @@ void Remeshing::split_long_edges()
+@@ -653,6 +871,12 @@ void Remeshing::split_long_edges()
              v0 = mesh_.vertex(e, 0);
              v1 = mesh_.vertex(e, 1);
  
@@ -210,7 +340,7 @@ index 59040a56..31cf7968 100644
              if (!elocked_[e] && is_too_long(v0, v1))
              {
                  const Point& p0 = points_[v0];
-@@ -664,6 +779,15 @@ void Remeshing::split_long_edges()
+@@ -664,6 +888,15 @@ void Remeshing::split_long_edges()
                  vnew = mesh_.add_vertex((p0 + p1) * 0.5f);
                  mesh_.split(e, vnew);
  
@@ -226,7 +356,7 @@ index 59040a56..31cf7968 100644
                  // need normal or sizing for adaptive refinement
                  vnormal_[vnew] = vertex_normal(mesh_, vnew);
                  vsizing_[vnew] = 0.5f * (vsizing_[v0] + vsizing_[v1]);
-@@ -826,6 +950,24 @@ void Remeshing::collapse_short_edges()
+@@ -826,6 +1059,24 @@ void Remeshing::collapse_short_edges()
      mesh_.garbage_collection();
  }
  
@@ -251,7 +381,7 @@ index 59040a56..31cf7968 100644
  void Remeshing::flip_edges()
  {
      Vertex v0, v1, v2, v3;
-@@ -900,7 +1042,8 @@ void Remeshing::flip_edges()
+@@ -900,7 +1151,8 @@ void Remeshing::flip_edges()
  
                      ve_after = ve0 + ve1 + ve2 + ve3;
  
@@ -261,3 +391,113 @@ index 59040a56..31cf7968 100644
                      {
                          mesh_.flip(e);
                          --valence[v0];
+@@ -926,6 +1178,58 @@ void Remeshing::tangential_smoothing(unsigned int iterations)
+     // add property
+     auto update = mesh_.add_vertex_property<Point>("v:update");
+ 
++    // Remesh Studio: rim points that slide along the model's rim, each with its rim's loop number, and its two rim
++    // neighbours. A rim point slides unless it is locked (a rim corner, a kept point, the end of a sharp line) or on a
++    // sharp line, or the rim passes through it twice. Each current rim takes the model's rim most of its points lie on.
++    auto rim = mesh_.add_vertex_property<int>("v:rim_loop", -1);
++    auto rim_prev = mesh_.add_vertex_property<Vertex>("v:rim_prev");
++    auto rim_next = mesh_.add_vertex_property<Vertex>("v:rim_next");
++    if (pmp_remesh_slide_rims && !rim_a_.empty())
++    {
++        auto seen = mesh_.add_halfedge_property<bool>("h:rim_seen", false);
++        std::vector<Vertex> loop_points;
++        std::unordered_map<int, int> votes;
++        for (auto h0 : mesh_.halfedges())
++        {
++            if (mesh_.is_deleted(h0) || !mesh_.is_boundary(h0) || seen[h0])
++                continue;
++            loop_points.clear(), votes.clear();
++            Halfedge h = h0;
++            size_t n = 0;
++            do
++            {
++                seen[h] = true;
++                const Vertex v = mesh_.from_vertex(h);
++                loop_points.push_back(v);
++                Point q;
++                const int l = nearest_on_rim(points_[v], -1, q);
++                if (l >= 0)
++                    ++votes[l];
++                h = mesh_.next_halfedge(h);
++            } while (h != h0 && !seen[h] && ++n < mesh_.n_halfedges());
++            int loop = -1, most = 0;
++            for (auto [l, c] : votes)
++                if (c > most || (c == most && l < loop))
++                    loop = l, most = c;
++            for (auto v : loop_points)
++            {
++                if (vlocked_[v] || vfeature_[v])
++                    continue;
++                int out = 0;
++                Halfedge hb;
++                for (auto hv : mesh_.halfedges(v))
++                    if (mesh_.is_boundary(hv))
++                        ++out, hb = hv;
++                if (out != 1)
++                    continue;
++                rim[v] = loop;
++                rim_next[v] = mesh_.to_vertex(hb);
++                rim_prev[v] = mesh_.from_vertex(mesh_.prev_halfedge(hb));
++            }
++        }
++        mesh_.remove_halfedge_property(seen);
++    }
++
+     // project at the beginning to get valid sizing values and normal vectors
+     // for vertices introduced by splitting
+     if (use_projection_)
+@@ -1008,6 +1312,26 @@ void Remeshing::tangential_smoothing(unsigned int iterations)
+                     update[v] = u;
+                 }
+             }
++            else if (rim[v] >= 0)
++            {
++                // Remesh Studio: a rim point moves along its rim toward the middle of its two rim edges, weighted by
++                // their lengths over the sizes, as pmp slides a point along a sharp line, but half the step: a full
++                // step swaps a short-long-short pattern each time instead of evening it, the half evens it at once.
++                const Vertex a = rim_prev[v], b = rim_next[v];
++                const Point p = points_[v], pa = points_[a], pb = points_[b];
++                const Scalar wa = distance(p, pa) / (0.5 * (vsizing_[v] + vsizing_[a]));
++                const Scalar wb = distance(p, pb) / (0.5 * (vsizing_[v] + vsizing_[b]));
++                Point d = pb - pa;
++                const Scalar ld = norm(d);
++                if (wa + wb > 0 && ld > 0)
++                {
++                    d /= ld;
++                    u = ((pa + p) * (0.5 * wa) + (pb + p) * (0.5 * wb)) / (wa + wb) - p;
++                    update[v] = d * (0.5 * dot(u, d));
++                }
++                else
++                    update[v] = Point(0);
++            }
+         }
+ 
+         // update vertex positions
+@@ -1017,6 +1341,13 @@ void Remeshing::tangential_smoothing(unsigned int iterations)
+             {
+                 points_[v] += update[v];
+             }
++            else if (rim[v] >= 0)
++            {
++                // Remesh Studio: and back onto the model's own rim, so the rim keeps its shape exactly.
++                Point q;
++                if (nearest_on_rim(points_[v] + update[v], rim[v], q) >= 0)
++                    points_[v] = q;
++            }
+         }
+ 
+         // update normal vectors (if not done so through projection)
+@@ -1037,6 +1368,9 @@ void Remeshing::tangential_smoothing(unsigned int iterations)
+ 
+     // remove property
+     mesh_.remove_vertex_property(update);
++    mesh_.remove_vertex_property(rim);
++    mesh_.remove_vertex_property(rim_prev);
++    mesh_.remove_vertex_property(rim_next);
+ }
+ 
+ void Remeshing::remove_caps()

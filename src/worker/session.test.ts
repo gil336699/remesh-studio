@@ -6,6 +6,7 @@ import { makeRecipe, parseRecipe } from '../mesh/recipe'
 import { rimLoops } from '../mesh/clean'
 import type { Mesh } from '../mesh/types'
 import { Session } from './session'
+import { SCAFFOLD_DEFAULTS } from '../scaffold/build'
 import { cadCup, openSquareSheet } from '../mesh/samples'
 import { centroid, splitKeptEdges } from '../mesh/edit'
 
@@ -90,6 +91,17 @@ describe('recipes', () => {
     expect(s.history.length).toBe(1)
     s.undo()
     expect(s.model).toBe(before)
+  })
+
+  it('keeps the Scaffold settings, Self-supporting and its Least angle included, and checks a hand-edited block (1.7)', () => {
+    const scaffold = { ...SCAFFOLD_DEFAULTS, sizes: { node: 1.5, strut: 1.5, end: 1.5 }, selfSupport: false, leastAngle: 22 }
+    const back = parseRecipe(JSON.stringify(makeRecipe('x', null, 0.05, [], scaffold)))
+    expect(back.scaffold).toEqual(scaffold)
+    // Sizes left to fit the cells save as null; out-of-range or wrong-typed fields fall back to the defaults.
+    const edited = parseRecipe(JSON.stringify({ ...makeRecipe('x', null, 0.05, []), scaffold: { ...scaffold, sizes: null, leastAngle: 90, selfSupport: 'yes', kind: 'lattice' } }))
+    expect(edited.scaffold).toMatchObject({ sizes: null, leastAngle: SCAFFOLD_DEFAULTS.leastAngle, selfSupport: SCAFFOLD_DEFAULTS.selfSupport, kind: 'cells' })
+    // A recipe from before 1.7 has no Scaffold block, and opens without one.
+    expect(parseRecipe(JSON.stringify(makeRecipe('x', null, 0.05, []))).scaffold).toBeUndefined()
   })
 
   it('refuses a file that isn’t a recipe, calmly', () => {

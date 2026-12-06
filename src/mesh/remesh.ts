@@ -16,7 +16,8 @@ export const ITERATIONS = 10
 // the curve, between minSize and maxSize (size is then maxSize). factor: a painted size factor per point (1 for none).
 export type Graded = { minSize: number; error: number; factor?: Float64Array | null }
 // Stretched: triangles stretch times longer along one direction; size is then the size across it.
-export type RemeshSettings = { graded?: Graded | null; stretch?: Stretch | null; size: number; sharpAngle: number; keepSharp: boolean; keepRims: boolean; cadBorders?: boolean; splitLong?: boolean; guard?: boolean; maxPoints?: number }
+// slideRims: false keeps rim points where they are, as before 1.7, for comparisons; otherwise they slide along the rim.
+export type RemeshSettings = { graded?: Graded | null; stretch?: Stretch | null; size: number; sharpAngle: number; keepSharp: boolean; keepRims: boolean; cadBorders?: boolean; splitLong?: boolean; guard?: boolean; maxPoints?: number; slideRims?: boolean }
 // features: the result's sharp edges as the engine kept them, pairs of points.
 export type RemeshResult = { mesh: Mesh; sources: Int32Array; sharpEdges: number; borderEdges: number; ms: number; features: Uint32Array }
 
@@ -109,8 +110,8 @@ export async function remesh(mesh: Mesh, s: RemeshSettings, keep: Uint8Array | n
   const m = await loadEngine()
   const lock = new Uint8Array(nv)
   if (keep) for (let i = 0; i < nv; i++) if (keep[i]) lock[i] |= 1
-  // With rims kept, pmp never moves rim points; their corners are locked too. With rims free, nothing extra. Found on
-  // the model as it is, before any squeeze.
+  // Rim points slide along the model's own rim to even spacing, never off it; with rims kept, their corners are locked
+  // too. With rims free, nothing extra. Found on the model as it is, before any squeeze.
   if (s.keepRims) for (const v of rimCorners(mesh, s.sharpAngle)) lock[v] |= 2
   // CAD face borders, for STEP files, only when turned on: on Gil's STEP files they kept no designed edge the sharp-edge
   // angle missed, and added thin triangles where smooth CAD faces meet (490 on PonyBeads_5x, against 0 without).
@@ -133,6 +134,7 @@ export async function remesh(mesh: Mesh, s: RemeshSettings, keep: Uint8Array | n
     m.onProgress = onProgress
     const t0 = performance.now()
     const sharpDeg = pairs ? 0 : s.keepSharp ? s.sharpAngle : 0
+    if (s.slideRims === false) m._rs_rims(0)
     const code = m._rs_remesh(pPos, nv, pIdx, nf, pLock, sharpDeg, s.size * AIM_SHARE, ITERATIONS, s.guard === false ? 0 : 1, s.maxPoints ?? capFor(work, s), pCad)
     const ms = performance.now() - t0
     if (code !== 0) {

@@ -11,6 +11,8 @@
 //   become sharp edges too, even where the faces meet flat.
 // - Keep as it is: marked points are locked through pmp's v:selected (every unselected point is locked, with its
 //   edges), and marked v:kept so the patch also locks new edges to them.
+// - Rims: rim points slide along the model's own rim to even spacing, staying on it exactly (the patch's slide_rims);
+//   rs_rims(0) keeps them where they are for the next call, as pmp alone does.
 // - Locked points are put back exactly afterwards, since pmp's last clean-up (remove_caps) can move them.
 // - Progress after each pass, through Module.onProgress. Stop is the page ending the worker.
 #include <pmp/surface_mesh.h>
@@ -29,6 +31,7 @@ extern void (*pmp_remesh_progress)(unsigned int pass, unsigned int passes);
 extern size_t pmp_remesh_max_vertices;
 extern size_t pmp_remesh_pass_max_vertices;
 extern bool pmp_remesh_capped;
+extern bool pmp_remesh_slide_rims;
 }
 
 using namespace pmp;
@@ -63,7 +66,16 @@ static const double* graded_factor = nullptr;
 static const uint32_t* given_features = nullptr;
 static int given_feature_count = 0;
 
+// Rim points slide along the rim (1) or stay where they are (0), set by rs_rims for the next rs_remesh only.
+static bool slide_rims = true;
+
 extern "C" {
+
+// Rim points slide along the rim in the next rs_remesh (1, as always without this call) or stay where they are (0).
+EMSCRIPTEN_KEEPALIVE void rs_rims(int slide)
+{
+    slide_rims = slide != 0;
+}
 
 // Gives the next rs_remesh its sharp edges: n pairs of point indices. The caller keeps pairs alive until rs_remesh ends.
 EMSCRIPTEN_KEEPALIVE void rs_features(const uint32_t* pairs, int n)
@@ -98,6 +110,8 @@ EMSCRIPTEN_KEEPALIVE int rs_remesh(const double* pos, int nv, const uint32_t* id
     const uint32_t* features = given_features;
     const int feature_count = given_feature_count;
     given_features = nullptr, given_feature_count = 0;
+    pmp_remesh_slide_rims = slide_rims;
+    slide_rims = true;
     if (nv < 3 || nf < 1 || !(aim > 0))
     {
         last_error = "There is no surface to remesh.";

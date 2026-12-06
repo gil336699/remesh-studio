@@ -25,3 +25,17 @@ export function piecesLine(st: { pieces?: number[]; floating?: number; touching?
   if (n === 1 && !st.floating) return ' One piece, standing on the bed.'
   return ` ${fmt(n)} ${n === 1 ? 'piece' : 'pieces'}.${off}`
 }
+
+/** What a Self-supporting build did (1.7): arches made and joints eased, and whether any strut is still flatter than
+ * the least angle, and where. Struts along rims and sharp edges keep the model's own line, flat or not. */
+export function steepLine(st: { steep?: { split: number; eased: number; left: number; kept: number; least: number; angle?: number } }, asked: number): string {
+  const s = st.steep
+  if (!s) return ''
+  // The angle the build used: the slider may have moved since.
+  const angle = s.angle ?? asked
+  const did = [s.split ? `${fmt(s.split)} flat ${s.split === 1 ? 'strut' : 'struts'} turned into pointed arches` : '', s.eased ? `${fmt(s.eased)} ${s.eased === 1 ? 'joint' : 'joints'} eased` : ''].filter(Boolean).join(', ')
+  const rims = s.kept ? ` Rims and sharp edges keep the model’s line (${fmt(s.kept)} ${s.kept === 1 ? 'strut' : 'struts'} there lie flatter).` : ''
+  if (s.least >= angle - 0.05) return ` Self-supporting: ${did ? `${did}; ` : ''}no strut flatter than ${fmt(angle)}°.${rims}`
+  const left = Math.max(1, s.left)
+  return ` Self-supporting: ${did ? `${did}, but ` : ''}${fmt(left)} ${left === 1 ? 'strut stays' : 'struts stay'} flatter than ${fmt(angle)}°, the flattest at ${fmt(s.least, 1)}°: crowded by a rim or another joint, or on a surface flatter than the angle. Smaller cells help, or a lower Least angle if your printer manages it.${rims}`
+}

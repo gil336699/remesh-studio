@@ -4,7 +4,9 @@
 // pick is stored as triangle numbers with a fingerprint of the model it was made on, and works only on that model.
 import type { CadShape } from './cad'
 import type { RemeshSettings } from './remesh'
-import { STRETCH_RANGE } from './stretch'
+import { STRETCH_RANGE, type Stretch } from './stretch'
+import { LEAST_ANGLE_RANGE, SCAFFOLD_DEFAULTS, type ScaffoldKind, type ScaffoldSettings } from '../scaffold/build'
+import type { PipeSizes } from '../scaffold/tubes'
 
 export const RECIPE_SCHEMA = 'remesh-studio.recipe'
 export const RECIPE_VERSION = 1
@@ -28,13 +30,17 @@ export type Step =
 
 export type Source = { name: string; kind: 'stl' | 'obj' | 'step' | 'sample'; bytes: number; hash: string; units: 'mm' }
 
+// The Scaffold tab's settings (1.7), so a recipe builds the same scaffold again; sizes null while the pipes follow the
+// cells' size (Fit to the cells). Recipes from before 1.7 have none, and leave the Scaffold tab as it is.
+export type RecipeScaffold = Omit<ScaffoldSettings, 'sizes'> & { sizes: PipeSizes | null }
+
 export type Recipe = {
   schema: typeof RECIPE_SCHEMA; version: number; app: string
-  source: Source | null; up: 'z'; clean: { gap: number }; steps: Step[]
+  source: Source | null; up: 'z'; clean: { gap: number }; steps: Step[]; scaffold?: RecipeScaffold
 }
 
-export function makeRecipe(app: string, source: Source | null, gap: number, steps: Step[]): Recipe {
-  return { schema: RECIPE_SCHEMA, version: RECIPE_VERSION, app, source, up: 'z', clean: { gap }, steps }
+export function makeRecipe(app: string, source: Source | null, gap: number, steps: Step[], scaffold?: RecipeScaffold): Recipe {
+  return { schema: RECIPE_SCHEMA, version: RECIPE_VERSION, app, source, up: 'z', clean: { gap }, steps, ...(scaffold ? { scaffold } : {}) }
 }
 
 export class RecipeError extends Error {}
@@ -53,7 +59,30 @@ export function parseRecipe(text: string): Recipe {
   const cleanGap = (r.clean as { gap?: unknown } | undefined)?.gap
   const src = r.source as Source | null | undefined
   const source = src && typeof src === 'object' && typeof src.name === 'string' && typeof src.hash === 'string' ? src : null
-  return { schema: RECIPE_SCHEMA, version: r.version as number, app: String(r.app ?? ''), source, up: 'z', clean: { gap: isNum(cleanGap) && cleanGap > 0 ? cleanGap : 0.05 }, steps }
+  const scaffold = r.scaffold && typeof r.scaffold === 'object' ? readScaffold(r.scaffold as Record<string, unknown>) : undefined
+  return { schema: RECIPE_SCHEMA, version: r.version as number, app: String(r.app ?? ''), source, up: 'z', clean: { gap: isNum(cleanGap) && cleanGap > 0 ? cleanGap : 0.05 }, steps, ...(scaffold ? { scaffold } : {}) }
+}
+
+// The Scaffold settings, each field checked and, where missing or out of range, the default: a hand-edited block can't
+// carry a string into the build.
+function readScaffold(t: Record<string, unknown>): RecipeScaffold {
+  const d = SCAFFOLD_DEFAULTS
+  const num = (x: unknown, lo: number, hi: number, fallback: number) => (isNum(x) && x >= lo && x <= hi ? x : fallback)
+  const kind: ScaffoldKind = t.kind === 'woven' || t.kind === 'inside' || t.kind === 'cells' ? t.kind : d.kind
+  const z = t.sizes as Record<string, unknown> | null | undefined
+  const r = (x: unknown) => num(x, 0.01, 100, NaN)
+  const sizes: PipeSizes | null = z && typeof z === 'object' && [z.node, z.strut, z.end].every(x => Number.isFinite(r(x)))
+    ? { node: r(z.node), strut: r(z.strut), end: r(z.end), ...(Number.isFinite(r(z.ring)) ? { ring: r(z.ring) } : {}) } : null
+  const o = t.own as Record<string, unknown> | undefined, st = o?.stretch as Record<string, unknown> | null | undefined
+  const stretch = st && typeof st === 'object' && (st.axis === 'x' || st.axis === 'y' || st.axis === 'z') && isNum(st.ratio) && st.ratio >= STRETCH_RANGE[0] && st.ratio <= STRETCH_RANGE[1]
+    ? { axis: st.axis as Stretch['axis'], angle: isNum(st.angle) ? st.angle : 0, ratio: st.ratio } : null
+  return {
+    kind, sizes, depth: num(t.depth, 0.05, 0.6, d.depth), seed: Number.isInteger(t.seed) ? (t.seed as number) : d.seed,
+    cells: Math.round(num(t.cells, 10, 2000, d.cells)), clearance: num(t.clearance, 0, 1000, d.clearance), even: bool(t.even, d.even),
+    cellsFrom: t.cellsFrom === 'own' ? 'own' : 'remesh', own: { size: num(o?.size, 1e-3, 1e4, d.own.size), stretch },
+    rings: bool(t.rings, d.rings), ringGap: num(t.ringGap, 0, 100, d.ringGap),
+    selfSupport: bool(t.selfSupport, d.selfSupport), leastAngle: num(t.leastAngle, LEAST_ANGLE_RANGE[0], LEAST_ANGLE_RANGE[1], d.leastAngle),
+  }
 }
 
 const isNum = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x)

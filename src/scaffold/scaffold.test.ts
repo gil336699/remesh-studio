@@ -4,8 +4,11 @@ import { edgeUse } from '../mesh/meshCheck'
 import { remesh } from '../mesh/remesh'
 import { cadCup, openSquareSheet, sampleVase } from '../mesh/samples'
 import type { Mesh } from '../mesh/types'
-import { buildScaffold, fitSizes, netCounts, scaffoldNet, SCAFFOLD_DEFAULTS } from './build'
-import { hardEdges, TOLERANCE } from './edges'
+import { buildScaffold, fitSizes, netCounts, scaffoldNet, SCAFFOLD_DEFAULTS, surfaceOf } from './build'
+import { alongHardEdges, hardEdges, TOLERANCE } from './edges'
+import { arch, bedOf, counted, islands, leastSlope, slopeOf, steepen } from './steep'
+import { readStep } from '../mesh/stepFixtures'
+import { steepLine } from '../components/advice'
 import { Inside } from './inside'
 import { cellsNet, wovenNet } from './nets'
 import { netRadii, netsTouch, pipeNets, PIPE, tidyNet, tubeMeshes, tubeStep, widenForks } from './tubes'
@@ -322,8 +325,9 @@ describe('True hard edges (1.6)', () => {
     }
     expect(along).toBeGreaterThan(100)
     // Within the tolerance, or a little more where a pipe is wider than the model's own points are apart (1.6.1: no
-    // traced piece is shorter than a pipe's width, which made creases beside joints).
-    expect(most).toBeLessThan(TOLERANCE + 0.01)
+    // traced piece is shorter than a pipe's width, which made creases beside joints). From 1.7 rim points slide between
+    // the model's own points, so the piece beside a joint skips one of them a little more often: 0.061 mm here.
+    expect(most).toBeLessThan(TOLERANCE + 0.015)
   })
 })
 
@@ -401,5 +405,111 @@ describe('A woven base (1.6.1)', () => {
     expect(b.stats.pieces).toEqual([1, 1])
     expect(b.stats.floating).toBe(0)
     expect(b.stats.touching).toBe(0)
+  })
+})
+
+describe('Self-supporting Cells (1.7)', () => {
+  // The flattest strut as MultiPipe is given it (tidied, forks widened), not counting the bed and kept edges, and the
+  // points a print would start in mid-air.
+  const check = (b: ReturnType<typeof buildScaffold>, surface: Mesh, model: Mesh, sharp: number) => {
+    const curves = b.nets.curves!, kept = alongHardEdges([surface, model], sharp)
+    let flat = 0
+    const z0 = bedOf(curves)
+    for (let e = 0; e < curves.edges.length; e += 2) if (counted(curves, curves.edges[e], curves.edges[e + 1], z0, kept) && slopeOf(curves, curves.edges[e], curves.edges[e + 1]) < 35) flat++
+    return { least: leastSlope(curves, kept), flat, islands: islands(curves).length }
+  }
+
+  it('makes a flat strut a pointed arch whose halves climb at the angle, on a wall or a leaning surface', () => {
+    const s = Math.sin((35 * Math.PI) / 180), slope = (a: number[], b: number[]) => (Math.asin(Math.abs(b[2] - a[2]) / Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2])) * 180) / Math.PI
+    // A level strut 10 mm long on a wall facing +Y: the top at its middle, 5·tan 35° up.
+    const wall = arch([0, 0, 0], [10, 0, 0], [0, 1, 0], s, 1)!
+    expect(wall.top[0]).toBeCloseTo(5, 6); expect(wall.top[2]).toBeCloseTo(5 * Math.tan((35 * Math.PI) / 180), 6)
+    expect(slope([0, 0, 0], wall.top)).toBeCloseTo(35, 4); expect(slope(wall.top, [10, 0, 0])).toBeCloseTo(35, 4)
+    // On a surface leaning back 40° from upright, a strut climbing 10°: both halves at 35°, the higher shorter.
+    const n = [0, Math.cos((40 * Math.PI) / 180), Math.sin((40 * Math.PI) / 180)], d = [10, 0, 10 * Math.tan((10 * Math.PI) / 180) * Math.cos((40 * Math.PI) / 180)]
+    d[1] = -d[2] * n[2] / n[1]
+    const lean = arch([0, 0, 0], d, n, s, 0.1)!
+    expect(slope([0, 0, 0], lean.top)).toBeGreaterThan(35 - 1e-6); expect(slope(lean.top, d)).toBeGreaterThan(35 - 1e-6)
+    // A surface flatter than the angle has no way up steep enough.
+    expect(arch([0, 0, 0], [10, 0, 0], [0, Math.sin(0.5), Math.cos(0.5)], s, 1)).toBeNull()
+  })
+
+  it('leaves no strut of a stretched cup flatter than 35°, starts nothing in mid-air, and stays one piece', async () => {
+    // A Stretch can't do it: stretched 1.5× up, a level cell wall stays level (52 struts under 35° before).
+    const model = cadCup({ radius: 25, height: 50, wall: 0 })
+    const m = (await remesh(model, { size: 8, sharpAngle: 30, keepSharp: true, keepRims: true, stretch: { axis: 'z', angle: 0, ratio: 1.5 } })).mesh
+    const settings = { ...SCAFFOLD_DEFAULTS, kind: 'cells' as const, sizes: fitSizes('cells', 8) }
+    const before = check(buildScaffold({ ...settings, selfSupport: false }, m, model, 30), m, model, 30)
+    const b = buildScaffold(settings, m, model, 30), after = check(b, m, model, 30)
+    expect(before.flat).toBeGreaterThan(30)
+    expect(after.least).toBeGreaterThanOrEqual(35)
+    expect(after.islands).toBe(0)
+    expect(b.stats.steep!.split).toBeGreaterThan(0)
+    expect(b.stats.ends).toBe(0)
+    expect(b.stats.pieces).toEqual([1])
+    expect(b.stats.reach).toBeLessThan(2)
+    // At 45° too.
+    expect(check(buildScaffold({ ...settings, leastAngle: 45 }, m, model, 30), m, model, 30).least).toBeGreaterThanOrEqual(45)
+  })
+
+  it('leaves no strut of Gil’s Vpenholder_2 flatter than 35°, as remeshed by its recipe (size 15, stretched 1.5× up)', async () => {
+    // Its 120 mm print failed at 25.8 mm, where flat cell tops curled and the nozzle knocked them off. The top rim stays
+    // level, as the model has it.
+    const model = await readStep('Vpenholder_2')
+    const m = (await remesh(model, { size: 15, sharpAngle: 60, keepSharp: true, keepRims: true, cadBorders: true, splitLong: false, graded: null, stretch: { axis: 'z', angle: 0, ratio: 1.5 } })).mesh
+    const settings = { ...SCAFFOLD_DEFAULTS, kind: 'cells' as const, sizes: fitSizes('cells', 15) }
+    const before = check(buildScaffold({ ...settings, selfSupport: false }, m, model, 60), m, model, 60)
+    const b = buildScaffold(settings, m, model, 60), after = check(b, m, model, 60)
+    expect(before.flat).toBeGreaterThan(100)
+    expect(after.least).toBeGreaterThanOrEqual(35)
+    expect(after.islands).toBe(0)
+    expect(b.stats.steep!.kept).toBeGreaterThan(10)
+    expect(b.stats.ends).toBe(0)
+    expect(b.stats.pieces).toEqual([1])
+    expect(b.stats.reach).toBeLessThan(2)
+  })
+
+  it('at the 120 mm size that failed: nothing in mid-air, nothing above the rim, the rim level, and says what stays flat', async () => {
+    // 120Vpenholder.step is Vpenholder_2 at 1.6×. Its first builds left 2 joints in mid-air (an arch took a joint's only
+    // way down), put an arch's top 1.1 mm above the rim (between two rim points), and moved joints so near the rim that
+    // the clean-up joined them to it, pulling the rim 0.5 mm off level (2.6°).
+    const m0 = await readStep('Vpenholder_2'), model = { ...m0, positions: m0.positions.map(x => x * 1.6) }
+    const m = (await remesh(model, { size: 15, sharpAngle: 60, keepSharp: true, keepRims: true, cadBorders: true, splitLong: false, graded: null, stretch: { axis: 'z', angle: 0, ratio: 1.5 } })).mesh
+    const b = buildScaffold({ ...SCAFFOLD_DEFAULTS, kind: 'cells', sizes: fitSizes('cells', 15) }, m, model, 60), c = b.nets.curves!
+    let top = -Infinity
+    for (let i = 2; i < model.positions.length; i += 3) top = Math.max(top, model.positions[i])
+    expect(Math.max(...c.z)).toBeLessThan(top + 0.01)
+    expect(islands(c).length).toBe(0)
+    // The rim: the same points on it as without Self-supporting, none pulled off.
+    const onRim = (n: typeof c) => n.z.filter(z => z > top - 0.01).length
+    const plain = buildScaffold({ ...SCAFFOLD_DEFAULTS, kind: 'cells', sizes: fitSizes('cells', 15), selfSupport: false }, m, model, 60).nets.curves!
+    expect(onRim(plain)).toBeGreaterThan(20)
+    expect(onRim(c)).toBe(onRim(plain))
+    // A few struts just under the rim stay a little flat, crowded by it; the status says so. (7, the flattest 28.7°,
+    // before 1.7's rim points slid to even spacing: the thin triangles under short rim edges crowded them more.)
+    const st = b.stats.steep!
+    expect(st.left).toBeLessThan(6)
+    expect(st.least).toBeGreaterThan(30)
+    expect(steepLine(b.stats, 35)).toMatch(/struts stay flatter than 35°, the flattest at \d+\.\d°/)
+    expect(b.stats.reach).toBeLessThan(2)
+    // Steeper too, where arch tops climb higher and take more ways down: none above the rim, none in mid-air (50 at 55°
+    // without the check that an arch leaves its higher end another way down), the rim as without, and no top within a
+    // joint's radius of another point, which the clean-up before MultiPipe would join to it.
+    const r = Math.max(...Object.values(fitSizes('cells', 15)).filter((x): x is number => typeof x === 'number'))
+    for (const leastAngle of [45, 55]) {
+      const steep = buildScaffold({ ...SCAFFOLD_DEFAULTS, kind: 'cells', sizes: fitSizes('cells', 15), leastAngle }, m, model, 60), cs = steep.nets.curves!
+      expect(steep.stats.steep!.split).toBeGreaterThan(150)
+      expect(Math.max(...cs.z)).toBeLessThan(top + 0.01)
+      expect(islands(cs).length).toBe(0)
+      expect(onRim(cs)).toBe(onRim(plain))
+      const used = new Set(cs.edges)
+      let closest = Infinity
+      for (let v = plain.x.length; v < cs.x.length; v++) for (const w of used) if (w !== v) closest = Math.min(closest, Math.hypot(cs.x[v] - cs.x[w], cs.y[v] - cs.y[w], cs.z[v] - cs.z[w]))
+      expect(closest).toBeGreaterThanOrEqual(r)
+    }
+    // An arch's top is put on the surface, so it stays under the rim even with no rim guard (0.74 mm over it at 45°,
+    // placed off the curved wall).
+    const bare = steepen(plain, { angle: 45, ...surfaceOf(m), kept: alongHardEdges([m, model], 60), minPiece: r }).net
+    expect(Math.max(...bare.z)).toBeLessThan(top + 0.01)
   })
 })

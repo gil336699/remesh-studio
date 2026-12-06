@@ -86,6 +86,32 @@ class SegGrid {
   }
 }
 
+/** Whether a segment runs along a rim or sharp edge of any of these meshes: both its ends on one, within a
+ * hundred-thousandth of the meshes' size, and its middle near one too. A traced path cuts the edge's bends by up to its
+ * TOLERANCE, or more where no piece may be shorter than a pipe's width (0.14 mm on a 4.5 mm piece of a 37 mm rim
+ * circle), so the middle may lie a sixth of the segment's length off it: an arc of 80° at most. */
+export function alongHardEdges(meshes: Mesh[], sharpAngle: number | null): (A: number[], B: number[]) => boolean {
+  const segs = meshes.flatMap(m => hardEdges(m, sharpAngle))
+  if (!segs.length) return () => false
+  let span = 0, mean = 0
+  for (const s of segs) { mean += len(sub(s.b, s.a)) / segs.length; for (const p of [s.a, s.b]) span = Math.max(span, Math.abs(p[0]), Math.abs(p[1]), Math.abs(p[2])) }
+  const tol = Math.max(1e-9, span * 1e-5), grid = new SegGrid(segs, mean)
+  const near = (p: number[], d: number) => { const o = grid.nearest(p, d); return !!o && o.d <= d }
+  return (A, B) => {
+    return near(A, tol) && near(B, tol) && near([(A[0] + B[0]) / 2, (A[1] + B[1]) / 2, (A[2] + B[2]) / 2], TOLERANCE + len(sub(B, A)) / 6)
+  }
+}
+
+// How far a point lies from the nearest rim or sharp edge of the meshes, searched within `within` mm (Infinity past it).
+export function hardEdgeGap(meshes: Mesh[], sharpAngle: number | null): (p: number[], within: number) => number {
+  const segs = meshes.flatMap(m => hardEdges(m, sharpAngle))
+  if (!segs.length) return () => Infinity
+  let mean = 0
+  for (const s of segs) mean += len(sub(s.b, s.a)) / segs.length
+  const grid = new SegGrid(segs, mean)
+  return (p, within) => grid.nearest(p, within)?.d ?? Infinity
+}
+
 export type Traced = { net: Net; moved: number; traced: number; farthest: number }
 
 /**

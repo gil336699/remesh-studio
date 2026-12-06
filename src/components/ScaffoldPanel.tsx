@@ -1,11 +1,11 @@
 // The Scaffold tab: pipes built round curves taken from the mesh, as Rhino's MultiPipe builds them. Cells uses the
 // remesh's Voronoi-like cells as the curves, Woven those cells and the triangles woven over and under, and Inside the
 // edges of 3D Voronoi cells filling a closed model.
-import type { OwnCells, ScaffoldKind, ScaffoldSettings } from '../scaffold/build'
+import { LEAST_ANGLE_RANGE, type OwnCells, type ScaffoldKind, type ScaffoldSettings } from '../scaffold/build'
 import { STRETCH_RANGE, TURNS_TOWARD, type Axis, type Stretch } from '../mesh/stretch'
 import { MAX_STEP_FACES, tubeSizes, type PipeSizes } from '../scaffold/tubes'
 import type { Scaffolded } from '../worker/messages'
-import { piecesLine, wovenAdvice } from './advice'
+import { piecesLine, steepLine, wovenAdvice } from './advice'
 
 const fmt = (n: number, digits = 0) => n.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })
 
@@ -13,7 +13,8 @@ const fmt = (n: number, digits = 0) => n.toLocaleString('en-US', { minimumFracti
 function Slider({ label, value, min, max, step, digits, unit = '', tip, disabled, onChange }: {
   label: string; value: number; min: number; max: number; step: number; digits: number; unit?: string; tip: string; disabled: boolean; onChange: (v: number) => void
 }) {
-  const shown = `${fmt(value, digits)}${unit ? `\u00a0${unit}` : ''}`
+  // A degree sign sits on its number (35°), other units after a space (3.0 mm).
+  const shown = `${fmt(value, digits)}${unit ? `${unit.startsWith('°') ? '' : '\u00a0'}${unit}` : ''}`
   return <label data-tip={tip}>
     <span>{label}<b>{shown}</b></span>
     <input type="range" min={min} max={max} step={step} value={Math.min(max, Math.max(min, value))} disabled={disabled} aria-valuetext={shown}
@@ -86,6 +87,16 @@ export function ScaffoldPanel({ s, set, scale, sizeRange, remeshSize, closed, ri
       </>}
     </section>
     <section>
+      <h2>Printing</h2>
+      <label className="switch-row" data-tip={s.kind === 'cells' ? 'For FDM printers: no strut flatter than the Least angle, so the lattice can print without supports once the angle suits your printer. Flat cell tops become pointed, gable-shaped tops (two straight halves), and struts a little too flat have their joints eased steeper. Struts on the bed, and along rims and sharp edges, keep the model’s line. Off: the cells just as the remesh makes them, as for powder printers (SLS, MJF) or when your slicer adds supports.'
+        : s.kind === 'woven' ? 'Self-supporting works on Cells for now: in a weave, the two strands at each crossing would have to move together to stay woven and apart.' : 'Self-supporting works on Cells for now: Inside’s foam has low points that start in mid-air, whatever its struts’ angles, so it needs supports.'}>
+        <span>Self-supporting</span>
+        <input type="checkbox" checked={s.kind === 'cells' && s.selfSupport} disabled={busy || s.kind !== 'cells'} onChange={e => set({ selfSupport: e.target.checked })} />
+      </label>
+      {s.kind === 'cells' && s.selfSupport && <Slider label="Least angle" value={s.leastAngle} min={LEAST_ANGLE_RANGE[0]} max={LEAST_ANGLE_RANGE[1]} step={1} digits={0} unit="° from level" disabled={busy}
+        tip="The flattest a strut may lean, measured from level (up is Z): 35° from level is 55° from vertical, as some slicers count. An even pipe’s underside slopes as its strut does, a few degrees flatter where it thickens into a joint above. 45° is the usual safe rule; 35° suits PLA on a well-cooled printer. Short struts print flatter than long ones, so measure yours: print struts at a few angles at your layer height, nozzle and pipe size, then use the flattest that comes out clean (no curl, droop or nozzle strikes), 5° steeper. A lower angle makes fewer arches." onChange={leastAngle => set({ leastAngle })} />}
+    </section>
+    <section>
       <h2>Pipes</h2>
       <p className="hint" data-tip="Built by hippo-pipe’s MultiPipe (shared with Vessel Studio 3D), which makes them the way Rhino’s MultiPipe does.">Smooth, round pipes along every line, blended where they meet.</p>
       <Slider label="Joint thickness" value={2 * s.sizes.node} min={0.1} max={top} step={0.1} digits={1} unit="mm" disabled={busy}
@@ -105,7 +116,7 @@ export function ScaffoldPanel({ s, set, scale, sizeRange, remeshSize, closed, ri
       </div>
       {built && <p className="hint" role="status" data-tip={`The pipes’ control net: ${fmt(built.quads)} four-sided faces, smoothed into the pipes. The file sizes follow from it.`}>{stale ? 'Settings changed: the faded pipes are the last build. Build scaffold to update them. ' : ''}
         {fmt(built.stats.nodes)} joints, {fmt(built.stats.struts)} struts{built.stats.ends ? `, ${fmt(built.stats.ends)} open ends` : ''}{built.stats.crossings ? `, ${fmt(built.stats.crossings)} crossings` : ''}, built in {fmt(built.ms / 1000, 1)} s.
-        {wovenAdvice(built.stats)}{piecesLine(built.stats, s.kind === 'woven')}
+        {wovenAdvice(built.stats)}{steepLine(built.stats, s.leastAngle)}{piecesLine(built.stats, s.kind === 'woven')}
         {built.stats.outside ? ` ${fmt(built.stats.outside)} points of the pipes lie outside the skin: a larger Edge clearance keeps them in.` : ''}
         {sizes && !stale ? ` Files: STL about ${mb(sizes.stl)}${sizes.stlLevels === 1 ? ' (smoothed once)' : ''}${sizes.stl > 50e6 ? ', large: slicers can be slow to open it, and larger cells make a smaller file' : ''}; ${built.quads > MAX_STEP_FACES ? `no STEP: it would be about ${mb(sizes.step)}, too large for CAD apps` : `STEP about ${mb(sizes.step)}`}. Export from the bottom bar or the Export tab.` : ''}</p>}
     </section>

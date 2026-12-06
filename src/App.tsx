@@ -11,12 +11,12 @@ import { TabPanel, Tabs } from './components/Tabs'
 import { TooltipLayer } from './components/Tooltip'
 import { frameOf } from './components/frame'
 import { CompareLayer, type Pick, Viewport, type ViewMode } from './components/Viewport'
-import { piecesLine, wovenAdvice } from './components/advice'
+import { piecesLine, steepLine, wovenAdvice } from './components/advice'
 import { ScaffoldPanel } from './components/ScaffoldPanel'
 import { fitSizes, SCAFFOLD_DEFAULTS, type ScaffoldSettings } from './scaffold/build'
 import { MAX_STEP_FACES, tubeSizes } from './scaffold/tubes'
 import { GAP_DEFAULT, type CleanReport } from './mesh/clean'
-import { makeRecipe, parseRecipe, stepName, UNITS, type Recipe, type Source, type Step, type Unit } from './mesh/recipe'
+import { makeRecipe, parseRecipe, stepName, UNITS, type Recipe, type RecipeScaffold, type Source, type Step, type Unit } from './mesh/recipe'
 import { growthRange, MOST_TRIANGLES_OFFERED, roundSize, sizeRange } from './mesh/export'
 import { selectionArea, splitKeptEdges } from './mesh/edit'
 import { estimateTriangles, sizeForTriangles } from './mesh/estimate'
@@ -164,6 +164,8 @@ export default function App() {
   const [builtFor, setBuiltFor] = useState<{ key: string; mesh: unknown } | null>(null)
   // Whether the pipe sizes are the user's own: until they move one, the sizes follow the cells.
   const [sizesOwn, setSizesOwn] = useState(false)
+  // The Scaffold tab's settings as a recipe saves them: sizes only when set by hand.
+  const recipeScaffold: RecipeScaffold = { ...scaffold, sizes: sizesOwn ? scaffold.sizes : null }
   // The cells' size a refused build named, for a one-click way out.
   const [scaffoldFits, setScaffoldFits] = useState<number | null>(null)
   const [status, setStatus] = useState('Opening the sample vase…')
@@ -295,10 +297,10 @@ export default function App() {
   // Recipes: save the steps recorded so far; run a saved one on the open model; after a stop, run the rest.
   const saveRecipe = () => {
     if (!model || !steps.length) return
-    const recipe = makeRecipe(version, model.source, GAP_DEFAULT, steps)
+    const recipe = makeRecipe(version, model.source, GAP_DEFAULT, steps, recipeScaffold)
     const name = `${model.name.replace(/\.(stl|obj|step|stp)$/i, '')}.remesh.json`
     download(JSON.stringify(recipe, null, 2), name, 'application/json')
-    setSavedSteps(JSON.stringify(steps))
+    setSavedSteps(JSON.stringify([steps, recipeScaffold]))
     setStatus(`Saved ${name}: ${steps.length} ${steps.length === 1 ? 'step' : 'steps'}. Run it again on a changed file with Run recipe.`)
   }
 
@@ -315,6 +317,9 @@ export default function App() {
       const last = [...r.edited.steps].reverse().find(x => x.type === 'remesh')
       // A recipe without Graded or Stretched (1.0, 1.1) remeshes evenly.
       if (last?.type === 'remesh') setSettings(s => ({ ...s, graded: null, stretch: null, ...last.settings }))
+      // The Scaffold tab takes the recipe's settings (1.7), so Build scaffold makes the same scaffold.
+      const sc = recipe.scaffold
+      if (sc) { setScaffold(s => ({ ...sc, sizes: sc.sizes ?? s.sizes })); setSizesOwn(!!sc.sizes) }
       if (r.stoppedAt !== null) {
         setCarryOn({ recipe, from: r.stoppedAt + 1 })
         setTab('edit')
@@ -498,7 +503,7 @@ export default function App() {
       if (window.matchMedia('(max-width: 899px)').matches) document.querySelector('main canvas')?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' })
       setBuiltFor({ key: scaffoldKey, mesh: scaffoldFrom })
       const warn = r.stats.touching || (r.stats.closest !== undefined && r.stats.closest < 0.3) ? wovenAdvice(r.stats) : r.stats.outside ? ` ${fmt(r.stats.outside)} points of the pipes lie outside the skin: a larger Edge clearance keeps them in.` : ''
-      setStatus(`Scaffold built: ${fmt(r.stats.struts)} struts round ${fmt(r.stats.nodes)} joints, in ${fmt(r.ms / 1000, 1)} s.${r.source === 'own' ? ` Its cells come from their own remesh of ${fmt(r.cellTriangles)} triangles; the remesh you export is as it was.` : ''}${warn}${piecesLine(r.stats, asked.kind === 'woven')}`)
+      setStatus(`Scaffold built: ${fmt(r.stats.struts)} struts round ${fmt(r.stats.nodes)} joints, in ${fmt(r.ms / 1000, 1)} s.${r.source === 'own' ? ` Its cells come from their own remesh of ${fmt(r.cellTriangles)} triangles; the remesh you export is as it was.` : ''}${warn}${steepLine(r.stats, asked.leastAngle)}${piecesLine(r.stats, asked.kind === 'woven')}`)
     } catch (e) {
       const m = (e as Error).message, fit = /(?:Triangle size|Size across) of ([0-9.]+) mm or more/.exec(m)
       setScaffoldFits(fit ? +fit[1] : null)
@@ -634,7 +639,7 @@ export default function App() {
     if (settings.graded && settings.graded.minSize > size) setGraded({ minSize: size })
   }
   const cx = frame ? frame.center[0] : 0
-  const recipeDirty = steps.length > 0 && JSON.stringify(steps) !== savedSteps
+  const recipeDirty = steps.length > 0 && JSON.stringify([steps, recipeScaffold]) !== savedSteps
   const stepCad = !!model?.cadFaces
 
   // A button clicked with the mouse lets go of focus, so Space keeps meaning Remesh (keyboard focus stays as it is).

@@ -28,12 +28,31 @@ export function piecesLine(st: { pieces?: number[]; floating?: number; touching?
 
 /** What a Self-supporting build did (1.7): arches made and joints eased, and whether any strut is still flatter than
  * the least angle, and where. Struts along rims and sharp edges keep the model's own line, flat or not. */
-export function steepLine(st: { steep?: { split: number; eased: number; left: number; kept: number; least: number; angle?: number } }, asked: number): string {
+// o (1.10): whether the cells came from a remesh in Aligned rows, whether Arches and easing were on, and whether the
+// red lines are in the view (not while the build is out of date).
+export function steepLine(st: { steep?: { split: number; eased: number; left: number; kept: number; least: number; angle?: number; bridges?: number; checked?: boolean; rule?: { flat: number; flatEdge: number; lowest: number; unheld: number; long: number; climbs: number; longest: number } } }, asked: number, o: { aligned?: boolean; reshape?: boolean; shown?: boolean } = {}): string {
   const s = st.steep
   if (!s) return ''
+  // Checked only, or with arches and easing: as asked, or as the build recorded it.
+  const reshape = o.reshape ?? !s.checked
   // The angle the build used: the slider may have moved since.
   const angle = s.angle ?? asked
-  const did = [s.split ? `${fmt(s.split)} flat ${s.split === 1 ? 'strut' : 'struts'} turned into pointed arches` : '', s.eased ? `${fmt(s.eased)} ${s.eased === 1 ? 'joint' : 'joints'} eased` : ''].filter(Boolean).join(', ')
+  const did = [s.split ? `${fmt(s.split)} flat ${s.split === 1 ? 'strut' : 'struts'} turned into pointed arches` : '', s.eased ? `${fmt(s.eased)} ${s.eased === 1 ? 'joint' : 'joints'} eased` : '',
+    s.bridges ? (!reshape ? `${fmt(s.bridges)} short flat ${s.bridges === 1 ? 'segment prints' : 'segments print'} as ${s.bridges === 1 ? 'a bridge' : 'bridges'}` : `${fmt(s.bridges)} short flat ${s.bridges === 1 ? 'strut' : 'struts'} left as ${s.bridges === 1 ? 'a bridge' : 'bridges'}`) : ''].filter(Boolean).join(', ')
+  const r = s.rule
+  if (r) {
+    // 1.10: every segment MultiPipe is given, under the printable rule (scaffold/steep, printability).
+    const bad = r.flat + r.flatEdge
+    if (!bad) return ` Self-supporting: ${did ? `${did}; ` : ''}every segment climbs at ${fmt(angle)}° or more, or bridges between two joints held from below.`
+    const why = [r.unheld ? `${fmt(r.unheld)} ${r.unheld === 1 ? 'run has an end' : 'runs have an end'} no steep strut holds up` : '',
+      r.long ? `${fmt(r.long)} ${r.long === 1 ? 'is' : 'are'} held at both ends but longer than the longest bridge (up to ${fmt(r.longest, 1)} mm)` : '',
+      r.climbs ? `${fmt(r.climbs)} ${r.climbs === 1 ? 'climbs' : 'climb'} too much to bridge` : ''].filter(Boolean).join('; ')
+    const rims = r.flatEdge ? ` ${fmt(r.flatEdge)} of them run along rims and sharp edges, which keep the model’s line.` : ''
+    const help = !r.flat ? ''
+      : !reshape ? (o.aligned ? ' Where the surface is flatter than the angle, turns sharply into the bed, or turns too softly for its own row, no row climbs: Arches and easing can steepen these, but changes the cells.' : ' Aligned rows (Remesh tab) lay the triangles so the cells climb at the angle; or turn on Arches and easing, which changes the cells.')
+      : o.aligned ? ' Where the surface leans, cells need to run up it: more stretch (Remesh tab) can help; smaller cells only add struts there.' : ' Where the surface leans, cells need to run up it: Aligned rows or more stretch (Remesh tab) help; smaller cells only add struts there.'
+    return ` Self-supporting: ${did ? `${did}, but ` : ''}${fmt(bad)} ${bad === 1 ? 'segment stays' : 'segments stay'} too flat to print without supports${o.shown === false ? '' : ' (red in the view)'}, the lowest ${fmt(r.lowest, 1)} mm up${why ? `: ${why}` : ''}.${rims}${help}`
+  }
   const rims = s.kept ? ` Rims and sharp edges keep the model’s line (${fmt(s.kept)} ${s.kept === 1 ? 'strut' : 'struts'} there lie flatter).` : ''
   if (s.least >= angle - 0.05) return ` Self-supporting: ${did ? `${did}; ` : ''}no strut flatter than ${fmt(angle)}°.${rims}`
   const left = Math.max(1, s.left)

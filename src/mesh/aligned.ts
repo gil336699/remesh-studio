@@ -176,8 +176,10 @@ export const roundTolerance = (radius: number) => Math.max(0.3, 0.006 * radius)
 // A row: where it sits on the profile, and what it is. pole: a single point on the axis; rim: the model's rim; edge: a
 // sharp edge or CAD face border, kept as one; bend: a corner of the profile too soft to keep as a sharp edge but too
 // sharp for rows to cross, such as the floor of a bowl meeting its wall; plain: between them. fromPole: in the span next
-// to a pole, how many rows from it.
-type Row = { r: number; z: number; u: number; kind: 'pole' | 'rim' | 'edge' | 'bend' | 'plain'; fromPole?: number }
+// to a pole, how many rows from it. aim (1.10, the printable rule): the share of the aim its points are spaced at, where
+// taller rows alone fall short.
+// match (1.10): the corner row whose count this row takes, so the two stagger by exactly half a spacing (rowsOf).
+type Row = { r: number; z: number; u: number; kind: 'pole' | 'rim' | 'edge' | 'bend' | 'plain'; fromPole?: number; aim?: number; match?: Row }
 type Break = 'edge' | 'bend' | null
 
 // A corner of the profile turning more than this, degrees, gets a ring of its own, as a sharp edge does but not kept
@@ -216,28 +218,109 @@ export function taller(cosLean: number): number {
   return Math.min(MOST_TALLER, 1 / Math.sqrt(d))
 }
 
+// Rows that follow the printable rule (1.10): the Least angle from level, degrees, and the Longest bridge, mm (0: none),
+// from the Scaffold tab. A Cells wall runs from one triangle's centre to the next, (A+B+C)/3 to (A+B+D)/3, so it is
+// (C − D)/3: the line between the two corners across their shared edge, a third as long. In the rows, a slanted wall
+// rises a third of the row height H while it runs half the points' spacing s, so it climbs at atan(2H/(3s)) on an
+// upright wall: tan 30° for even rows. On a wall leaning β from upright (the model as it is, not squeezed) it climbs
+// as the surface lets it, and reaches the angle θ when 2H/(3s) ≥ sin θ / √(cos²β − sin²θ): tan θ upright, more as the
+// wall leans, none where the surface is flatter than θ. Rows are made that much taller than even, taking the points
+// as far apart as the count rule allows them (s = the aim), up to MOST_RULE times; the stretch is a floor, not a must.
+export type RowRule = { angle: number; span: number }
+/** The rule Aligned rows follow, from the Scaffold tab's settings: only for Cells built from this remesh with
+ * Self-supporting on. Woven and Inside, and Cells of their own shape, don't take their walls from these triangles. */
+export function rowRuleOf(sc: { kind: string; cellsFrom: string; selfSupport: boolean; leastAngle: number; bridgeSpan: number }): RowRule | null {
+  return sc.kind === 'cells' && sc.cellsFrom === 'remesh' && sc.selfSupport ? { angle: sc.leastAngle, span: sc.bridgeSpan } : null
+}
+export const MOST_RULE = 3
+// How far above the Least angle the rows aim, degrees: points are put on a faceted model's surface, which moves them a
+// little, and the walls at a seam between rings of different counts are off the two families.
+export const RULE_MARGIN = 1
+// A rim's points no farther apart than this share of the Longest bridge: the rim's pipe runs from the middle of one
+// rim edge, through the point, to the middle of the next, about one spacing, a level bridge between the walls that
+// reach those middles.
+export const RIM_SHARE = 0.97
+
+/** How many times taller than even the rows are laid on a stretch of profile running dr out and dz up (the model as it
+ * is, mm), stretched k along Z: by the lean alone (1.9, taller()), or by the printable rule. */
+export function rowTaller(dr: number, dz: number, k: number, rule: RowRule | null): number {
+  if (!rule) { const z = dz / k, len = Math.hypot(dr, z); return len > 0 ? taller(z / len) : 1 }
+  return Math.min(MOST_RULE, ruleNeed(dr, dz, k, rule).need)
+}
+// The steepest a slanted wall is made to run up the surface, degrees from the surface's level line. A cell's two upper
+// walls leave its top corner 2(90° − ψ) apart, and the tubes split two struts closer than NARROW (25°, scaffold/tubes.ts)
+// into a Y or drop one: on a face within about 2° of the Least angle, where walls would have to run up at 78° or more,
+// a whole wall of cells came apart into Ys and stubs (a 6 mm cone at 47° from level: 4 struts steep of 774). 75° keeps
+// them 30° apart, so walls reach the angle on faces leaning at least asin(sin angle / sin 75°) from level: 47.1° for 45°.
+export const STEEPEST_WALL = 75
+/** The least lean from level, degrees, of a face whose walls reach the rule's angle: with the margin, or running up
+ * the surface at STEEPEST_WALL, whichever leans more (47.1° for 45°). Flatter faces stay short of it. */
+export function ruleReachFrom(angle: number): number {
+  const steepest = (Math.asin(Math.min(1, Math.sin((angle * Math.PI) / 180) / Math.sin((STEEPEST_WALL * Math.PI) / 180))) * 180) / Math.PI
+  return Math.max(angle + RULE_MARGIN, steepest)
+}
+/** Under the printable rule: how many times taller than even the walls need the rows (or, as much, their points closer
+ * together), not capped by MOST_RULE; reach: whether a wall can climb at the angle on this surface at all. Where it
+ * can't (flatter than the angle), need fades back to even over 15° (a floor, a dome's top), and closer points wouldn't
+ * help. Walls run up the surface at most STEEPEST_WALL: where that reaches the angle but not its margin, they are made
+ * that steep; where it doesn't reach the angle, rows are MOST_RULE tall, with no closer points. */
+export function ruleNeed(dr: number, dz: number, k: number, rule: RowRule): { need: number; reach: boolean } {
+  const L = Math.hypot(dr, dz)
+  if (!(L > 0)) return { need: 1, reach: false }
+  const c = Math.abs(dz) / L, s = Math.abs(dr) / L, sin = Math.sin(((rule.angle + RULE_MARGIN) * Math.PI) / 180)
+  const d = c * c - sin * sin
+  const level = (Math.asin(Math.min(1, c)) * 180) / Math.PI, short = rule.angle + RULE_MARGIN - level
+  if (d <= 0 || short >= 0) return { need: short >= 15 ? 1 : MOST_RULE - ((MOST_RULE - 1) * Math.max(0, short)) / 15, reach: false }
+  const steepest = (STEEPEST_WALL * Math.PI) / 180
+  if (Math.sin((rule.angle * Math.PI) / 180) > c * Math.sin(steepest)) return { need: MOST_RULE, reach: false }
+  const q = ((Math.min(sin / Math.sqrt(d), Math.tan(steepest))) * Math.sqrt(s * s + (c * c) / (k * k))) / Math.tan(Math.PI / 6)
+  return { need: Math.max(1, q), reach: true }
+}
+// The closest a ring's points come under the rule, as a share of the aim, where rows MOST_RULE tall aren't enough: 3
+// times closer, so walls climb as rows up to 9 times taller would.
+export const LEAST_AIM = 1 / 3
+/** Under the rule, how close a ring's points come, as a share of the aim, where its rows are q times taller than even and
+ * the rule needs need: by as much as the rows fall short, to LEAST_AIM. 1 where a wall can't reach the angle (reach
+ * false): on a surface flatter than it, no spacing helps. The Overhang view counts it too. */
+export function ruleAim(q: number, need: number, reach: boolean): number {
+  return reach ? Math.max(LEAST_AIM, Math.min(1, q / need)) : 1
+}
+// How much a ring's spacing may narrow from the next one's, under the rule: as the count rule keeps a ring's count
+// while its spacing stays within 75 % of the aim, a ring narrows no faster, so counts step up over a few rings, not
+// all at once (a jump makes long thin triangles that cut across the wall).
+const AIM_STEP = COUNT_RULE.low
+
 // The rows along one profile line: its ends, rims, sharp corners and bends are rows, and between them rows as close to
-// the height h apart as fit (taller where the wall leans, up to cap[i] times on segment i), measured along the profile
-// squeezed by k. Each row's u: how many rows from the line's start; q: each segment's height factor as used.
-function rowsOf(l: ProfileLine, k: number, h: number, cap: Float64Array, breakAt: (i: number) => Break, poleR: number) {
+// the height h apart as fit (taller where the wall leans, up to cap[i] times on segment i, or as the rule asks),
+// measured along the profile squeezed by k. Each row's u: how many rows from the line's start; q: each segment's height
+// factor as used. Exported for its tests.
+export function rowsOf(l: ProfileLine, k: number, h: number, cap: Float64Array, breakAt: (i: number) => Break, poleR: number, rule: RowRule | null) {
   const n = l.r.length, segs = l.closed ? n : n - 1
   // Arc length along the squeezed profile, at each point (and back to the start, for a loop), and U, the count of rows
   // that fit up to it.
-  const S = [0], U = [0], q = new Float64Array(segs)
+  // need: how much taller the rule asks for; q: as far as the cap lets them, which keeps them near a curved profile.
+  const S = [0], U = [0], q = new Float64Array(segs), need = new Float64Array(segs).fill(1), reach = new Uint8Array(segs)
   for (let i = 0; i < segs; i++) {
     const dr = l.r[(i + 1) % n] - l.r[i], dz = (l.z[(i + 1) % n] - l.z[i]) / k, len = Math.hypot(dr, dz)
-    q[i] = len > 0 ? Math.max(1, Math.min(taller(dz / len), cap[i])) : 1
+    if (rule && len > 0) { const w = ruleNeed(dr, dz * k, k, rule); need[i] = w.need; reach[i] = w.reach ? 1 : 0 }
+    q[i] = len > 0 ? Math.max(1, Math.min(rule ? Math.min(need[i], MOST_RULE) : taller(dz / len), cap[i])) : 1
     S.push(S[i] + len)
     U.push(U[i] + len / (h * q[i]))
   }
   // The profile point u rows along.
-  const at = (u: number): [number, number] => {
+  // The profile point u rows along, and the segment it is on.
+  const at = (u: number): [number, number, number] => {
     if (l.closed) u = ((u % U[segs]) + U[segs]) % U[segs]
     let lo = 0, hi = segs
     while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (U[mid] <= u) lo = mid; else hi = mid }
     const t = U[hi] > U[lo] ? (u - U[lo]) / (U[hi] - U[lo]) : 0, j = hi % n
-    return [l.r[lo] + t * (l.r[j] - l.r[lo]), l.z[lo] + t * (l.z[j] - l.z[lo])]
+    return [l.r[lo] + t * (l.r[j] - l.r[lo]), l.z[lo] + t * (l.z[j] - l.z[lo]), lo]
   }
+  // Where the rows are less tall than the rule asks (capped at MOST_RULE, or kept near a curved wall), their points come
+  // closer together instead, by as much, to a third of the aim: the walls climb as steeply, and narrower cells stay
+  // nearer a curved wall, not farther. Only where a wall can reach the angle: on a surface flatter than it, no spacing
+  // helps.
+  const aimAt = (i: number) => (rule ? ruleAim(q[i], need[i], reach[i] === 1) : 1)
   const kinds: Break[] = l.r.map((_, i) => breakAt(i)), total = U[segs]
   // How many rows apart two points of the line are (either way round a loop).
   const apart = (i: number, j: number) => { const d = Math.abs(U[i] - U[j]); return l.closed ? Math.min(d, total - d) : d }
@@ -258,11 +341,17 @@ function rowsOf(l: ProfileLine, k: number, h: number, cap: Float64Array, breakAt
   const rows: Row[] = []
   // pole: the span starts (1) or ends (−1) at a pole, or both (2). least: the fewest rows it may have.
   const span = (u0: number, u1: number, first: Row['kind'] | null, pole = 0, least = 1) => {
-    const m = Math.max(least, Math.round(u1 - u0))
+    // Under the printable rule, never more rows than fit at full height: rounding up would make them shorter than the
+    // rule asks (a short span next to a rim lost up to 15 %).
+    const m = Math.max(least, rule ? Math.floor(u1 - u0 + 1e-9) : Math.round(u1 - u0))
     for (let j = 0; j < m; j++) {
-      const u = u0 + (j * (u1 - u0)) / m, [r, z] = at(u)
+      const u = u0 + (j * (u1 - u0)) / m, [r, z, seg] = at(u)
       const fromPole = pole === 2 ? Math.min(j, m - j) : pole > 0 ? j : m - j
-      rows.push({ r, z, u, kind: j === 0 && first ? first : 'plain', ...(pole && j > 0 ? { fromPole } : {}) })
+      // The rows above and below this one are as far apart as it, so its points take the closer spacing of the two
+      // segments it sits between (the next row's too, so a ring isn't left wide under a narrow one).
+      const kind = j === 0 && first ? first : 'plain'
+      const aim = kind === 'pole' ? 1 : Math.min(aimAt(seg), aimAt(at(u + (u1 - u0) / m)[2]))
+      rows.push({ r, z, u, kind, ...(pole && j > 0 ? { fromPole } : {}), ...(aim < 1 ? { aim } : {}) })
     }
   }
   if (!l.closed) {
@@ -270,12 +359,71 @@ function rowsOf(l: ProfileLine, k: number, h: number, cap: Float64Array, breakAt
       const k0 = kindAt(breaks[b]), k1 = breaks[b + 1] === n - 1 ? kindAt(n - 1) : 'edge'
       span(U[breaks[b]], U[breaks[b + 1]], k0, k0 === 'pole' ? (k1 === 'pole' ? 2 : 1) : k1 === 'pole' ? -1 : 0)
     }
-    rows.push({ r: l.r[n - 1], z: l.z[n - 1], u: U[segs], kind: kindAt(n - 1) })
+    // The line's last row narrows with its last segment, as its first does with its first, so a rim's count doesn't
+    // depend on which way the profile runs (a rim also has its own, alignedRemesh).
+    const last = kindAt(n - 1), lastAim = last === 'pole' ? 1 : aimAt(segs - 1)
+    rows.push({ r: l.r[n - 1], z: l.z[n - 1], u: U[segs], kind: last, ...(lastAim < 1 ? { aim: lastAim } : {}) })
     for (const row of rows) if (row.kind === 'pole') row.r = 0
   } else if (!breaks.length) span(0, U[segs], null, 0, 3)
   // A loop: from its first break round to it again, or all the way round from its start; at least three rows, so it
   // closes into a solid however short it is.
   else for (let b = 0; b < breaks.length; b++) span(U[breaks[b]], b + 1 < breaks.length ? U[breaks[b + 1]] : U[segs] + U[breaks[0]], kindAt(breaks[b]), 0, Math.ceil(3 / breaks.length))
+  // Under the rule, across a corner row (an edge or a bend) a Cells wall runs from a triangle on one side to one on the
+  // other, so it is (C − D)/3 with C and D on the rows either side: where one side is a floor flatter than the angle and
+  // the other a wall, the line between those rows runs out over the floor too. On a cone widening at 57° from level off
+  // its floor, the floor's last ring 3.8 mm in and the wall's first row 10 mm up made a whole ring of walls at 44°,
+  // under 45°, so nothing above them was held. So the floor's last row comes close enough to the corner for that line
+  // to climb at the angle plus RULE_MARGIN (moved if it is more than halfway, else a new row), no closer than a quarter
+  // of a row (as bends), and takes the corner's count, so C and D both sit across the middle of the corner's edges. Its
+  // triangles are thinner, but lie on the floor.
+  if (rule) {
+    const tanA = Math.tan(((rule.angle + RULE_MARGIN) * Math.PI) / 180), tanLeast = Math.tan((rule.angle * Math.PI) / 180)
+    const climbs = (a: { r: number; z: number }, b: { r: number; z: number }, tan: number) => Math.abs(b.z - a.z) >= tan * Math.abs(b.r - a.r) - 1e-9
+    for (let j = 0; j < rows.length; j++) {
+      const corner = rows[j]
+      if (corner.kind !== 'edge' && corner.kind !== 'bend') continue
+      const nr = rows.length, before = l.closed ? (j + nr - 1) % nr : j - 1, after = l.closed ? (j + 1) % nr : j + 1
+      if (before < 0 || after >= nr || before === after) continue
+      for (const [f, w] of [[before, after], [after, before]]) {
+        const flat = rows[f], wall = rows[w]
+        if (climbs(corner, flat, tanLeast) || !climbs(corner, wall, tanLeast) || climbs(flat, wall, tanA)) continue
+        // How many rows from the corner to the flat side's row (round a loop, the short way), and the point du of them
+        // along: the farthest at which the line to the wall's row climbs at the angle.
+        let gap = flat.u - corner.u
+        if (l.closed) { const T = U[segs]; gap = ((gap % T) + T) % T; if (gap > T / 2) gap -= T }
+        const point = (du: number) => { const [r, z] = at(corner.u + Math.sign(gap) * du); return { r, z } }
+        let lo = 0, hi = Math.abs(gap)
+        for (let it = 0; it < 40; it++) { const mid = (lo + hi) / 2; if (climbs(point(mid), wall, tanA)) lo = mid; else hi = mid }
+        const du = Math.max(0.25, lo)
+        if (du >= Math.abs(gap)) continue
+        const [r, z, seg] = at(corner.u + Math.sign(gap) * du), u = corner.u + Math.sign(gap) * du
+        // (A ring counted from a pole moves too: the corner's count replaces its own.)
+        if (flat.kind === 'plain' && du >= Math.abs(gap) / 2) Object.assign(flat, { r, z, u, match: corner })
+        else if (Math.abs(gap) - du >= 0.25) {
+          // Between the corner and the flat side's row: just before the corner, just after it, or past the end of a loop.
+          const aim = aimAt(seg), row: Row = { r, z, u, kind: 'plain', match: corner, ...(aim < 1 ? { aim } : {}) }
+          const index = f === before ? (before === j - 1 ? j : nr) : after === j + 1 ? j + 1 : nr
+          rows.splice(index, 0, row)
+          if (index === j) j++
+        }
+        break
+      }
+    }
+  }
+  // Under the rule, a narrow ring's neighbours narrow too, by AIM_STEP a ring, so the count steps up gradually (poles
+  // keep their one point, and the rings round them their own counts).
+  if (rule && rows.some(row => row.aim !== undefined)) {
+    const nr = rows.length, free = (row: Row) => row.kind !== 'pole' && !row.fromPole
+    const relax = (j: number, from: number) => {
+      const row = rows[j], limit = (rows[from].aim ?? 1) / AIM_STEP
+      if (free(row) && free(rows[from]) && limit < (row.aim ?? 1)) row.aim = limit
+    }
+    // Up the line and back down (round a loop, twice, so the step carries past the seam).
+    for (let pass = 0; pass < (l.closed ? 2 : 1); pass++) {
+      for (let j = 1; j < nr + (l.closed ? 1 : 0); j++) relax(j % nr, j - 1)
+      for (let j = nr - 2; j >= (l.closed ? -1 : 0); j--) relax((j + nr) % nr, (j + 1) % nr)
+    }
+  }
   return { rows, closed: l.closed, U, q }
 }
 
@@ -312,9 +460,11 @@ export function alignedRemesh(mesh: Mesh, s: RemeshSettings, keep: Uint8Array | 
   if (keep?.some(x => x)) throw new Error(KEEP_REFUSAL)
   const prof = roundProfile(mesh)
   if (typeof prof === 'string') throw new Error(prof)
-  const tol = roundTolerance(prof.radius), k = st?.ratio ?? 1, a = s.size * ALIGNED_SHARE, h = (a * Math.sqrt(3)) / 2
+  const tol = roundTolerance(prof.radius), k = st?.ratio ?? 1, a = s.size * ALIGNED_SHARE, h = (a * Math.sqrt(3)) / 2, rule = s.rule ?? null
   const cosSharp = Math.cos((s.sharpAngle * Math.PI) / 180), cadOn = !!mesh.cad && s.cadBorders === true
-  const poleR = poleOf(prof), far = TALL_FAR * farLimit(s.size)
+  const poleR = poleOf(prof), flagAt = farLimit(s.size), far = TALL_FAR * flagAt
+  let lowest = Infinity
+  for (const l of prof.lines) for (const z of l.z) lowest = Math.min(lowest, z)
   const grid = new FaceGrid(mesh)
   // The model's rims and its sharp edges (or CAD face borders), as segments, for the rows on them.
   const segsOf = (pairs: number[][]) => pairs.map(([u, w]) => [0, 1, 2].map(c => mesh.positions[3 * u + c]).concat([0, 1, 2].map(c => mesh.positions[3 * w + c])))
@@ -342,7 +492,7 @@ export function alignedRemesh(mesh: Mesh, s: RemeshSettings, keep: Uint8Array | 
 
   // One line's rings and triangles, numbered from base; strip: each triangle's strip (the row it starts from); gap:
   // each triangle's centre's distance from the model.
-  const build = (rows: Row[], closed: boolean, base: number) => {
+  const build = (rows: Row[], closed: boolean, base: number, rule: RowRule | null) => {
     const positions: number[] = [], indices: number[] = [], features: number[] = [], strip: number[] = []
     // How many points each ring has.
     const counts: number[] = []
@@ -353,9 +503,16 @@ export function alignedRemesh(mesh: Mesh, s: RemeshSettings, keep: Uint8Array | 
       // Round a pole, rings of 6, 12, 18… points, as a flat hexagonal lattice has round a point, while they stay near
       // the aim apart (a dome's rings are shorter than a disc's); elsewhere as many as fit at the aim.
       const six = row.fromPole ? 6 * row.fromPole : 0
-      counts.push(six && around / six >= 0.8 * a && around / six <= 1.15 * a ? six
-        : prev > 1 && around / prev >= COUNT_RULE.low * a && around / prev <= COUNT_RULE.high * a ? prev : Math.max(3, Math.round(around / (COUNT_RULE.mid * a))))
+      const ar = a * (row.aim ?? 1)
+      const count = six && around / six >= 0.8 * ar && around / six <= 1.15 * ar ? six
+        : prev > 1 && around / prev >= COUNT_RULE.low * ar && around / prev <= COUNT_RULE.high * ar ? prev : Math.max(3, Math.round(around / (COUNT_RULE.mid * ar)))
+      // A rim above the bed, under the printable rule: points no farther apart than a bridge.
+      // At most twice as many as the aim gives: a rim's points much closer than its rows are tall make slivers, and a
+      // Longest bridge that short is shown red instead.
+      counts.push(rule && rule.span > 0 && row.kind === 'rim' && row.z > lowest + 0.5 ? Math.max(count, Math.min(2 * count, Math.ceil(around / (RIM_SHARE * rule.span)))) : count)
     }
+    // A floor's row brought up to a corner takes the corner's count (rowsOf).
+    rows.forEach((row, j) => { const c = row.match ? rows.indexOf(row.match) : -1; if (c >= 0) counts[j] = counts[c] })
     const angles = ringAngles(counts)
     const rings: { start: number; angles: number[] }[] = []
     let border = 0, rimRows = 0
@@ -417,26 +574,41 @@ export function alignedRemesh(mesh: Mesh, s: RemeshSettings, keep: Uint8Array | 
     }
     // Taller rows cut more off a curved profile. Built, then measured: where a strip's triangles sit farther than far
     // from the model, its rows are made less tall (never less than even) and the line is built again.
-    const cap = new Float64Array(segs).fill(MOST_TALLER)
-    let out: ReturnType<typeof build> | null = null
-    for (let pass = 0; pass < 12; pass++) {
-      const laid = rowsOf(line, k, h, cap, breakAt, poleR)
-      out = build(laid.rows, laid.closed, positions.length / 3)
-      const total = laid.U[segs], bad: [number, number][] = []
-      out.gap.forEach((g, f) => {
-        if (!(g > far)) return
-        const j = out!.strip[f], u0 = laid.rows[j].u, u1 = j + 1 < laid.rows.length ? laid.rows[j + 1].u : laid.rows[0].u + total
-        if (!bad.some(b => b[0] === u0)) bad.push([u0, u1])
-      })
-      let lowered = false
-      for (let i = 0; i < segs; i++) {
-        const near = bad.some(([u0, u1]) => [0, total].some(lap => laid.U[i] + lap < u1 && laid.U[i + 1] + lap > u0))
-        if (near && laid.q[i] > 1) { cap[i] = Math.max(1, 0.85 * laid.q[i]); lowered = true }
+    const lay = (rule: RowRule | null) => {
+      const cap = new Float64Array(segs).fill(rule ? MOST_RULE : MOST_TALLER)
+      let out: ReturnType<typeof build> | null = null, best: ReturnType<typeof build> | null = null, bestScore = Infinity, flagged = 0
+      for (let pass = 0; pass < 12; pass++) {
+        const laid = rowsOf(line, k, h, cap, breakAt, poleR, rule)
+        out = build(laid.rows, laid.closed, positions.length / 3, rule)
+        // Under the rule, the pass with the fewest triangles the check would flag as far from the model is kept, then
+        // the fewest past far (a lower cap narrows the cells, which can make it worse); 1.9's rows keep the last, as
+        // they always have.
+        flagged = out.gap.reduce((t, g) => t + (g > flagAt ? 1 : 0), 0)
+        const score = flagged * out.gap.length + out.gap.reduce((t, g) => t + (g > far ? 1 : 0), 0)
+        if (score < bestScore) { best = out; bestScore = score }
+        const total = laid.U[segs], bad: [number, number][] = []
+        out.gap.forEach((g, f) => {
+          if (!(g > far)) return
+          const j = out!.strip[f], u0 = laid.rows[j].u, u1 = j + 1 < laid.rows.length ? laid.rows[j + 1].u : laid.rows[0].u + total
+          if (!bad.some(b => b[0] === u0)) bad.push([u0, u1])
+        })
+        let lowered = false
+        for (let i = 0; i < segs; i++) {
+          const near = bad.some(([u0, u1]) => [0, total].some(lap => laid.U[i] + lap < u1 && laid.U[i + 1] + lap > u0))
+          if (near && laid.q[i] > 1) { cap[i] = Math.max(1, 0.85 * laid.q[i]); lowered = true }
+        }
+        if (!lowered) break
       }
-      if (!lowered) break
+      return rule ? { out: best!, flagged: Math.floor(bestScore / Math.max(1, best!.gap.length)) } : { out: out!, flagged }
     }
-    append(positions, out!.positions); append(indices, out!.indices); append(features, out!.features)
-    borderEdges += out!.border; rimRows += out!.rimRows
+    // Under the rule, never farther from the model than 1.9's rows: where its rows can't be laid without cutting across
+    // the model (a profile that turns softly but far, as where a flared wall meets its floor under the sharp-edge angle,
+    // or a tube's round section), the line keeps 1.9's rows, and the scaffold's check shows what stays too flat.
+    let laidOut = lay(rule)
+    if (rule && laidOut.flagged > 0) { const plain = lay(null); if (plain.flagged < laidOut.flagged) laidOut = plain }
+    const out = laidOut.out
+    append(positions, out.positions); append(indices, out.indices); append(features, out.features)
+    borderEdges += out.border; rimRows += out.rimRows
   }
   // Each rim of the model is a rim ring of its profile; more rims are openings the rings would cover over.
   if (rims.length !== rimRows) throw new Error(rimRefusal(rims.length, rimRows))

@@ -21,8 +21,15 @@ export type SteepStats = {
   // flat: struts flatter than the angle before; eased: points moved to steepen the struts a little too flat; split:
   // struts made pointed arches; left: struts still flatter than the angle (on a surface flatter than it, or with no room
   // for an arch); kept: struts along rims and sharp edges flatter than the angle, kept as the model has them; least:
-  // the flattest strut's angle after, degrees, not counting the bed and kept edges; angle: the least angle asked for.
+  // the flattest strut's angle after, degrees, not counting the bed, kept edges and bridges; angle: the least angle
+  // asked for. bridges (1.10): struts left flat as bridges that pass the printable rule. rule (1.10): the curves as
+  // MultiPipe is given them, sorted by the printable rule (see printability), and where the too-flat ones are: each
+  // segment's two ends, x y z x y z, mm.
   flat: number; eased: number; split: number; left: number; kept: number; least: number; angle: number
+  bridges?: number
+  // checked (1.10): Self-supporting only checked the scaffold, no arches or easing (Arches and easing off).
+  checked?: boolean
+  rule?: { steep: number; bridge: number; bed: number; flat: number; flatEdge: number; lowest: number; at: number[]; unheld: number; long: number; climbs: number; longest: number }
 }
 
 export type SteepOptions = {
@@ -49,6 +56,9 @@ export type SteepOptions = {
   // The shortest piece an arch may leave, and the closest a moved point or an arch's top may come to another, mm: a
   // joint's radius, more than the gap within which points are joined before MultiPipe (tubes.ts, tidyNet).
   minPiece: number
+  // Bridges (1.10): a strut flatter than the angle is left as it is if it can print as a bridge (see PrintRule): no
+  // longer than span, its highest point no more than rise above its lowest, mm, between two points held from below. Null: none.
+  bridge?: { span: number; rise: number } | null
 }
 
 // How far above the least angle the struts are made to climb, degrees, so they stay above it once smoothed.
@@ -151,8 +161,75 @@ export function arch(A: number[], d: number[], n: number[] | null, s: number, mi
 }
 
 /** The net with every strut flatter than the angle steepened, where the surface allows: eased if a little too flat,
- * else made a pointed arch. */
+ * else made a pointed arch; with bridges (1.10), a strut that can print as a bridge is left as it is. The struts short
+ * and low enough are left first; any of them whose ends the steepened net doesn't hold from below is steepened after
+ * all, until none is (a few rounds: steepening one can take another's hold). */
+/** Self-supporting checked only (1.10): the struts flatter than the angle counted, nothing changed. The build sorts the
+ * curves MultiPipe gets under the printable rule after (build.ts), for bridges and what stays too flat. */
+export function checkOnly(net: Net, angle: number, kept: (A: number[], B: number[]) => boolean): SteepStats {
+  const z0 = bedOf(net), E = net.edges, P = (v: number) => [net.x[v], net.y[v], net.z[v]]
+  const stats: SteepStats = { flat: 0, eased: 0, split: 0, left: 0, kept: 0, least: 90, angle }
+  for (let e = 0; e < E.length; e += 2) {
+    const a = E[e], b = E[e + 1], s = slopeOf(net, a, b)
+    if (net.z[a] <= z0 + BED && net.z[b] <= z0 + BED) continue
+    if (kept(P(a), P(b))) { if (s < angle) stats.kept++; continue }
+    if (s < angle) stats.flat++
+    stats.least = Math.min(stats.least, s)
+  }
+  stats.left = stats.flat
+  stats.checked = true
+  return stats
+}
+
 export function steepen(net: Net, o: SteepOptions): { net: Net; stats: SteepStats } {
+  if (!o.bridge) return steepenOnce(net, o, null)
+  const key = (a: number, b: number) => (a < b ? `${a},${b}` : `${b},${a}`), z0 = bedOf(net), E = net.edges
+  const P = (n: Net, v: number) => [n.x[v], n.y[v], n.z[v]]
+  const rule = { angle: o.angle, bridge: o.bridge }
+  // Short and low enough: flat struts the angle applies to.
+  const may = new Set<string>()
+  for (let e = 0; e < E.length; e += 2) {
+    const a = E[e], b = E[e + 1]
+    if (!counted(net, a, b, z0, o.kept) || slopeOf(net, a, b) >= o.angle) continue
+    if (dist(P(net, a), P(net, b)) <= o.bridge.span + 1e-9 && Math.abs(net.z[b] - net.z[a]) <= o.bridge.rise + 1e-9) may.add(key(a, b))
+  }
+  const first = steepenOnce(net, o, may)
+  let out = first.net, stats = first.stats
+  // The points eased so far (arch tops a round adds included), so a later round neither moves them again nor counts them
+  // twice.
+  const eased = new Set<number>()
+  const mark = (from: Net, to: Net) => { for (let v = 0; v < from.x.length; v++) if (from.x[v] !== to.x[v] || from.y[v] !== to.y[v] || from.z[v] !== to.z[v]) eased.add(v) }
+  mark(net, out)
+  for (let round = 0; round < 4 && may.size; round++) {
+    const p = printability(out, rule, o.kept), failed: string[] = []
+    for (let e = 0; e < out.edges.length; e += 2) { const k = key(out.edges[e], out.edges[e + 1]); if (p.kind[e / 2] === SEG.flat && may.has(k)) failed.push(k) }
+    if (!failed.length) break
+    for (const k of failed) may.delete(k)
+    // Points keep their numbers from round to round (new ones are added at the end), so the keys still hold.
+    const frozen = new Uint8Array(out.x.length)
+    for (const v of eased) frozen[v] = 1
+    const again = steepenOnce(out, o, may, frozen)
+    mark(out, again.net)
+    out = again.net
+    stats = { ...again.stats, flat: first.stats.flat, kept: first.stats.kept, split: stats.split + again.stats.split, eased: eased.size }
+  }
+  const p = printability(out, rule, o.kept)
+  let bridges = 0
+  for (let e = 0; e < out.edges.length; e += 2) if (p.kind[e / 2] === SEG.bridge && counted(out, out.edges[e], out.edges[e + 1], z0, o.kept)) bridges++
+  // The flattest strut not a bridge, and the struts still too flat: bridges that passed aren't either.
+  let least = 90, left = 0
+  for (let e = 0; e < out.edges.length; e += 2) {
+    const a = out.edges[e], b = out.edges[e + 1]
+    if (!counted(out, a, b, z0, o.kept) || p.kind[e / 2] === SEG.bridge) continue
+    least = Math.min(least, slopeOf(out, a, b))
+    if (slopeOf(out, a, b) < o.angle) left++
+  }
+  return { net: out, stats: { ...stats, least, left, bridges } }
+}
+
+// One round of steepen: skip holds the struts (by their points, "a,b" with a < b) left flat as bridges; eased, the
+// points an earlier round eased, which stay where they are (each point moves at most EASE_MOST of a strut in all).
+function steepenOnce(net: Net, o: SteepOptions, skip: Set<string> | null, eased: Uint8Array | null = null): { net: Net; stats: SteepStats } {
   const out: Net = { x: net.x.slice(), y: net.y.slice(), z: net.z.slice(), edges: [], sys: net.sys.slice(), ...(net.ring ? { ring: net.ring.slice() } : {}) }
   const z0 = bedOf(net), n = net.x.length, E = net.edges
   const target = ((o.angle + MARGIN) * Math.PI) / 180, s = Math.sin(target), tanT = Math.tan(target)
@@ -168,9 +245,15 @@ export function steepen(net: Net, o: SteepOptions): { net: Net; stats: SteepStat
     if (net.z[a] <= z0 + BED) pinned[a] = bed[a] = 1
     if (net.z[b] <= z0 + BED) pinned[b] = bed[b] = 1
     if (kept) { pinned[a] = pinned[b] = 1; if (slopeOf(net, a, b) < o.angle) stats.kept++ }
-    if (!onBed && !kept) { use[e] = 1; nCounted++; mean += Math.hypot(net.x[b] - net.x[a], net.y[b] - net.y[a], net.z[b] - net.z[a]); if (slopeOf(net, a, b) < o.angle) stats.flat++ }
+    if (!onBed && !kept) {
+      nCounted++; mean += Math.hypot(net.x[b] - net.x[a], net.y[b] - net.y[a], net.z[b] - net.z[a])
+      if (slopeOf(net, a, b) < o.angle) stats.flat++
+      // A bridge, left as it is: not eased, nor made an arch.
+      use[e] = skip && skip.has(a < b ? `${a},${b}` : `${b},${a}`) ? 0 : 1
+    }
   }
   mean /= Math.max(1, nCounted)
+  if (eased) for (let v = 0; v < Math.min(n, eased.length); v++) if (eased[v]) pinned[v] = 1
   // Points used by the net, and a grid of them, for keeping moved points and arch tops clear of the rest: a point that
   // comes within minPiece of another is joined to it before MultiPipe (tubes.ts, tidyNet), which pulled a rim off the
   // model's edge, flat.
@@ -334,6 +417,88 @@ export function steepen(net: Net, o: SteepOptions): { net: Net; stats: SteepStat
   stats.eased = moved.reduce((t, m) => t + m, 0)
   stats.least = leastSlope(out, o.kept)
   return { net: out, stats }
+}
+
+// The printable rule (1.10), measured on an A1 mini (0.12 mm layers, PLA, 3 mm struts, 7.5 mm rungs): a strut prints
+// clean if it climbs at the angle or more (each layer overhangs the last a little), or as a bridge, flat enough that
+// most layers span from one held joint to the other. Between the two, each layer hangs out past the last with nothing
+// at its far end, and curls: the coupon's rungs curled or failed at 25 to 35° (one of two clean at 25°), and short
+// joint branches at 34 and 36°; rungs were clean at 0 to 20° and at 40°. span: the longest bridge, mm; rise: the most a
+// bridge's highest point may sit above its lowest, mm (0.65 of the strut's thickness; only 7.5 mm runs were tested).
+export type PrintRule = { angle: number; bridge: { span: number; rise: number } | null }
+// Each segment as the rule sees it: on the bed; climbing at the angle; part of a bridge; too flat (along a rim or sharp
+// edge, kept as the model has it, or elsewhere).
+export const SEG = { bed: 0, steep: 1, bridge: 2, flatEdge: 3, flat: 4 } as const
+export type Printability = {
+  kind: Uint8Array
+  // Each point held from below: on the bed, or with a segment climbing at the angle down to a held point.
+  held: Uint8Array
+  counts: { bed: number; steep: number; bridge: number; flatEdge: number; flat: number }
+  // The flattest segment the angle applies to that isn't a bridge, degrees (90 if none).
+  least: number
+  // The runs of too-flat segments that aren't bridges, and why: an end not held from below, too long (held at both ends
+  // but longer than the span), or climbing too much (highest point over lowest); their lengths, mm.
+  failed: { unheld: number; long: number; climbs: number; longest: number }
+}
+
+/** Each segment of a net under the printable rule. A bridge is a run of segments flatter than the angle, through points
+ * no other segment meets (a rim's traced points), between two held points; its length (along the run) at most the
+ * span, and its highest point at most the rise above its lowest. */
+export function printability(net: Net, rule: PrintRule, kept: (A: number[], B: number[]) => boolean): Printability {
+  const E = net.edges, segs = E.length / 2, n = net.x.length, z0 = bedOf(net)
+  const kind = new Uint8Array(segs), held = new Uint8Array(n), at: number[][] = Array.from({ length: n }, () => [])
+  for (let e = 0; e < segs; e++) { at[E[2 * e]].push(e); at[E[2 * e + 1]].push(e) }
+  const other = (e: number, v: number) => (E[2 * e] === v ? E[2 * e + 1] : E[2 * e])
+  const P = (v: number) => [net.x[v], net.y[v], net.z[v]]
+  const steep = new Uint8Array(segs)
+  for (let e = 0; e < segs; e++) {
+    const a = E[2 * e], b = E[2 * e + 1]
+    if (net.z[a] <= z0 + BED && net.z[b] <= z0 + BED) kind[e] = SEG.bed
+    else if (slopeOf(net, a, b) >= rule.angle - 1e-9) { kind[e] = SEG.steep; steep[e] = 1 }
+    else kind[e] = kept(P(a), P(b)) ? SEG.flatEdge : SEG.flat
+  }
+  // Held, from the bed up.
+  const order = [...Array(n).keys()].filter(v => at[v].length).sort((a, b) => net.z[a] - net.z[b])
+  for (let changed = 1, pass = 0; changed && pass < 100; pass++) {
+    changed = 0
+    for (const v of order) if (!held[v] && (net.z[v] <= z0 + BED || at[v].some(e => steep[e] && held[other(e, v)] && net.z[other(e, v)] < net.z[v]))) { held[v] = 1; changed++ }
+  }
+  // Bridges: each run of too-flat segments, followed through unheld points that only it passes.
+  const failed = { unheld: 0, long: 0, climbs: 0, longest: 0 }
+  if (rule.bridge) {
+    const done = new Uint8Array(segs)
+    const flat = (e: number) => kind[e] === SEG.flat || kind[e] === SEG.flatEdge
+    const through = (v: number) => !held[v] && at[v].length === 2 && at[v].every(flat)
+    for (let e0 = 0; e0 < segs; e0++) {
+      if (done[e0] || !flat(e0)) continue
+      const run = [e0], ends: number[] = []
+      done[e0] = 1
+      for (const start of [E[2 * e0], E[2 * e0 + 1]]) {
+        let v = start, e = e0
+        for (let guard = 0; through(v) && guard < segs; guard++) {
+          const next = at[v][0] === e ? at[v][1] : at[v][0]
+          if (done[next]) break
+          done[next] = 1; run.push(next); e = next; v = other(next, v)
+        }
+        ends.push(v)
+      }
+      let length = 0, lo = Infinity, hi = -Infinity
+      for (const r of run) { const a = E[2 * r], b = E[2 * r + 1]; length += dist(P(a), P(b)); lo = Math.min(lo, net.z[a], net.z[b]); hi = Math.max(hi, net.z[a], net.z[b]) }
+      const both = ends.every(v => held[v]) && ends[0] !== ends[1]
+      if (both && length <= rule.bridge.span + 1e-9 && hi - lo <= rule.bridge.rise + 1e-9) { for (const r of run) kind[r] = SEG.bridge; continue }
+      if (!both) failed.unheld++
+      else if (length > rule.bridge.span + 1e-9) { failed.long++; failed.longest = Math.max(failed.longest, length) }
+      else failed.climbs++
+    }
+  }
+  const counts = { bed: 0, steep: 0, bridge: 0, flatEdge: 0, flat: 0 }
+  let least = 90
+  for (let e = 0; e < segs; e++) {
+    const k = kind[e]
+    if (k === SEG.bed) counts.bed++; else if (k === SEG.steep) counts.steep++; else if (k === SEG.bridge) counts.bridge++; else if (k === SEG.flatEdge) counts.flatEdge++; else counts.flat++
+    if (k !== SEG.bed && k !== SEG.bridge) least = Math.min(least, slopeOf(net, E[2 * e], E[2 * e + 1]))
+  }
+  return { kind, held, counts, least, failed }
 }
 
 // Whether the half from point v to the top leaves v at FORK or more from each of v's other segments (not the one to w,

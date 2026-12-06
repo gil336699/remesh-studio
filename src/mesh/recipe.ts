@@ -6,7 +6,7 @@ import type { CadShape } from './cad'
 import type { RemeshSettings } from './remesh'
 import { REACH_RANGE, type RimPick } from './rimfield'
 import { STRETCH_RANGE, type Stretch } from './stretch'
-import { LEAST_ANGLE_RANGE, SCAFFOLD_DEFAULTS, type ScaffoldKind, type ScaffoldSettings } from '../scaffold/build'
+import { BRIDGE_RISE_RANGE, BRIDGE_SPAN_RANGE, LEAST_ANGLE_RANGE, SCAFFOLD_DEFAULTS, type ScaffoldKind, type ScaffoldSettings } from '../scaffold/build'
 import type { PipeSizes } from '../scaffold/tubes'
 
 export const RECIPE_SCHEMA = 'remesh-studio.recipe'
@@ -83,6 +83,11 @@ function readScaffold(t: Record<string, unknown>): RecipeScaffold {
     cellsFrom: t.cellsFrom === 'own' ? 'own' : 'remesh', own: { size: num(o?.size, 1e-3, 1e4, d.own.size), stretch },
     rings: bool(t.rings, d.rings), ringGap: num(t.ringGap, 0, 100, d.ringGap),
     selfSupport: bool(t.selfSupport, d.selfSupport), leastAngle: num(t.leastAngle, LEAST_ANGLE_RANGE[0], LEAST_ANGLE_RANGE[1], d.leastAngle),
+    // Arches and easing (1.10): a recipe from before made them whenever Self-supporting was on, so it still does.
+    reshape: bool(t.reshape, 'selfSupport' in t && !('reshape' in t) ? true : d.reshape),
+    // Bridges (1.10): a recipe from before with Self-supporting saved arched every flat strut, so it gets none, and builds
+    // as it did (but for the Y forks, now placed for the angle); its own Least angle as saved.
+    bridgeSpan: num(t.bridgeSpan, BRIDGE_SPAN_RANGE[0], BRIDGE_SPAN_RANGE[1], 'selfSupport' in t && !('bridgeSpan' in t) ? 0 : d.bridgeSpan), bridgeRise: num(t.bridgeRise, BRIDGE_RISE_RANGE[0], BRIDGE_RISE_RANGE[1], d.bridgeRise),
   }
 }
 
@@ -133,6 +138,12 @@ function readStep(x: unknown, n: number): Step {
       const st = settings.stretch
       if (!st || st.ratio <= 1 || st.axis !== 'z' || ((st.angle % 180) + 180) % 180 !== 0) throw bad('has Aligned rows without a stretch along Z, not turned')
       settings.aligned = true
+      // The printable rule the rows follow (1.10); without it, rows as 1.9 laid them.
+      const ru = t.rule as Record<string, unknown> | null | undefined
+      if (ru && typeof ru === 'object') {
+        if (!isNum(ru.angle) || !(ru.angle >= LEAST_ANGLE_RANGE[0] && ru.angle <= LEAST_ANGLE_RANGE[1]) || !isNum(ru.span) || !(ru.span >= BRIDGE_SPAN_RANGE[0] && ru.span <= BRIDGE_SPAN_RANGE[1])) throw bad(`has Aligned rows with a rule outside ${LEAST_ANGLE_RANGE[0]}–${LEAST_ANGLE_RANGE[1]}° or a bridge outside ${BRIDGE_SPAN_RANGE[0]}–${BRIDGE_SPAN_RANGE[1]} mm`)
+        settings.rule = { angle: ru.angle, span: ru.span }
+      }
     }
     return { type: 'remesh', settings }
   }

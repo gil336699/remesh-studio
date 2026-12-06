@@ -3,7 +3,7 @@
 // its aim: then few edges come out longer than the Triangle size (which is also Growth Studio's split length), and
 // those only a little, where points meet fixed lines.
 import createRemeshEngine, { type RemeshModule } from '../engine/remesh.mjs'
-import { alignedRemesh } from './aligned'
+import { alignedRemesh, type RowRule } from './aligned'
 import { rimLoops } from './clean'
 import { kinkPoints, scaleAlong, sharpEdgePairs, type Stretch, stretchDirection } from './stretch'
 import type { RimGrading } from './rimfield'
@@ -23,8 +23,9 @@ export type Graded = { minSize: number; error: number; factor?: Float64Array | n
 // Stretched: triangles stretch times longer along one direction; size is then the size across it.
 // slideRims: false keeps rim points where they are, as before 1.7, for comparisons; otherwise they slide along the rim.
 // aligned: Aligned rows (1.9), triangles in level rows round Z, staggered, so the cells are pointy-top hexagons lined up
-// with Z (mesh/aligned.ts); Even or Stretched along Z, on models turned about Z.
-export type RemeshSettings = { graded?: Graded | null; stretch?: Stretch | null; size: number; sharpAngle: number; keepSharp: boolean; keepRims: boolean; cadBorders?: boolean; splitLong?: boolean; guard?: boolean; maxPoints?: number; slideRims?: boolean; aligned?: boolean }
+// with Z (mesh/aligned.ts); Even or Stretched along Z, on models turned about Z. rule (1.10): with Aligned rows, the
+// printable rule the rows follow (the Scaffold tab's Least angle and Longest bridge); absent, rows as 1.9 laid them.
+export type RemeshSettings = { graded?: Graded | null; stretch?: Stretch | null; size: number; sharpAngle: number; keepSharp: boolean; keepRims: boolean; cadBorders?: boolean; splitLong?: boolean; guard?: boolean; maxPoints?: number; slideRims?: boolean; aligned?: boolean; rule?: RowRule | null }
 // features: the result's sharp edges as the engine kept them, pairs of points.
 export type RemeshResult = { mesh: Mesh; sources: Int32Array; sharpEdges: number; borderEdges: number; ms: number; features: Uint32Array }
 

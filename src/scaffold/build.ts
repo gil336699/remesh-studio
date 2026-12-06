@@ -7,7 +7,7 @@ import { alongHardEdges, hardEdgeGap, offsetRings, traceEdges } from './edges'
 import { cellsNet, graphNet, wovenNet, type Net } from './nets'
 import { netsTouch, pipeNets, type PipeSizes } from './tubes'
 import { voronoiGraph } from './voronoi'
-import { leastSlope, steepen, type SteepStats } from './steep'
+import { bedOf, checkOnly, printability, SEG, slopeOf, steepen, type SteepStats } from './steep'
 import { closestOnTriangle, FaceGrid, faceNormal } from '../mesh/quality'
 import { limitPositions, type QuadNet } from '../../vendor/hippo-pipe/src'
 
@@ -25,16 +25,29 @@ export type ScaffoldSettings = {
   // other net's pipes beside it, mm.
   rings: boolean; ringGap: number
   // Cells: Self-supporting (1.7), no strut flatter than leastAngle degrees from level (the recipe's up, Z), for FDM
-  // prints without supports. Flat struts become pointed arches, or are eased steeper when only a little flat
-  // (scaffold/steep). Not yet for Woven, whose crossings' two strands would have to move together, nor Inside, whose
-  // foam has low points that start in mid-air whatever its struts' angles.
-  selfSupport: boolean; leastAngle: number
+  // prints without supports. Not yet for Woven, whose crossings' two strands would have to move together, nor Inside,
+  // whose foam has low points that start in mid-air whatever its struts' angles. reshape (1.10, Arches and easing): flat
+  // struts become pointed arches, or are eased steeper when only a little flat (scaffold/steep); the cells then stop
+  // being the triangles' exact dual. Off (the default): the scaffold is checked only, and the triangles are to meet the
+  // rule (Aligned rows lay them so, mesh/aligned.ts, rowTaller); what stays too flat is shown.
+  selfSupport: boolean; leastAngle: number; reshape: boolean
+  // Bridges (1.10): a flat strut is left as it is where it can print as a bridge: between two joints held from below,
+  // at most bridgeSpan mm long (0: no bridges), its highest point at most bridgeRise of the strut's thickness above its lowest.
+  bridgeSpan: number; bridgeRise: number
 }
 export type OwnCells = { size: number; stretch: Stretch | null }
-export const SCAFFOLD_DEFAULTS: Omit<ScaffoldSettings, 'sizes'> = { kind: 'cells', depth: 0.4, seed: 1, cells: 150, clearance: 1, even: true, cellsFrom: 'remesh', own: { size: 6, stretch: null }, rings: true, ringGap: 0.4, selfSupport: true, leastAngle: 35 }
-// The least angle's range, degrees. Low enough for a printer's own measured limit (the flattest rung between two joints
-// that prints clean, plus 5°: short rungs bridge, so it can be well under the 45° rule); above 60 most cells become arches.
+export const SCAFFOLD_DEFAULTS: Omit<ScaffoldSettings, 'sizes'> = { kind: 'cells', depth: 0.4, seed: 1, cells: 150, clearance: 1, even: true, cellsFrom: 'remesh', own: { size: 6, stretch: null }, rings: true, ringGap: 0.4, selfSupport: true, leastAngle: 45, reshape: false, bridgeSpan: 7.5, bridgeRise: 0.65 }
+// The least angle's range, degrees: above 60 most cells become arches. The default, 45°, and the bridges' are from an
+// overhang coupon printed on a Bambu A1 mini (0.4 mm nozzle, 0.12 mm layers, PLA Basic at 205 °C, fan full, 3 mm
+// MultiPipe struts, 7.5 mm rungs between Y joints, two copies of each angle, 5 Dec 2026): rungs were clean at 0 to 20°
+// (bridges), curled or failed at 25 to 35° (one of two clean at 25°; each layer hanging out past the last), as did
+// short joint branches at 34 and 36°, and clean at 40°. Each limit keeps
+// 5° in hand: 45° for struts, and for bridges 0.65 of the strut's thickness of rise, the 20° rung's (0.86) less 5°.
+// Untested: bridges over 7.5 mm, shorter steeper ones, other struts, layers, filaments and nozzles; at 0.16 mm layers
+// each one hangs out a third more, at 0.20 mm two thirds.
 export const LEAST_ANGLE_RANGE: [number, number] = [10, 60]
+export const BRIDGE_SPAN_RANGE: [number, number] = [0, 20]
+export const BRIDGE_RISE_RANGE: [number, number] = [0, 1.5]
 
 // touching: Woven, places where the two nets' pipes run into each other; closest: the closest the two nets' pipes come,
 // mm (below 0 where they touch); thin: crossings woven shallower as a thin wall, narrow rim or inside corner was near;
@@ -61,6 +74,10 @@ export function netCounts(net: Net): { nodes: number; ends: number; struts: numb
   return { nodes, ends, struts: Math.round(sum / 2) }
 }
 
+// The bridges Self-supporting allows, in mm, from the settings: the rise is a share of the strut's thickness (twice its
+// radius).
+export const bridgeOf = (s: Pick<ScaffoldSettings, 'bridgeSpan' | 'bridgeRise' | 'sizes'>) => (s.bridgeSpan > 0 ? { span: s.bridgeSpan, rise: s.bridgeRise * 2 * s.sizes.strut } : null)
+
 /** The curves for a scaffold. surface: the mesh Cells and Woven are made from (the remesh, or the model as edited);
  * solid: the model, which Inside fills. sharpAngle: the cells' sharp edges, or null for none. */
 export function scaffoldNet(s: ScaffoldSettings, surface: Mesh, solid: Mesh, sharpAngle: number | null): { net: Net; stats: ScaffoldStats } {
@@ -69,10 +86,10 @@ export function scaffoldNet(s: ScaffoldSettings, surface: Mesh, solid: Mesh, sha
   const radius = Math.max(s.sizes.node, s.sizes.strut, s.sizes.end)
   if (s.kind === 'cells') {
     let net = trueEdges(trimStubs(cellsNet(makeCells(surface, sharpAngle)))), steep: SteepStats | undefined
-    if (s.selfSupport) {
+    if (s.selfSupport && s.reshape) {
       const gap = hardEdgeGap([surface, solid], sharpAngle)
-      ;({ net, stats: steep } = steepen(net, { angle: s.leastAngle, ...surfaceOf(surface), edgeGap: p => gap(p, 2 * radius), edgeMin: Math.min(s.sizes.node, s.sizes.strut, s.sizes.end) * 1.1, kept: alongHardEdges([surface, solid], sharpAngle), minPiece: radius }))
-    }
+      ;({ net, stats: steep } = steepen(net, { angle: s.leastAngle, ...surfaceOf(surface), edgeGap: p => gap(p, 2 * radius), edgeMin: Math.min(s.sizes.node, s.sizes.strut, s.sizes.end) * 1.1, kept: alongHardEdges([surface, solid], sharpAngle), minPiece: radius, bridge: bridgeOf(s) }))
+    } else if (s.selfSupport) steep = checkOnly(net, s.leastAngle, alongHardEdges([surface, solid], sharpAngle))
     return { net, stats: { ...netCounts(net), crossings: 0, dropped: 0, ...(steep ? { steep } : {}) } }
   }
   if (s.kind === 'woven') {
@@ -107,15 +124,31 @@ export function buildScaffold(s: ScaffoldSettings, surface: Mesh, solid: Mesh, s
   if (!net.edges.length) throw new Error(s.kind === 'inside' ? 'No struts fit inside the model, clear of its skin. Use fewer cells or a smaller edge clearance.' : 'The mesh has no edges to build pipes round.')
   const guess = estimateQuads(s.kind, net.edges.length / 2)
   if (guess > MAX_QUADS) throw new Error(tooBig(s, guess, surface))
-  const nets = pipeNets(net, s.sizes)
+  const nets = pipeNets(net, s.sizes, undefined, stats.steep ? s.leastAngle : undefined)
   const quads = nets.reduce((n, p) => n + p.net.quads.length / 4, 0)
   if (quads > MAX_QUADS) throw new Error(tooBig(s, quads, surface))
   stats.reach = nets.reach
   // The counts of the curves as piped, once tidied.
   if (nets.curves) { Object.assign(stats, netCounts(nets.curves)); Object.assign(stats, piecesOf(nets.curves)) }
   if (s.kind === 'woven') { const t = netsTouch(net, s.sizes); stats.touching = t.places; stats.closest = t.closest }
-  // The flattest strut as MultiPipe is given it, once tidied.
-  if (stats.steep && nets.curves) stats.steep.least = leastSlope(nets.curves, alongHardEdges([surface, solid], sharpAngle))
+  // The curves as MultiPipe is given them, once tidied and forks widened, under the printable rule: every segment, the
+  // forks' short branches too. The flattest not a bridge, and where the too-flat ones are, to show and count.
+  if (stats.steep && nets.curves) {
+    const c = nets.curves, kept = alongHardEdges([surface, solid], sharpAngle), p = printability(c, { angle: s.leastAngle, bridge: bridgeOf(s) }, kept)
+    const at: number[] = []
+    let lowest = Infinity, least = 90
+    // The bed as the rule takes it: the lowest point on a segment (the clean-up can leave points unused).
+    const z0 = bedOf(c)
+    for (let e = 0; e < c.edges.length; e += 2) {
+      const a = c.edges[e], b = c.edges[e + 1], k = p.kind[e / 2]
+      if (k === SEG.flat || k === SEG.flatEdge) { at.push(c.x[a], c.y[a], c.z[a], c.x[b], c.y[b], c.z[b]); lowest = Math.min(lowest, c.z[a] - z0, c.z[b] - z0) }
+      if (k === SEG.steep || k === SEG.flat) least = Math.min(least, slopeOf(c, a, b))
+    }
+    stats.steep.least = least
+    stats.steep.rule = { ...p.counts, lowest: Number.isFinite(lowest) ? lowest : 0, at, ...p.failed }
+    // Checked only: the bridges and what stays too flat are the curves' own.
+    if (!s.reshape) { stats.steep.bridges = p.counts.bridge; stats.steep.left = p.counts.flat }
+  }
   if (s.kind === 'inside') {
     const inside = new Inside(solid)
     let out = 0

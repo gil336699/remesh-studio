@@ -1,7 +1,8 @@
 // The Scaffold tab: pipes built round curves taken from the mesh, as Rhino's MultiPipe builds them. Cells uses the
 // remesh's Voronoi-like cells as the curves, Woven those cells and the triangles woven over and under, and Inside the
 // edges of 3D Voronoi cells filling a closed model.
-import { LEAST_ANGLE_RANGE, type OwnCells, type ScaffoldKind, type ScaffoldSettings } from '../scaffold/build'
+import { BRIDGE_RISE_RANGE, BRIDGE_SPAN_RANGE, LEAST_ANGLE_RANGE, type OwnCells, type ScaffoldKind, type ScaffoldSettings } from '../scaffold/build'
+import type { RowRule } from '../mesh/aligned'
 import { STRETCH_RANGE, TURNS_TOWARD, type Axis, type Stretch } from '../mesh/stretch'
 import { MAX_STEP_FACES, tubeSizes, type PipeSizes } from '../scaffold/tubes'
 import type { Scaffolded } from '../worker/messages'
@@ -22,7 +23,7 @@ function Slider({ label, value, min, max, step, digits, unit = '', tip, disabled
   </label>
 }
 
-export function ScaffoldPanel({ s, set, scale, sizeRange, remeshSize, closed, rims, remeshed, busy, built, stale, fits, onBuild, onFit }: {
+export function ScaffoldPanel({ s, set, scale, sizeRange, remeshSize, closed, rims, remeshed, busy, built, stale, fits, rows, onBuild, onFit }: {
   s: ScaffoldSettings; set: (patch: Partial<ScaffoldSettings>) => void
   // The Triangle sizes the model allows, and the remesh's own size, if there is one.
   sizeRange: [number, number] | number[]; remeshSize: number | null
@@ -30,8 +31,15 @@ export function ScaffoldPanel({ s, set, scale, sizeRange, remeshSize, closed, ri
   // rims: whether the model has rims, for Woven's rim rings; fits: the cells' size the last refusal named, if any.
   scale: number; closed: boolean; rims: boolean; remeshed: boolean; busy: boolean; fits?: number | null
   built: Scaffolded | null; stale: boolean
+  // The remesh the Cells come from, if in Aligned rows and Aligned rows are still on (1.10): the rule its rows were laid
+  // to, or null for none.
+  rows?: { rule: RowRule | null } | null
   onBuild: () => void; onExport?: (format: 'scaffold-stl' | 'scaffold-obj' | 'scaffold-step') => void; onFit: () => void
 }) {
+  // Aligned rows laid to other settings than these: the cells won't climb as these ask until the remesh runs again.
+  const rowsNote = rows && s.kind === 'cells' && s.cellsFrom === 'remesh' && s.selfSupport && (!rows.rule || rows.rule.angle !== s.leastAngle || rows.rule.span !== s.bridgeSpan)
+    ? `The Aligned rows were laid ${rows.rule ? `for ${rows.rule.angle}° and bridges up to ${fmt(rows.rule.span, 1)} mm` : 'without this rule'}: remesh again so they follow ${s.leastAngle}° and ${fmt(s.bridgeSpan, 1)} mm.`
+    : ''
   // The sliders show thickness, as makers measure a strut; the pipes are built from radii, half of it.
   const setThick = (k: keyof PipeSizes, d: number) => set({ sizes: { ...s.sizes, [k]: Math.round((d / 2) * 1000) / 1000 } })
   const kinds: { id: ScaffoldKind; label: string; tip: string }[] = [
@@ -88,13 +96,25 @@ export function ScaffoldPanel({ s, set, scale, sizeRange, remeshSize, closed, ri
     </section>
     <section>
       <h2>Printing</h2>
-      <label className="switch-row" data-tip={s.kind === 'cells' ? 'For FDM printers: no strut flatter than the Least angle, so the lattice can print without supports once the angle suits your printer. Flat cell tops become pointed, gable-shaped tops (two straight halves), and struts a little too flat have their joints eased steeper. Struts on the bed, and along rims and sharp edges, keep the model’s line. Off: the cells just as the remesh makes them, as for powder printers (SLS, MJF) or when your slicer adds supports.'
+      <label className="switch-row" data-tip={s.kind === 'cells' ? 'For FDM printers: checks that every segment of the pipes’ centre lines climbs at the Least angle or more, or is short and flat enough to print as a bridge, so the lattice should print without supports once the settings suit your printer (not yet proven on a whole scaffold). Whatever can’t print is counted and shown red. The cells stay the triangles’ exact dual: with Aligned rows (Remesh tab) the triangles are laid so their walls climb at the angle. Arches and easing can steepen what is left, but changes the cells. Off: no check, as for powder printers (SLS, MJF) or when your slicer adds supports.'
         : s.kind === 'woven' ? 'Self-supporting works on Cells for now: in a weave, the two strands at each crossing would have to move together to stay woven and apart.' : 'Self-supporting works on Cells for now: Inside’s foam has low points that start in mid-air, whatever its struts’ angles, so it needs supports.'}>
         <span>Self-supporting</span>
         <input type="checkbox" checked={s.kind === 'cells' && s.selfSupport} disabled={busy || s.kind !== 'cells'} onChange={e => set({ selfSupport: e.target.checked })} />
       </label>
       {s.kind === 'cells' && s.selfSupport && <Slider label="Least angle" value={s.leastAngle} min={LEAST_ANGLE_RANGE[0]} max={LEAST_ANGLE_RANGE[1]} step={1} digits={0} unit="° from level" disabled={busy}
-        tip="The flattest a strut may lean, measured from level (up is Z): 35° from level is 55° from vertical, as some slicers count. An even pipe’s underside slopes as its strut does, a few degrees flatter where it thickens into a joint above. 45° is the usual safe rule; 35° suits PLA on a well-cooled printer. Short struts print flatter than long ones, so measure yours: print struts at a few angles at your layer height, nozzle and pipe size, then use the flattest that comes out clean (no curl, droop or nozzle strikes), 5° steeper. A lower angle makes fewer arches." onChange={leastAngle => set({ leastAngle })} />}
+        tip="The flattest a strut may climb, measured from level (up is Z): 45° from level is 45° from vertical too; 35° from level would be 55° from vertical, as some slicers count. An even pipe’s underside slopes as its strut does. 45° is from an overhang coupon on a Bambu A1 mini (0.12 mm layers, PLA Basic at 205 °C, fan 100 %, 3 mm struts, 7.5 mm rungs): one of two rungs curled at 25°, rungs curled or failed at 30 and 35°, short joint branches curled at 34 and 36°, and rungs were clean at 40°; 45° keeps 5° in hand. At thicker layers each layer hangs out further (a third more at 0.16 mm, two thirds at 0.20 mm), so measure yours the same way: print rungs at a few angles at your layer height, nozzle and pipe size, and use the flattest angle from which every steeper rung comes out clean, plus 5° (rungs near level print too, as bridges). A lower angle lets cells be less tall." onChange={leastAngle => set({ leastAngle })} />}
+      {s.kind === 'cells' && s.selfSupport && s.leastAngle < 45 && <p className="hint">Under 45°: on the A1 mini coupon (0.12 mm layers, PLA Basic, 3 mm struts) rungs curled or failed at 25 to 35° and short joint branches at 34 and 36°. Use a lower angle only if your own test prints show it.</p>}
+      {s.kind === 'cells' && s.selfSupport && <>
+        <Slider label="Longest bridge" value={s.bridgeSpan} min={BRIDGE_SPAN_RANGE[0]} max={BRIDGE_SPAN_RANGE[1]} step={0.5} digits={1} unit="mm" disabled={busy}
+          tip="A strut flatter than the Least angle is left as it is where it can print as a bridge, between two joints held up from below by steeper struts: on a level strut each layer spans from one joint to the other, so no layer hangs out with nothing at its far end. This is the longest such strut (or run of rim segments between two held joints). 7.5 mm is the longest the A1 mini coupon tested, and its flat rungs printed clean; longer ones are untested. With Aligned rows, a rim’s points are laid no farther apart than this, so the rim’s own pipe bridges between them. 0: no bridges." onChange={bridgeSpan => set({ bridgeSpan })} />
+        {s.bridgeSpan > 0 && <Slider label="Bridge rise" value={s.bridgeRise} min={BRIDGE_RISE_RANGE[0]} max={BRIDGE_RISE_RANGE[1]} step={0.05} digits={2} unit="× strut" disabled={busy}
+          tip={`How far a bridge’s highest point may sit above its lowest, as a share of the Strut thickness: here ${fmt(s.bridgeRise * 2 * s.sizes.strut, 2)} mm. As a strut climbs, its lowest layers hang from the lower joint with nothing at their far end; past about its own thickness of rise, no layer reaches both joints and it prints as an overhang (a model that fits the coupon). It is a height, so a shorter run may be steeper; only 7.5 mm rungs were tested. On the A1 mini coupon, 7.5 mm rungs of 3 mm struts were clean up to 20° (0.86 of the thickness), and one of two curled at 25° (1.06); 0.65 keeps 5° in hand, about 15° on a 7.5 mm rung.`} onChange={bridgeRise => set({ bridgeRise })} />}
+        <label className="switch-row" data-tip="Steepens struts still too flat by changing the cells: a flat cell top becomes a pointed, gable-shaped top (a new joint above it, two straight halves climbing at the angle), and a strut a little too flat has its joints eased apart. The cells then stop being the triangles’ exact dual. Off: the scaffold is only checked; lay the triangles so their walls climb instead (Aligned rows, Remesh tab).">
+          <span>Arches and easing</span>
+          <input type="checkbox" checked={s.reshape} disabled={busy} onChange={e => set({ reshape: e.target.checked })} />
+        </label>
+        {rowsNote && <p className="hint">{rowsNote}</p>}
+      </>}
     </section>
     <section>
       <h2>Pipes</h2>
@@ -116,7 +136,7 @@ export function ScaffoldPanel({ s, set, scale, sizeRange, remeshSize, closed, ri
       </div>
       {built && <p className="hint" role="status" data-tip={`The pipes’ control net: ${fmt(built.quads)} four-sided faces, smoothed into the pipes. The file sizes follow from it.`}>{stale ? 'Settings changed: the faded pipes are the last build. Build scaffold to update them. ' : ''}
         {fmt(built.stats.nodes)} joints, {fmt(built.stats.struts)} struts{built.stats.ends ? `, ${fmt(built.stats.ends)} open ends` : ''}{built.stats.crossings ? `, ${fmt(built.stats.crossings)} crossings` : ''}, built in {fmt(built.ms / 1000, 1)} s.
-        {wovenAdvice(built.stats)}{steepLine(built.stats, s.leastAngle)}{piecesLine(built.stats, s.kind === 'woven')}
+        {wovenAdvice(built.stats)}{steepLine(built.stats, s.leastAngle, { aligned: !!rows && s.cellsFrom === 'remesh', shown: !stale })}{piecesLine(built.stats, s.kind === 'woven')}
         {built.stats.outside ? ` ${fmt(built.stats.outside)} points of the pipes lie outside the skin: a larger Edge clearance keeps them in.` : ''}
         {sizes && !stale ? ` Files: STL about ${mb(sizes.stl)}${sizes.stlLevels === 1 ? ' (smoothed once)' : ''}${sizes.stl > 50e6 ? ', large: slicers can be slow to open it, and larger cells make a smaller file' : ''}; ${built.quads > MAX_STEP_FACES ? `no STEP: it would be about ${mb(sizes.step)}, too large for CAD apps` : `STEP about ${mb(sizes.step)}`}. Export from the bottom bar or the Export tab.` : ''}</p>}
     </section>

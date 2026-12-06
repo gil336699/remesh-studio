@@ -35,7 +35,8 @@ function ringHeights(m: Mesh) {
 // The Cells scaffold's struts flatter than 35°, counted as Self-supporting counts them (not on the bed, rims or sharp
 // edges), and what Self-supporting does with them.
 function cellsOf(mesh: Mesh, model: Mesh, selfSupport: boolean) {
-  const b = buildScaffold({ ...SCAFFOLD_DEFAULTS, kind: 'cells', sizes: PIPES, selfSupport, leastAngle: 35 }, mesh, model, 60)
+  // At 1.9's settings: 35°, no bridges, arches and easing (1.10 made 45°, bridges and checking only the default).
+  const b = buildScaffold({ ...SCAFFOLD_DEFAULTS, kind: 'cells', sizes: PIPES, selfSupport, leastAngle: 35, bridgeSpan: 0, reshape: true }, mesh, model, 60)
   const c = b.nets.curves!, kept = alongHardEdges([mesh, model], 60), z0 = bedOf(c)
   let flat = 0, flattest = 90
   for (let e = 0; e < c.edges.length; e += 2) {

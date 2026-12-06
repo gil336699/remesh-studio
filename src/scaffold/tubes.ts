@@ -130,12 +130,15 @@ const HAIRPIN = (100 * Math.PI) / 180
 // A point two segments fold back at more sharply than this is a hairpin, and goes.
 const FOLD = (45 * Math.PI) / 180
 // Two struts leaving a node closer than this are split into a Y, or the shorter dropped when it is a stub.
-const NARROW = (25 * Math.PI) / 180
+export const NARROW = (25 * Math.PI) / 180
 
 /** No two segments leaving a point closer than NARROW: where two do, an open-ended stub of the two is dropped, or
  * else the pair is split into a Y, a fork a little way out along their middle, so each leaves at a wider angle.
- * MultiPipe builds a cage reaching several radii out round a pair that leave side by side. */
-export function widenForks(net: Net): { net: Net; fixed: number } {
+ * MultiPipe builds a cage reaching several radii out round a pair that leave side by side. With a least angle (1.10,
+ * Self-supporting), a Y's three new segments must climb at it, or as steeply as the pair did if that was flatter: the
+ * fork is tried along their middle, then along the flatter of the two, then nearer the point; where no fork keeps the
+ * angle, the pair is left as it is (two steep struts side by side print; a flat branch curls). */
+export function widenForks(net: Net, angle?: number): { net: Net; fixed: number } {
   const out: Net = { x: net.x.slice(), y: net.y.slice(), z: net.z.slice(), edges: net.edges.slice(), sys: net.sys.slice(), ...(net.ring ? { ring: net.ring.slice() } : {}) }
   let fixed = 0
   for (let pass = 0; pass < 6; pass++) {
@@ -177,8 +180,20 @@ export function widenForks(net: Net): { net: Net; fixed: number } {
       if (adj[sl].length === 1) { gone[short / 2] = 1; busy[v] = 1; changed++; continue }
       // Otherwise a Y: the fork a third of the shorter one out, along their middle.
       const mx = a[0] + b[0], my = a[1] + b[1], mz = a[2] + b[2], ml = Math.hypot(mx, my, mz) || 1, d = Math.min(a[3], b[3]) / 3
+      let fork = [out.x[v] + (mx / ml) * d, out.y[v] + (my / ml) * d, out.z[v] + (mz / ml) * d]
+      if (angle !== undefined) {
+        const slope = (p: number[], q: number[]) => { const l = Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]); return l > 0 ? (Math.asin(Math.min(1, Math.abs(q[2] - p[2]) / l)) * 180) / Math.PI : 90 }
+        const V = [out.x[v], out.y[v], out.z[v]], A = [out.x[wa], out.y[wa], out.z[wa]], B = [out.x[wb], out.y[wb], out.z[wb]]
+        const need = Math.min(angle, slope(V, A), slope(V, B)) - 1e-9
+        const flatter = Math.abs(a[2]) <= Math.abs(b[2]) ? a : b
+        const ways = [[mx / ml, my / ml, mz / ml], [flatter[0], flatter[1], flatter[2]]]
+        const tries = ways.flatMap(w => [1, 0.75, 0.5, 0.3].map(f => [V[0] + w[0] * d * f, V[1] + w[1] * d * f, V[2] + w[2] * d * f]))
+        const good = tries.find(F => Math.min(slope(V, F), slope(F, A), slope(F, B)) >= need)
+        if (!good) continue
+        fork = good
+      }
       const m = out.x.length
-      out.x.push(out.x[v] + (mx / ml) * d); out.y.push(out.y[v] + (my / ml) * d); out.z.push(out.z[v] + (mz / ml) * d); out.sys.push(out.sys[v]); out.ring?.push(0)
+      out.x.push(fork[0]); out.y.push(fork[1]); out.z.push(fork[2]); out.sys.push(out.sys[v]); out.ring?.push(0)
       gone[pi / 2] = 1; gone[pj / 2] = 1
       out.edges.push(v, m, m, wa, m, wb)
       busy[v] = busy[wa] = busy[wb] = 1
@@ -301,8 +316,8 @@ export function netsTouch(given: Net, s: PipeSizes): { places: number; closest: 
 }
 
 /** The pipes' SubD nets, one for each system, named as PART_NAMES. reach: the largest cageReach of them. */
-export function pipeNets(given: Net, s: PipeSizes, options: PipeOptions = PIPE): { name: string; net: QuadNet }[] & { reach?: number; joined?: number; curves?: Net } {
-  const tidy = tidyNet(given, s), wide = widenForks(tidy.net), net = wide.net, joined = tidy.joined + wide.fixed
+export function pipeNets(given: Net, s: PipeSizes, options: PipeOptions = PIPE, angle?: number): { name: string; net: QuadNet }[] & { reach?: number; joined?: number; curves?: Net } {
+  const tidy = tidyNet(given, s), wide = widenForks(tidy.net, angle), net = wide.net, joined = tidy.joined + wide.fixed
   const r = netRadii(net, s)
   const lists: number[][] = [[], []]
   for (let e = 0; e < net.edges.length; e += 2) {

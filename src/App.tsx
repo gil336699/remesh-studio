@@ -28,6 +28,7 @@ import { edgeLines, type EdgeLine, findPick, pickOf, REACH_RANGE, type RimGradin
 import { KEEP_REFUSAL, roundProfile } from './mesh/aligned'
 import type { Measure } from './mesh/quality'
 import { SHARP_DEFAULT, SHARP_RANGE, type RemeshSettings } from './mesh/remesh'
+import { rowRuleOf, rowTaller, ruleReachFrom } from './mesh/aligned'
 import type { Mesh } from './mesh/types'
 import type { CellsView, Scaffolded, Edited, Opened, Ran, Remeshed, Reply, Request, RequestBody, Section, Selection, SelectOp, StepRead, ViewMesh, Wall } from './worker/messages'
 import { version } from '../package.json'
@@ -272,7 +273,7 @@ export default function App() {
     setBusy({ kind: 'remesh', pass: 0, passes: 10 })
     setStatus('Remeshing…')
     try {
-      const r = await ask<Remeshed>({ type: 'remesh', settings }, [], p => p.type === 'progress' && setBusy({ kind: 'remesh', pass: p.pass, passes: p.passes, retrying: p.retrying }))
+      const r = await ask<Remeshed>({ type: 'remesh', settings: withRule(settings, scaffold) }, [], p => p.type === 'progress' && setBusy({ kind: 'remesh', pass: p.pass, passes: p.passes, retrying: p.retrying }))
       onRemeshed(r)
       if (tab === 'edit') { setTab('remesh'); setTool('orbit') }
       setStatus(remeshLine(r))
@@ -488,6 +489,9 @@ export default function App() {
   const scaffoldFrom = scaffold.kind === 'inside' || ownCells ? model?.original : scaffoldSurface
   const scaffoldStale = !builtFor || builtFor.key !== scaffoldKey || builtFor.mesh !== scaffoldFrom
   const pipesShown = tab === 'scaffold' && !!scaffoldBuilt
+  // Self-supporting's segments still too flat to print, drawn red over the pipes as built (not over faded ones).
+  const flaggedAt = scaffoldBuilt?.stats.steep?.rule?.at
+  const flagged = useMemo(() => (flaggedAt?.length ? Float32Array.from(flaggedAt) : null), [flaggedAt])
   // STEP has a size limit: past it, the export is offered greyed out, saying why.
   const stepTooBig = !!scaffoldBuilt && scaffoldBuilt.quads > MAX_STEP_FACES
   const stepTooBigTip = scaffoldBuilt ? `Too large for STEP: about ${fmt(Math.round(tubeSizes(scaffoldBuilt.quads).step / 1e6))} MB and ${fmt(scaffoldBuilt.quads)} faces, more than CAD apps open in reasonable time (${fmt(MAX_STEP_FACES)} at most). Export STL, or use larger cells.` : ''
@@ -518,7 +522,7 @@ export default function App() {
       if (window.matchMedia('(max-width: 899px)').matches) document.querySelector('main canvas')?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' })
       setBuiltFor({ key: scaffoldKey, mesh: scaffoldFrom })
       const warn = r.stats.touching || (r.stats.closest !== undefined && r.stats.closest < 0.3) ? wovenAdvice(r.stats) : r.stats.outside ? ` ${fmt(r.stats.outside)} points of the pipes lie outside the skin: a larger Edge clearance keeps them in.` : ''
-      setStatus(`Scaffold built: ${fmt(r.stats.struts)} struts round ${fmt(r.stats.nodes)} joints, in ${fmt(r.ms / 1000, 1)} s.${r.source === 'own' ? ` Its cells come from their own remesh of ${fmt(r.cellTriangles)} triangles; the remesh you export is as it was.` : ''}${warn}${steepLine(r.stats, asked.leastAngle)}${piecesLine(r.stats, asked.kind === 'woven')}`)
+      setStatus(`Scaffold built: ${fmt(r.stats.struts)} struts round ${fmt(r.stats.nodes)} joints, in ${fmt(r.ms / 1000, 1)} s.${r.source === 'own' ? ` Its cells come from their own remesh of ${fmt(r.cellTriangles)} triangles; the remesh you export is as it was.` : ''}${warn}${steepLine(r.stats, asked.leastAngle, { aligned: !!result?.settings.aligned && !ownCells, reshape: asked.reshape })}${piecesLine(r.stats, asked.kind === 'woven')}`)
     } catch (e) {
       const m = (e as Error).message, fit = /(?:Triangle size|Size across) of ([0-9.]+) mm or more/.exec(m)
       setScaffoldFits(fit ? +fit[1] : null)
@@ -624,7 +628,9 @@ export default function App() {
   const stretchSet = settings.stretch, alignedSet = !!settings.aligned && !settings.graded
   const alignedRound = useMemo(() => (mode === 'climb' && alignedSet && current ? roundOf(current) : null), [mode, alignedSet, current])
   const alignedWhyNot = !alignedSet ? null : kept > 0 ? KEEP_REFUSAL : typeof alignedRound === 'string' ? alignedRound : null
-  const climb = useMemo<Climb>(() => ({ angle: scaffold.leastAngle, stretch: stretchSet && stretchSet.ratio > 1 ? stretchSet : null, aligned: alignedSet && !alignedWhyNot }), [scaffold.leastAngle, stretchSet, alignedSet, alignedWhyNot])
+  // With Aligned rows, the printable rule they follow (1.10), from the Scaffold tab as the next remesh would take it.
+  const climbRule = useMemo(() => (alignedSet && !alignedWhyNot ? rowRuleOf(scaffold) : null), [alignedSet, alignedWhyNot, scaffold])
+  const climb = useMemo<Climb>(() => ({ angle: scaffold.leastAngle, stretch: stretchSet && stretchSet.ratio > 1 ? stretchSet : null, aligned: alignedSet && !alignedWhyNot, rule: climbRule }), [scaffold.leastAngle, stretchSet, alignedSet, alignedWhyNot, climbRule])
   const climbView = useMemo(() => (mode === 'climb' && shown ? climbFaces(shown.positions, shown.indices, climb) : null), [mode, shown, climb])
   const span = useMemo(() => (model ? spanOf(model.original) : 0), [model])
   const rimGrading = settings.graded?.rims ?? null
@@ -725,7 +731,7 @@ export default function App() {
   }}>
     <TooltipLayer />
     <div className="stage" ref={stage}>
-      <Viewport view={shown} frame={frame} mode={editing && mode === 'quality' ? 'triangles' : mode} frameKey={frameKey} orbit={!editing || tool === 'orbit'} marks={marks} clipX={clipX} cells={cellsShown} picked={pickedLines} hovered={hoverLines} onPick={onPick} onHover={mode === 'gap' || mode === 'climb' ? setHoverFace : undefined} climb={climbView} pipes={pipesShown ? scaffoldBuilt!.parts : null} pipesStale={scaffoldStale}
+      <Viewport view={shown} frame={frame} mode={editing && mode === 'quality' ? 'triangles' : mode} frameKey={frameKey} orbit={!editing || tool === 'orbit'} marks={marks} clipX={clipX} cells={cellsShown} picked={pickedLines} hovered={hoverLines} flagged={pipesShown && !scaffoldStale ? flagged : null} onPick={onPick} onHover={mode === 'gap' || mode === 'climb' ? setHoverFace : undefined} climb={climbView} pipes={pipesShown ? scaffoldBuilt!.parts : null} pipesStale={scaffoldStale}
         arrow={tab === 'remesh' && settings.stretch ? stretchDirection(settings.stretch) : tab === 'scaffold' && ownCells && scaffold.own.stretch ? stretchDirection(scaffold.own.stretch) : null} />
       {compare && result && !showingModel && model && frame && <>
         <CompareLayer view={model.view} frame={frame} mode={mode} split={split} clipX={clipX} />
@@ -924,13 +930,13 @@ export default function App() {
                 style={{ ['--fill' as string]: `${((settings.stretch.ratio - 1.5) / (STRETCH_RANGE[1] - 1.5)) * 100}%` }} onChange={e => setStretch({ ratio: +e.target.value })} />
             </label>
             {!settings.graded && <label className="switch-row" data-tip={alongZ(settings.stretch)
-              ? `Lines the triangles up in level rows round Z, staggered like bricks, so the cells are pointy-top hexagons: their walls stand upright or climb, and only a few lie level, where neighbouring rings differ in count, so Cells need few arches. For round models (turned about Z), such as cups, vases and penholders; rims and sharp edges stay as rows. Rows grow taller where the wall leans, so its cell walls climb as on an upright wall, up to a lean of about ${fmt(Math.atan(3 / (Math.sqrt(7) * settings.stretch.ratio)) * 180 / Math.PI, 0)}° from upright at ${settings.stretch.ratio}×.`
+              ? `Lines the triangles up in level rows round Z, staggered like bricks, so the cells are pointy-top hexagons: their walls stand upright or climb, and only a few lie level, where neighbouring rings differ in count, so Cells need few arches. For round models (turned about Z), such as cups, vases and penholders; rims and sharp edges stay as rows. ${rowRuleOf(scaffold) ? `With Self-supporting on for Cells (Scaffold tab), rows are laid so the cells’ walls climb at its Least angle, ${scaffold.leastAngle}°: taller rows, or narrower cells where taller rows would stray from a curved wall.` : `Rows grow taller where the wall leans, so its cell walls climb as on an upright wall, up to a lean of about ${fmt(Math.atan(3 / (Math.sqrt(7) * settings.stretch.ratio)) * 180 / Math.PI, 0)}° from upright at ${settings.stretch.ratio}×.`}`
               : 'Aligned rows run level round Z: stretch along Z, not turned, to use them.'}>
               <span>Aligned rows</span>
               <input type="checkbox" checked={!!settings.aligned} aria-disabled={!alongZ(settings.stretch)} disabled={!!busy}
                 onChange={e => { if (alongZ(settings.stretch!)) setAligned(e.target.checked) }} />
             </label>}
-            {settings.aligned && !settings.graded && <p className="hint">{alignedNote(settings.stretch.ratio, scaffold.leastAngle)}</p>}
+            {settings.aligned && !settings.graded && <p className="hint">{alignedNote(settings.stretch.ratio, scaffold)}</p>}
           </>}
           {estimate > 0 && <p className="hint">{sizeNote || (settings.graded
             ? `Between about ${fmt(roundTo3(estimate))} triangles (all at ${mm(settings.size)}) and ${fmt(roundTo3(gradedMost))} (all at ${mm(settings.graded.minSize)}, ${megabytes(stlBytes(gradedMost))} as STL); more where the surface bends${painted.finer ? ' or is painted finer' : ''}.${gradedMost > MOST_TRIANGLES_OFFERED ? ' If much of it bends, that is more than a browser holds well, and the remesh stops with a message; a larger Smallest size is safer.' : ''}`
@@ -980,7 +986,7 @@ export default function App() {
       </TabPanel>
       <TabPanel idBase="steps" id="scaffold" value={tab}>
         <ScaffoldPanel s={fitted} set={setScaffoldPatch} scale={scaffoldScale} sizeRange={[sizeMin, sizeMax]} remeshSize={result?.size ?? null} closed={!!model?.measure.closed} rims={!!model?.measure.rims} fits={scaffoldFits} remeshed={!!result && !showingModel} busy={!!busy || !model}
-          built={scaffoldBuilt} stale={scaffoldStale} onBuild={() => void buildScaffold()} onFit={() => { const z = fitScaffold(); setStatus(`Fitted to the cells: struts ${fmt(2 * z.strut, 1)} mm thick, joints ${fmt(2 * z.node, 1)} mm.`) }} />
+          built={scaffoldBuilt} stale={scaffoldStale} rows={result?.settings.aligned && settings.aligned ? { rule: result.settings.rule ?? null } : null} onBuild={() => void buildScaffold()} onFit={() => { const z = fitScaffold(); setStatus(`Fitted to the cells: struts ${fmt(2 * z.strut, 1)} mm thick, joints ${fmt(2 * z.node, 1)} mm.`) }} />
       </TabPanel>
       <TabPanel idBase="steps" id="send" value={tab}>
         <section>
@@ -1179,12 +1185,26 @@ const roundOf = (m: Mesh) => {
   return r
 }
 
-const alignedNote = (k: number, least: number) => {
+const alignedNote = (k: number, sc: Parameters<typeof rowRuleOf>[0]) => {
+  const least = sc.leastAngle, rule = rowRuleOf(sc)
+  // 1.10: with Self-supporting on for Cells from this remesh, the rows follow its rule (mesh/aligned.ts, rowTaller).
+  if (rule) {
+    const up = rowTaller(0, 1, k, rule)
+    return `Rows are laid so the cells’ slanted walls climb at the Least angle, ${least}° (Scaffold tab): on an upright wall ${up > 1.005 ? `${fmt(up, 2)}× taller than even at ${k}×` : `as even rows at ${k}× already do`}, more where the wall leans; where taller rows would stray from a curved wall, cells come narrower instead. Faces leaning less than ${fmt(ruleReachFrom(least), 1)}° from level stay short of it: their walls would run too close together to pipe.${sc.bridgeSpan > 0 ? ` A rim’s points are at most ${fmt(sc.bridgeSpan, 1)} mm apart, the Longest bridge, so the rim’s pipe bridges between them.` : ''} Where neighbouring rings differ in count, pairs of five- and seven-sided cells form, with a short level wall: a bridge if both its ends are held from below and it is within the Longest bridge, red otherwise. Round models only.`
+  }
   const wall = (Math.atan(k * Math.tan(Math.PI / 6)) * 180) / Math.PI, need = Math.tan((least * Math.PI) / 180) / Math.tan(Math.PI / 6)
   const climb = wall >= least
     ? `On upright walls the cells’ slanted walls climb at about ${fmt(wall, 0)}° at ${k}×, steeper where cells narrow: above the Least angle, ${least}°.`
-    : `At ${k}× the cells’ slanted walls climb at about ${fmt(wall, 0)}°, under the Least angle of ${least}°: stretch ${fmt(need, 2)}× or more, or Self-supporting arches most of them.`
-  return `${climb} Where neighbouring rings differ in count, pairs of five- and seven-sided cells form and a wall can lie level; Self-supporting arches it. Round models only.`
+    : `At ${k}× the cells’ slanted walls climb at about ${fmt(wall, 0)}°, under the Least angle of ${least}°: stretch ${fmt(need, 2)}× or more${sc.kind === 'cells' && sc.cellsFrom === 'remesh' ? ', or turn on Self-supporting, whose rule the rows then follow' : ''}.`
+  return `${climb} Where neighbouring rings differ in count, pairs of five- and seven-sided cells form and a wall can lie level. Round models only.`
+}
+// The remesh as sent: with Aligned rows, and Self-supporting on for Cells from this remesh, the printable rule the rows
+// follow (1.10).
+function withRule(s: RemeshSettings, sc: Parameters<typeof rowRuleOf>[0]): RemeshSettings {
+  const out = { ...s }, rule = s.aligned ? rowRuleOf(sc) : null
+  delete out.rule
+  if (rule) out.rule = rule
+  return out
 }
 const alongZ = (st: Stretch) => st.axis === 'z' && ((st.angle % 180) + 180) % 180 === 0
 

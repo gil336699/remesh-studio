@@ -17,18 +17,26 @@
 // cell walls an Aligned remesh builds starts at most 1.1° below what this predicts. A best case still: rows are made
 // less tall where the profile curves tightly, where neighbouring rings differ in count a few walls lie level, and on
 // steeply narrowing walls some slanted walls fall a degree or two short.
-import { taller } from '../mesh/aligned'
+//
+// When the rows follow the printable rule (1.10, Self-supporting on for Cells from this remesh), they are as tall as
+// the rule needs for the walls to climb at the Least angle (plus RULE_MARGIN), up to MOST_RULE, and where that isn't
+// enough their points come closer, by ruleAim(): the same functions the remesh lays them with. So a face steeper than
+// the angle is green unless it needs more than 9 times even (a few degrees above the angle), and the stretch it has is
+// what the angle plus the margin needs.
+import { MOST_RULE, type RowRule, ruleAim, ruleNeed, taller } from '../mesh/aligned'
 import { type Stretch, stretchDirection } from '../mesh/stretch'
 
-// aligned: the remesh lays the model in Aligned rows (a stretch along Z, a round model).
-export type Climb = { angle: number; stretch: Stretch | null; aligned?: boolean }
+// aligned: the remesh lays the model in Aligned rows (a stretch along Z, a round model); rule: the printable rule they
+// follow (mesh/aligned.ts rowRuleOf), or none.
+export type Climb = { angle: number; stretch: Stretch | null; aligned?: boolean; rule?: RowRule | null }
 // The stretch is enough green; needs more from light amber (a little) to deep orange (twice or more what it has);
 // flatter than the angle dark red; on the bed clay. They differ in grayscale too.
 export const CLIMB_COLOURS = { covered: '#4caf72', little: '#f2c14e', lot: '#c25e00', flat: '#a3221a', bed: '#e4e0da' }
 // Each face: 0 on the bed (it holds struts up), 1 the stretch is enough, 2 it needs more, 3 flatter than the angle.
 // need: the stretch up the face cells pointing up need there; have: what they get; rows: with Aligned rows, how much
-// taller its rows are made (have includes it), else null.
-export type ClimbFaces = { kind: Uint8Array; need: Float32Array; have: Float32Array; rows: Float32Array | null; area: [number, number, number, number]; most: number }
+// taller its rows are made (have includes it), else null; closer: under the rule, how many times closer the rows'
+// points come (have includes it too), else null.
+export type ClimbFaces = { kind: Uint8Array; need: Float32Array; have: Float32Array; rows: Float32Array | null; closer: Float32Array | null; area: [number, number, number, number]; most: number }
 
 // Faces lower than this above the model's lowest point, and facing within about 8° of straight down or up, are on the
 // bed, mm.
@@ -42,11 +50,13 @@ export function needFor(angle: number, lean: number): number {
 
 export function climbFaces(P: ArrayLike<number>, F: ArrayLike<number>, c: Climb): ClimbFaces {
   const nf = F.length / 3, kind = new Uint8Array(nf), need = new Float32Array(nf), have = new Float32Array(nf)
-  const rows = c.aligned ? new Float32Array(nf).fill(1) : null
+  const rows = c.aligned ? new Float32Array(nf).fill(1) : null, rule = c.aligned ? c.rule ?? null : null
+  const closer = rule ? new Float32Array(nf).fill(1) : null
   const area: [number, number, number, number] = [0, 0, 0, 0]
   let z0 = Infinity
   for (let i = 2; i < P.length; i += 3) z0 = Math.min(z0, P[i])
   const d = c.stretch && c.stretch.ratio > 1 ? stretchDirection(c.stretch) : null, shrink = d ? 1 - 1 / c.stretch!.ratio : 0
+  const k = d ? c.stretch!.ratio : 1
   // How long a unit step along x stays once squeezed.
   const squeezed = (x: number[]) => { const t = d ? (x[0] * d[0] + x[1] * d[1] + x[2] * d[2]) * shrink : 0; return d ? Math.hypot(x[0] - t * d[0], x[1] - t * d[1], x[2] - t * d[2]) : 1 }
   let most = 0
@@ -69,12 +79,18 @@ export function climbFaces(P: ArrayLike<number>, F: ArrayLike<number>, c: Climb)
     const level = [ny * up[2] - nz * up[1], nz * up[0] - nx * up[2], nx * up[1] - ny * up[0]]
     // With Aligned rows: taller by how far the face leans from upright on the model as squeezed, as the remesh lays it.
     const sz = d ? up[2] - (up[0] * d[0] + up[1] * d[1] + up[2] * d[2]) * shrink * d[2] : up[2]
-    const t = rows ? taller(Math.abs(sz) / squeezed(up)) : 1
-    if (rows) rows[f] = t
+    let t = rows ? taller(Math.abs(sz) / squeezed(up)) : 1
+    if (rule) {
+      // Under the rule, as rowsOf lays them: rows taller up to MOST_RULE, then points closer. The stretch is along Z.
+      const w = ruleNeed(Math.hypot(up[0], up[1]), up[2], k, rule), q = Math.max(1, Math.min(w.need, MOST_RULE)), aim = ruleAim(q, w.need, w.reach)
+      closer![f] = 1 / aim
+      t = q / aim
+      rows![f] = q
+    } else if (rows) rows[f] = t
     const h = (squeezed(level) / squeezed(up)) * t
     have[f] = h
     // The most any face still short of it needs.
     if (h >= r - 1e-9) { kind[f] = 1; area[1] += ar } else { kind[f] = 2; area[2] += ar; most = Math.max(most, r) }
   }
-  return { kind, need, have, rows, area, most }
+  return { kind, need, have, rows, closer, area, most }
 }

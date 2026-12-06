@@ -409,6 +409,8 @@ describe('A woven base (1.6.1)', () => {
 })
 
 describe('Self-supporting Cells (1.7)', () => {
+  // 1.7's settings: 35°, no bridges, arches and easing (1.10 made 45°, bridges and checking only the default).
+  const V17 = { leastAngle: 35, bridgeSpan: 0, reshape: true }
   // The flattest strut as MultiPipe is given it (tidied, forks widened), not counting the bed and kept edges, and the
   // points a print would start in mid-air.
   const check = (b: ReturnType<typeof buildScaffold>, surface: Mesh, model: Mesh, sharp: number) => {
@@ -438,7 +440,7 @@ describe('Self-supporting Cells (1.7)', () => {
     // A Stretch can't do it: stretched 1.5× up, a level cell wall stays level (52 struts under 35° before).
     const model = cadCup({ radius: 25, height: 50, wall: 0 })
     const m = (await remesh(model, { size: 8, sharpAngle: 30, keepSharp: true, keepRims: true, stretch: { axis: 'z', angle: 0, ratio: 1.5 } })).mesh
-    const settings = { ...SCAFFOLD_DEFAULTS, kind: 'cells' as const, sizes: fitSizes('cells', 8) }
+    const settings = { ...SCAFFOLD_DEFAULTS, ...V17, kind: 'cells' as const, sizes: fitSizes('cells', 8) }
     const before = check(buildScaffold({ ...settings, selfSupport: false }, m, model, 30), m, model, 30)
     const b = buildScaffold(settings, m, model, 30), after = check(b, m, model, 30)
     expect(before.flat).toBeGreaterThan(30)
@@ -457,7 +459,7 @@ describe('Self-supporting Cells (1.7)', () => {
     // level, as the model has it.
     const model = await readStep('Vpenholder_2')
     const m = (await remesh(model, { size: 15, sharpAngle: 60, keepSharp: true, keepRims: true, cadBorders: true, splitLong: false, graded: null, stretch: { axis: 'z', angle: 0, ratio: 1.5 } })).mesh
-    const settings = { ...SCAFFOLD_DEFAULTS, kind: 'cells' as const, sizes: fitSizes('cells', 15) }
+    const settings = { ...SCAFFOLD_DEFAULTS, ...V17, kind: 'cells' as const, sizes: fitSizes('cells', 15) }
     const before = check(buildScaffold({ ...settings, selfSupport: false }, m, model, 60), m, model, 60)
     const b = buildScaffold(settings, m, model, 60), after = check(b, m, model, 60)
     expect(before.flat).toBeGreaterThan(100)
@@ -475,14 +477,14 @@ describe('Self-supporting Cells (1.7)', () => {
     // the clean-up joined them to it, pulling the rim 0.5 mm off level (2.6°).
     const m0 = await readStep('Vpenholder_2'), model = { ...m0, positions: m0.positions.map(x => x * 1.6) }
     const m = (await remesh(model, { size: 15, sharpAngle: 60, keepSharp: true, keepRims: true, cadBorders: true, splitLong: false, graded: null, stretch: { axis: 'z', angle: 0, ratio: 1.5 } })).mesh
-    const b = buildScaffold({ ...SCAFFOLD_DEFAULTS, kind: 'cells', sizes: fitSizes('cells', 15) }, m, model, 60), c = b.nets.curves!
+    const b = buildScaffold({ ...SCAFFOLD_DEFAULTS, ...V17, kind: 'cells', sizes: fitSizes('cells', 15) }, m, model, 60), c = b.nets.curves!
     let top = -Infinity
     for (let i = 2; i < model.positions.length; i += 3) top = Math.max(top, model.positions[i])
     expect(Math.max(...c.z)).toBeLessThan(top + 0.01)
     expect(islands(c).length).toBe(0)
     // The rim: the same points on it as without Self-supporting, none pulled off.
     const onRim = (n: typeof c) => n.z.filter(z => z > top - 0.01).length
-    const plain = buildScaffold({ ...SCAFFOLD_DEFAULTS, kind: 'cells', sizes: fitSizes('cells', 15), selfSupport: false }, m, model, 60).nets.curves!
+    const plain = buildScaffold({ ...SCAFFOLD_DEFAULTS, ...V17, kind: 'cells', sizes: fitSizes('cells', 15), selfSupport: false }, m, model, 60).nets.curves!
     expect(onRim(plain)).toBeGreaterThan(20)
     expect(onRim(c)).toBe(onRim(plain))
     // A few struts just under the rim stay a little flat, crowded by it; the status says so. (7, the flattest 28.7°,
@@ -490,14 +492,15 @@ describe('Self-supporting Cells (1.7)', () => {
     const st = b.stats.steep!
     expect(st.left).toBeLessThan(6)
     expect(st.least).toBeGreaterThan(30)
-    expect(steepLine(b.stats, 35)).toMatch(/struts stay flatter than 35°, the flattest at \d+\.\d°/)
+    // 1.10's status counts every segment MultiPipe gets, rims included, and says how high the lowest is.
+    expect(steepLine(b.stats, 35)).toMatch(/\d+ segments stay too flat to print without supports \(red in the view\), the lowest \d+(\.\d)? mm up/)
     expect(b.stats.reach).toBeLessThan(2)
     // Steeper too, where arch tops climb higher and take more ways down: none above the rim, none in mid-air (50 at 55°
     // without the check that an arch leaves its higher end another way down), the rim as without, and no top within a
     // joint's radius of another point, which the clean-up before MultiPipe would join to it.
     const r = Math.max(...Object.values(fitSizes('cells', 15)).filter((x): x is number => typeof x === 'number'))
     for (const leastAngle of [45, 55]) {
-      const steep = buildScaffold({ ...SCAFFOLD_DEFAULTS, kind: 'cells', sizes: fitSizes('cells', 15), leastAngle }, m, model, 60), cs = steep.nets.curves!
+      const steep = buildScaffold({ ...SCAFFOLD_DEFAULTS, ...V17, kind: 'cells', sizes: fitSizes('cells', 15), leastAngle }, m, model, 60), cs = steep.nets.curves!
       expect(steep.stats.steep!.split).toBeGreaterThan(150)
       expect(Math.max(...cs.z)).toBeLessThan(top + 0.01)
       expect(islands(cs).length).toBe(0)

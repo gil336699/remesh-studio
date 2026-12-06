@@ -1,12 +1,15 @@
 // The Overhang view's legend: what each colour means, the share of the surface in each, and the face under the pointer:
 // how far it leans, the stretch upright cells need there to climb at the Least angle, and the stretch they have. With
-// Aligned rows, the cells do point up and their rows are taller where the wall leans; if Aligned rows can't be used on
-// this model, it says why (alignedWhyNot) and shows the remesh without them.
+// Aligned rows, the cells do point up and their rows are taller where the wall leans, and under the printable rule
+// (1.10) their points come closer where taller rows aren't enough; if Aligned rows can't be used on this model, it says
+// why (alignedWhyNot) and shows the remesh without them.
+import { ruleReachFrom } from '../mesh/aligned'
 import type { ViewMesh } from '../worker/messages'
 import { type Climb, CLIMB_COLOURS, type ClimbFaces } from './climb'
 import { useHoverFace } from './hover'
 
 const pct = (x: number) => `${Math.round(x * 100)}\u00a0%`
+const deg = (x: number) => `${(Math.round(x * 10) / 10).toLocaleString('en-US')}°`
 const times = (x: number) => `${x.toLocaleString('en-US', { maximumFractionDigits: 2, minimumFractionDigits: x < 10 ? 2 : 0 })}×`
 
 export function ClimbLegend({ view, climb, faces: c, alignedWhyNot = null }: { view: ViewMesh | null; climb: Climb; faces: ClimbFaces | null; alignedWhyNot?: string | null }) {
@@ -30,13 +33,15 @@ export function ClimbLegend({ view, climb, faces: c, alignedWhyNot = null }: { v
     const k = c.kind[hover], l = `leans ${Math.round(lean(hover))}° from level`
     if (k === 0) return `Here: on the bed.`
     if (k === 3) return `Here: ${l}, flatter than ${climb.angle}°.`
-    if (c.rows) return `Here: ${l}; cells need ${times(c.need[hover])}, Aligned rows give ${times(c.have[hover])}${c.rows[hover] > 1.005 ? `, rows ${times(c.rows[hover])} taller` : ''}.`
+    if (c.rows) return `Here: ${l}; cells need ${times(c.need[hover])}, Aligned rows give ${times(c.have[hover])}${c.rows[hover] > 1.005 ? `, rows ${times(c.rows[hover])} taller` : ''}${c.closer && c.closer[hover] > 1.005 ? `, points ${times(c.closer[hover])} closer` : ''}.`
     return `Here: ${l}; upright cells need ${times(c.need[hover])}, have ${times(c.have[hover])}.`
   })() : 'Point at or tap the model to read a face.'
-  const cells = climb.aligned
+  const cells = climb.aligned && climb.rule
+    ? `Aligned rows lay the cells pointing up and follow Self-supporting’s rule: rows are made taller where the wall leans, up to 3 times, and where that isn’t enough their points come closer, so their walls climb at ${climb.rule.angle}° on faces leaning more than ${deg(ruleReachFrom(climb.rule.angle))} from level. Nearer ${climb.rule.angle}°, walls would have to run almost straight up the surface, too close together to pipe, so those faces need more. Where the profile curves tightly, rows are made less tall to stay near it and points come closer instead. Where neighbouring rings differ in count a few walls lie level, bridges if short and held at both ends, and some slanted walls fall a degree or two short, so some struts show red even on green faces.`
+    : climb.aligned
     ? 'Aligned rows lay the cells pointing up, and make rows taller where the wall leans, up to twice, so their walls climb as on an upright wall until the wall leans too far. Where the profile curves tightly, rows are made less tall to stay near it, where neighbouring rings differ in count a few walls lie level, and on steeply narrowing walls some fall a degree or two short, so some struts stay flatter even on green faces.'
     : 'Pointing up is the best case, and the remesh turns its cells every way, so some walls stay flatter even on green faces. On round models, Aligned rows (under Stretched in the Remesh tab) point them up.'
-  return <figure className="gap-legend glass" aria-label="Overhang key" data-tip={`Where a scaffold’s cells can climb at the Least angle, ${climb.angle}°, so they print without supports. A strut can’t climb more steeply than the surface it lies on, so on red faces nothing can: struts there print as bridges or need supports. Elsewhere, cells pointing up (a corner at the top, walls straight up and at 30° to level) need stretching up the surface, more as it gets flatter: at 35°, 1.21× on an upright wall, 1.53× on a face at 60° to level. ${cells} Self-supporting steepens struts still too flat with arches and eased joints, but not on red faces.`}>
+  return <figure className="gap-legend glass" aria-label="Overhang key" data-tip={`Where a scaffold’s cells can climb at the Least angle, ${climb.angle}°, so they print without supports. A strut can’t climb more steeply than the surface it lies on, so on red faces nothing can: struts there print as bridges or need supports. Elsewhere, cells pointing up (a corner at the top, walls straight up and at 30° to level) need stretching up the surface, more as it gets flatter: at 45°, 1.73× on an upright wall, 2.45× on a face at 60° to level. ${cells} Self-supporting checks the struts: short flat ones print as bridges, and the rest show red; Arches and easing can steepen them, but not on red faces.`}>
     {alignedWhyNot && <p className="hint climb-note">Shown without Aligned rows. {alignedWhyNot.replace(/ Turn Aligned rows off for this model\.$/, '')}</p>}
     <ul className="climb-key">
       {rows.map(([colour, text, a]) => <li key={text}><span className="climb-swatch" style={{ background: colour }} aria-hidden="true" />{text}<b>{pct(a / total)}</b></li>)}

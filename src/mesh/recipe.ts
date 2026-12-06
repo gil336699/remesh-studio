@@ -127,6 +127,13 @@ function readStep(x: unknown, n: number): Step {
       if ((st.axis !== 'x' && st.axis !== 'y' && st.axis !== 'z') || !isNum(st.ratio) || !(st.ratio >= STRETCH_RANGE[0] && st.ratio <= STRETCH_RANGE[1])) throw bad(`has a Stretched remesh without its direction and a stretch from ${STRETCH_RANGE[0]} to ${STRETCH_RANGE[1]}`)
       settings.stretch = { axis: st.axis, angle: isNum(st.angle) ? st.angle : 0, ratio: st.ratio }
     }
+    // Aligned rows (1.9); only when on, so older recipes read as they did.
+    if (t.aligned === true) {
+      if (settings.graded) throw bad('is both Graded and in Aligned rows, which can’t be combined')
+      const st = settings.stretch
+      if (!st || st.ratio <= 1 || st.axis !== 'z' || ((st.angle % 180) + 180) % 180 !== 0) throw bad('has Aligned rows without a stretch along Z, not turned')
+      settings.aligned = true
+    }
     return { type: 'remesh', settings }
   }
   if (s.type === 'delete' || s.type === 'keep' || s.type === 'unkeep' || s.type === 'finer' || s.type === 'coarser' || s.type === 'resetSize') {
@@ -164,8 +171,9 @@ export function stepName(s: Step): string {
     const mm = (x: number) => `${x.toLocaleString('en-US', { maximumSignificantDigits: 3 })} mm`
     const g = s.settings.graded, st = s.settings.stretch
     if (g) return `Remesh graded, ${mm(g.minSize)} to ${mm(s.settings.size)}${g.rims?.picks.length ? ', finer at rims' : ''}${st && st.ratio > 1 ? `, stretched ${st.ratio}× along ${st.axis.toUpperCase()}` : ''}`
-    if (st) return `Remesh stretched ${st.ratio}× along ${st.axis.toUpperCase()}${st.angle ? ` turned ${st.angle}°` : ''}, ${mm(s.settings.size)} across`
-    return `Remesh at ${mm(s.settings.size)}`
+    const rows = s.settings.aligned ? ', aligned rows' : ''
+    if (st) return `Remesh stretched ${st.ratio}× along ${st.axis.toUpperCase()}${st.angle ? ` turned ${st.angle}°` : ''}, ${mm(s.settings.size)} across${rows}`
+    return `Remesh at ${mm(s.settings.size)}${rows}`
   }
   const what = s.type === 'delete' ? 'Delete' : s.type === 'keep' ? 'Keep as it is' : s.type === 'unkeep' ? 'Stop keeping' : s.type === 'finer' ? 'Finer' : s.type === 'coarser' ? 'Coarser' : 'Reset size'
   const how = [...new Set(s.picks.map(p => p.op === 'brush' ? 'brush' : p.op === 'flat' ? 'flat area' : p.op === 'cad' ? 'CAD face' : p.op === 'flagged' ? 'flagged' : null).filter(Boolean))]

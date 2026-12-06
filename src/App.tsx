@@ -131,6 +131,8 @@ export default function App() {
   const [hoverLine, setHoverLine] = useState<number | null>(null)
   const [allLines, setAllLines] = useState(false)
   const [stretchDraft, setStretchDraft] = useState<Stretch>({ axis: 'z', angle: 0, ratio: 3 })
+  // Aligned rows (1.9), as last set, so switching to Even and back keeps it.
+  const [alignedDraft, setAlignedDraft] = useState(false)
   const [selection, setSelection] = useState<{ faces: Uint8Array; count: number; area: number }>({ faces: new Uint8Array(0), count: 0, area: 0 })
   const [history, setHistory] = useState({ undo: false, redo: false })
   const [settings, setSettings] = useState<RemeshSettings>({ size: 4, sharpAngle: SHARP_DEFAULT, keepSharp: true, keepRims: true, cadBorders: false })
@@ -326,7 +328,7 @@ export default function App() {
       // The controls show the settings of the recipe's last remesh, so the next Remesh repeats it.
       const last = [...r.edited.steps].reverse().find(x => x.type === 'remesh')
       // A recipe without Graded or Stretched (1.0, 1.1) remeshes evenly.
-      if (last?.type === 'remesh') setSettings(s => ({ ...s, graded: null, stretch: null, ...last.settings }))
+      if (last?.type === 'remesh') { setSettings(s => ({ ...s, graded: null, stretch: null, aligned: false, ...last.settings })); if (last.settings.stretch && !last.settings.graded) setAlignedDraft(!!last.settings.aligned) }
       // The Scaffold tab takes the recipe's settings (1.7), so Build scaffold makes the same scaffold.
       const sc = recipe.scaffold
       if (sc) { setScaffold(s => ({ ...sc, sizes: sc.sizes ?? s.sizes })); setSizesOwn(!!sc.sizes) }
@@ -659,9 +661,9 @@ export default function App() {
   const painted = useMemo(() => { let finer = 0, coarser = 0; for (const l of sizes) { if (l < 0) finer++; else if (l > 0) coarser++ } return { finer, coarser } }, [sizes])
   const setShape = (to: 'even' | 'graded' | 'stretched') => {
     setSizeNote('')
-    if (to === 'graded') { if (sizeBy === 'count') setSizeBy('size'); setSettings(s => ({ ...s, stretch: null, graded: { ...gradedDraft, minSize: gradedDraft.minSize > 0 && gradedDraft.minSize < s.size ? gradedDraft.minSize : Math.max(0.1, Math.round(s.size / 3 * 10) / 10) } })) }
-    else if (to === 'stretched') setSettings(s => ({ ...s, graded: null, stretch: stretchDraft }))
-    else setSettings(s => ({ ...s, graded: null, stretch: null }))
+    if (to === 'graded') { if (sizeBy === 'count') setSizeBy('size'); setSettings(s => ({ ...s, stretch: null, aligned: false, graded: { ...gradedDraft, minSize: gradedDraft.minSize > 0 && gradedDraft.minSize < s.size ? gradedDraft.minSize : Math.max(0.1, Math.round(s.size / 3 * 10) / 10) } })) }
+    else if (to === 'stretched') setSettings(s => ({ ...s, graded: null, stretch: stretchDraft, aligned: alignedDraft && alongZ(stretchDraft) }))
+    else setSettings(s => ({ ...s, graded: null, stretch: null, aligned: false }))
   }
   const setGraded = (g: Partial<Graded>) => {
     if (!settings.graded) return
@@ -671,8 +673,9 @@ export default function App() {
   const setStretch = (t: Partial<Stretch>) => {
     if (!settings.stretch) return
     const next = { ...settings.stretch, ...t }
-    setStretchDraft(next); setSettings(s => ({ ...s, stretch: next }))
+    setStretchDraft(next); setSettings(s => ({ ...s, stretch: next, aligned: !s.graded && alignedDraft && alongZ(next) }))
   }
+  const setAligned = (on: boolean) => { setAlignedDraft(on); setSettings(s => ({ ...s, aligned: on && !s.graded && !!s.stretch && alongZ(s.stretch) })) }
   const stretchWallNote = model?.wall && settings.stretch && model.wall.thickness / settings.stretch.ratio < settings.size
     ? `Squeezed ${settings.stretch.ratio}×, the thinnest wall, ${fmt(model.wall.thickness, 2)} mm, is ${fmt(model.wall.thickness / settings.stretch.ratio, 2)} mm across the triangles if it lies across the direction: the remesh may cross it there. Check Quality afterwards, or use a smaller stretch.` : ''
   // The size field shows the size, or the estimated count in Count mode; it is set while you aren't typing in it.
@@ -916,6 +919,14 @@ export default function App() {
               <input type="range" min={1.5} max={STRETCH_RANGE[1]} step={0.5} value={settings.stretch.ratio} disabled={!model || !!busy} aria-valuetext={`${settings.stretch.ratio} times`}
                 style={{ ['--fill' as string]: `${((settings.stretch.ratio - 1.5) / (STRETCH_RANGE[1] - 1.5)) * 100}%` }} onChange={e => setStretch({ ratio: +e.target.value })} />
             </label>
+            {!settings.graded && <label className="switch-row" data-tip={alongZ(settings.stretch)
+              ? `Lines the triangles up in level rows round Z, staggered like bricks, so the cells are pointy-top hexagons: their walls stand upright or climb, and only a few lie level, where neighbouring rings differ in count, so Cells need few arches. For round models (turned about Z), such as cups, vases and penholders; rims and sharp edges stay as rows. Rows grow taller where the wall leans, so its cell walls climb as on an upright wall, up to a lean of about ${fmt(Math.atan(3 / (Math.sqrt(7) * settings.stretch.ratio)) * 180 / Math.PI, 0)}° from upright at ${settings.stretch.ratio}×.`
+              : 'Aligned rows run level round Z: stretch along Z, not turned, to use them.'}>
+              <span>Aligned rows</span>
+              <input type="checkbox" checked={!!settings.aligned} aria-disabled={!alongZ(settings.stretch)} disabled={!!busy}
+                onChange={e => { if (alongZ(settings.stretch!)) setAligned(e.target.checked) }} />
+            </label>}
+            {settings.aligned && !settings.graded && <p className="hint">{alignedNote(settings.stretch.ratio, scaffold.leastAngle)}</p>}
           </>}
           {estimate > 0 && <p className="hint">{sizeNote || (settings.graded
             ? `Between about ${fmt(roundTo3(estimate))} triangles (all at ${mm(settings.size)}) and ${fmt(roundTo3(gradedMost))} (all at ${mm(settings.graded.minSize)}, ${megabytes(stlBytes(gradedMost))} as STL); more where the surface bends${painted.finer ? ' or is painted finer' : ''}.${gradedMost > MOST_TRIANGLES_OFFERED ? ' If much of it bends, that is more than a browser holds well, and the remesh stops with a message; a larger Smallest size is safer.' : ''}`
@@ -1152,9 +1163,21 @@ function gradedNote(r: Remeshed) {
   return ''
 }
 
+// Aligned rows run level round Z, so they need a stretch along Z, not turned.
+// What Aligned rows give at a stretch, against the Least angle: the cells' slanted walls on an upright wall climb at
+// atan(k · tan 30°), so they clear an angle θ from k = tan θ / tan 30° (1.21× for 35°, 1.73× for 45°).
+const alignedNote = (k: number, least: number) => {
+  const wall = (Math.atan(k * Math.tan(Math.PI / 6)) * 180) / Math.PI, need = Math.tan((least * Math.PI) / 180) / Math.tan(Math.PI / 6)
+  const climb = wall >= least
+    ? `On upright walls the cells’ slanted walls climb at about ${fmt(wall, 0)}° at ${k}×, steeper where cells narrow: above the Least angle, ${least}°.`
+    : `At ${k}× the cells’ slanted walls climb at about ${fmt(wall, 0)}°, under the Least angle of ${least}°: stretch ${fmt(need, 2)}× or more, or Self-supporting arches most of them.`
+  return `${climb} Where neighbouring rings differ in count, pairs of five- and seven-sided cells form and a wall can lie level; Self-supporting arches it. Round models only.`
+}
+const alongZ = (st: Stretch) => st.axis === 'z' && ((st.angle % 180) + 180) % 180 === 0
+
 function remeshLine(r: Remeshed) {
   const flagged = r.check.flagged
-  return `${r.retried ? 'It ran away on long CAD triangles, so they were split first and it ran again; Split long triangles first is now on for this model. ' : ''}Remeshed in ${fmt(r.ms / 1000, 1)} s: ${fmt(r.measure.triangles)} triangles, edges ${fmt(r.measure.edgeMin, 1)}–${mm(r.measure.edgeMax)}, ${pct(r.measure.thinShare)} thin${shapeOf(r.settings) === 'stretched' ? ', judged before stretching (stretched triangles are long by design)' : ''}.${gradedNote(r)}`
+  return `${r.retried ? 'It ran away on long CAD triangles, so they were split first and it ran again; Split long triangles first is now on for this model. ' : ''}Remeshed in ${fmt(r.ms / 1000, 1)} s: ${fmt(r.measure.triangles)} triangles${r.settings.aligned ? ' in level rows round Z' : ''}, edges ${fmt(r.measure.edgeMin, 1)}–${mm(r.measure.edgeMax)}, ${pct(r.measure.thinShare)} thin${shapeOf(r.settings) === 'stretched' ? ', judged before stretching (stretched triangles are long by design)' : ''}.${gradedNote(r)}`
     + (flagged ? ` ${fmt(flagged)} flagged${r.check.crossings ? `, ${fmt(r.check.crossings)} of them crossing each other` : ''}: see Quality.` : ` ${keptLine(r.measure)}`)
 }
 

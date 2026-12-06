@@ -3,6 +3,7 @@
 // its aim: then few edges come out longer than the Triangle size (which is also Growth Studio's split length), and
 // those only a little, where points meet fixed lines.
 import createRemeshEngine, { type RemeshModule } from '../engine/remesh.mjs'
+import { alignedRemesh } from './aligned'
 import { rimLoops } from './clean'
 import { kinkPoints, scaleAlong, sharpEdgePairs, type Stretch, stretchDirection } from './stretch'
 import type { RimGrading } from './rimfield'
@@ -21,7 +22,9 @@ export const ITERATIONS = 10
 export type Graded = { minSize: number; error: number; factor?: Float64Array | null; curves?: boolean; rims?: RimGrading | null }
 // Stretched: triangles stretch times longer along one direction; size is then the size across it.
 // slideRims: false keeps rim points where they are, as before 1.7, for comparisons; otherwise they slide along the rim.
-export type RemeshSettings = { graded?: Graded | null; stretch?: Stretch | null; size: number; sharpAngle: number; keepSharp: boolean; keepRims: boolean; cadBorders?: boolean; splitLong?: boolean; guard?: boolean; maxPoints?: number; slideRims?: boolean }
+// aligned: Aligned rows (1.9), triangles in level rows round Z, staggered, so the cells are pointy-top hexagons lined up
+// with Z (mesh/aligned.ts); Even or Stretched along Z, on models turned about Z.
+export type RemeshSettings = { graded?: Graded | null; stretch?: Stretch | null; size: number; sharpAngle: number; keepSharp: boolean; keepRims: boolean; cadBorders?: boolean; splitLong?: boolean; guard?: boolean; maxPoints?: number; slideRims?: boolean; aligned?: boolean }
 // features: the result's sharp edges as the engine kept them, pairs of points.
 export type RemeshResult = { mesh: Mesh; sources: Int32Array; sharpEdges: number; borderEdges: number; ms: number; features: Uint32Array }
 
@@ -100,8 +103,9 @@ export function shapeNote(s: RemeshSettings | null): string | null {
     const g = s.graded, rims = g.rims?.picks.length ? `finer at ${g.rims.picks.length} ${g.rims.picks.length === 1 ? 'edge' : 'edges'} over ${mm(g.rims.reach)}` : ''
     return [`graded from ${mm(g.minSize)} to ${mm(s.size)}${st ? ' across' : ''}`, g.curves === false ? '' : `following curves within ${mm(g.error)}`, rims, stretched].filter(Boolean).join(', ')
   }
-  if (s && st) return `${stretched}, ${mm(s.size)} across`
-  return null
+  const rows = s?.aligned ? ' in level rows round Z' : ''
+  if (s && st) return `${stretched}, ${mm(s.size)} across${rows}`
+  return rows ? `even${rows}` : null
 }
 
 // The smallest triangle size a remesh can make: the size, or a graded remesh's smallest.
@@ -113,6 +117,12 @@ export async function remesh(mesh: Mesh, s: RemeshSettings, keep: Uint8Array | n
   // A stretched remesh works on the model squeezed along the direction, then stretches the result back.
   const work: Mesh = st && dir ? { ...mesh, positions: scaleAlong(mesh.positions, dir, 1 / st.ratio) } : mesh
   checkSize(work, s.size)
+  // Aligned rows are laid out in TypeScript, from the model's profile, without the engine.
+  if (s.aligned) {
+    const out = alignedRemesh(mesh, s, keep)
+    onProgress?.(ITERATIONS, ITERATIONS, out.mesh.positions.length / 3)
+    return out
+  }
   const nv = mesh.positions.length / 3, nf = mesh.indices.length / 3
   // pmp locks unselected points only when some point is selected, so with every point kept it would lock none and
   // remesh the kept surface freely.

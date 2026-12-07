@@ -59,13 +59,17 @@ function wallLattice(k: number, lean: number) {
 describe('Spiral rows (1.11)', () => {
   it('with a lean of 0, or none, lays rows bit for bit as 1.10 did', async () => {
     // Fingerprints of 1.10's meshes (45e2ed9's aligned.ts, local/spiral/golden.ts): a cup at scaffold-3's settings, and
-    // under the A1 mini's rule, and Gil's Vpenholder_2 under it.
+    // under the A1 mini's rule, and Gil's Vpenholder_2 under it. Each processor's own: V8's sines and cosines can differ
+    // in the last bit between arm64 (Apple silicon) and x64 (CI's Linux), so even the cup's points do. 1.10 and 1.11 were
+    // fingerprinted on both, each as above (1.12's local/hashall.ts).
+    const golden: Record<string, string[]> = { arm64: ['1c7ee847', '5419b961', '06e51b94'], x64: ['cfa213a5', '3e02c697', '8ee7aa63'] }
     const v2 = await readStep('Vpenholder_2')
-    const cases: [ReturnType<typeof cup>, RemeshSettings, string][] = [[cup(), SCAFFOLD3, '1c7ee847'], [cup(), { ...SCAFFOLD3, rule: RULE45 }, '5419b961'], [v2, { ...SCAFFOLD3, rule: RULE45 }, '06e51b94']]
-    for (const [m, s, hash] of cases) {
-      expect(meshHash(alignedRemesh(m, s).mesh)).toBe(hash)
-      expect(meshHash(alignedRemesh(m, { ...s, spiral: 0 }).mesh)).toBe(hash)
-    }
+    const cases: [ReturnType<typeof cup>, RemeshSettings][] = [[cup(), SCAFFOLD3], [cup(), { ...SCAFFOLD3, rule: RULE45 }], [v2, { ...SCAFFOLD3, rule: RULE45 }]]
+    cases.forEach(([m, s], i) => {
+      const none = meshHash(alignedRemesh(m, s).mesh)
+      if (golden[process.arch]) expect(none).toBe(golden[process.arch][i])
+      expect(meshHash(alignedRemesh(m, { ...s, spiral: 0 }).mesh)).toBe(none)
+    })
   })
 
   it('works out the leaning lattice as an equilateral one in the leaning metric, with a level edge', () => {

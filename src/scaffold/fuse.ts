@@ -5,6 +5,26 @@ import type { Piece } from './solid'
 import type { TubePart } from './tubes'
 
 let wasm: Promise<ManifoldToplevel> | null = null
+
+// A mesh's pieces, by the points their triangles share, each with its own points.
+function piecesOf(p: { positions: Float32Array; indices: Uint32Array }): { positions: Float32Array; indices: Uint32Array }[] {
+  const n = p.positions.length / 3, up = Int32Array.from({ length: n }, (_, i) => i)
+  const find = (a: number): number => { while (up[a] !== a) { up[a] = up[up[a]]; a = up[a] } return a }
+  for (let t = 0; t < p.indices.length; t += 3) { const a = find(p.indices[t]); up[find(p.indices[t + 1])] = a; up[find(p.indices[t + 2])] = a }
+  const of = new Map<number, number[]>()
+  for (let t = 0; t < p.indices.length; t += 3) { const r = find(p.indices[t]), l = of.get(r); if (l) l.push(t); else of.set(r, [t]) }
+  if (of.size < 2) return [p]
+  return [...of.values()].map(tris => {
+    const id = new Map<number, number>(), P: number[] = [], T: number[] = []
+    for (const t of tris) for (let c = 0; c < 3; c++) {
+      const v = p.indices[t + c]
+      let w = id.get(v)
+      if (w === undefined) { w = P.length / 3; id.set(v, w); P.push(p.positions[3 * v], p.positions[3 * v + 1], p.positions[3 * v + 2]) }
+      T.push(w)
+    }
+    return { positions: Float32Array.from(P), indices: Uint32Array.from(T) }
+  })
+}
 const load = () => (wasm ??= Module().then(m => { m.setup(); return m }))
 
 /** The pipes and the plate as one closed shell: Manifold's union, cut flat at the bed (when the plate lies on it), and
@@ -27,7 +47,9 @@ export async function fuseScaffold(parts: TubePart[], plate: Piece[], bed: numbe
     return keep(new m.Manifold(mesh))
   }
   try {
-    const all = [...parts.map(solid), ...plate.map(solid)]
+    // Each net's separate pieces united as solids of their own: a short pipe of its own over a plate built into the
+    // SubD (1.13; on a cup's ring-shaped floor) is one with it only so. One solid with two pieces stays two.
+    const all = [...parts.flatMap(piecesOf).map(solid), ...plate.map(solid)]
     const bad = all.find(s => s.status() !== 'NoError')
     if (bad) throw new Error(`The pipes or the plate aren't a closed solid (${bad.status()}), so they can't be fused.`)
     let fused = keep(m.Manifold.union(all))
@@ -50,7 +72,7 @@ export async function fuseScaffold(parts: TubePart[], plate: Piece[], bed: numbe
     if (e instanceof WebAssembly.RuntimeError) {
       wasm = null
       const tris = parts.reduce((n, p) => n + p.indices.length / 3, 0)
-      throw new Error(`Fusing the solid faces with ${tris.toLocaleString('en-US')} triangles of pipes ran out of memory in the browser. Larger cells or fewer pipes make it smaller.`)
+      throw new Error(`Joining the solid faces’ plate and ${tris.toLocaleString('en-US')} triangles of pipes into one shell ran out of memory in the browser. Larger cells or fewer pipes make it smaller.`)
     }
     throw e
   } finally {

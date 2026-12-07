@@ -42,7 +42,7 @@ const QUICK_START_KEY = 'remesh-studio:quick-start-dismissed'
 const GROWTH_SLOW = 30_000
 const SLIDER_STEPS = 400
 // Solid faces (1.12) are fused into a triangle shell, which STEP's smooth NURBS pipes can't hold.
-const STEP_PLATE_TIP = 'STEP can’t hold solid faces fused with the pipes yet: export STL or OBJ, which do.'
+const STEP_PLATE_TIP = 'STEP can’t hold the solid faces’ plate yet: export STL or OBJ, which do.'
 // A binary STL is 84 bytes plus 50 per triangle.
 const stlBytes = (triangles: number) => 84 + 50 * triangles
 const megabytes = (b: number) => (b < 1e5 ? `${fmt(b / 1e3, 0)}\u00a0KB` : `${fmt(b / 1e6, b < 1e7 ? 1 : 0)}\u00a0MB`)
@@ -847,10 +847,10 @@ export default function App() {
             <button type="button" aria-disabled={!selection.count || !!busy} data-tip={selection.count ? 'The selected faces are no longer kept: the next remesh rebuilds them too.' : 'Select faces first.'} onClick={() => void edit('unkeep')}>Stop keeping</button>
           </div>
           <div className="button-row">
-            <button type="button" aria-disabled={!selection.count || !!busy} data-tip={selection.count ? 'The Scaffold tab makes the selected faces a solid plate instead of cells, fused with the pipes into one shell: a solid base, a flat top, a patch for a label. The remesh is unchanged.' : 'Select faces first.'} onClick={() => void edit('solid')}>Make solid</button>
+            <button type="button" aria-disabled={!selection.count || !!busy} data-tip={selection.count ? 'The Scaffold tab makes the selected faces a solid plate instead of cells, built into the pipes’ smooth surface: a solid base, a flat top, a patch for a label. The remesh is unchanged.' : 'Select faces first.'} onClick={() => void edit('solid')}>Make solid</button>
             <button type="button" aria-disabled={!selection.count || !!busy} data-tip={selection.count ? 'The selected faces get cells again in the scaffold.' : 'Select faces first.'} onClick={() => void edit('unsolid')}>Stop solid</button>
           </div>
-          {solidCount > 0 && <p className="hint">{fmt(solidCount)} {solidCount === 1 ? 'face' : 'faces'} solid, in slate: the scaffold makes {solidCount === 1 ? 'it' : 'them'} a plate fused with its pipes.</p>}
+          {solidCount > 0 && <p className="hint">{fmt(solidCount)} {solidCount === 1 ? 'face' : 'faces'} solid, in slate: the scaffold makes {solidCount === 1 ? 'it' : 'them'} a plate built into its pipes.</p>}
           <p className="hint">Sizes, for a Graded remesh:</p>
           <div className="button-row three" role="group" aria-label="Sizes, for a Graded remesh">
             <button type="button" aria-disabled={!selection.count || !!busy} data-tip={selection.count ? 'Half the triangle size on the selected faces in a Graded remesh, within its smallest size. Press again for a quarter.' : 'Select faces first.'} onClick={() => void edit('finer')}>Finer</button>
@@ -1089,7 +1089,7 @@ export default function App() {
                 : <button type="button" className="primary" data-key="Space" aria-disabled={!model || !!busy || rimsGone}
                   data-tip={model ? rimsGone ? RIMS_GONE : (shape === 'graded' ? 'Rebuild the triangles, smaller where the surface bends.' : shape === 'stretched' ? 'Rebuild the triangles, stretched along the direction.' : 'Rebuild the triangles evenly at the Triangle size.') : 'Open a model first.'} onClick={() => void runRemesh()}>Remesh</button>}
             </div>
-            <div className="timeline-status" role="status" data-error={!busy && isError(status)}>{busy?.kind === 'scaffold' ? (busy.passes && (busy.pass ?? 0) < busy.passes ? `Making the cells’ own remesh: pass ${busy.pass ?? 0} of ${busy.passes}…` : busy.fusing ? 'Fusing the solid faces with the pipes into one shell…' : 'Building the pipes…') : tab === 'scaffold' && scaffoldBuilt && scaffoldStale && !busy && !isError(status) ? 'Settings changed: the faded pipes are the last build. Build again to update them.' : busy?.kind === 'remesh' && busy.passes ? (busy.retrying ? `It ran away on long CAD triangles; splitting them and running again${busy.pass ? `: pass ${busy.pass} of ${busy.passes}` : ''}…` : busy.pass ? `Remeshing: pass ${busy.pass} of ${busy.passes}…` : kept ? 'Preparing: splitting the long edges of kept faces, then the first pass…' : 'Remeshing: first pass…') : busy?.kind === 'run' ? `Running the recipe: step ${busy.step} of ${busy.steps}${busy.passes ? `, remesh pass ${busy.pass} of ${busy.passes}` : ''}…` : status}</div>
+            <div className="timeline-status" role="status" data-error={!busy && isError(status)}>{busy?.kind === 'scaffold' ? (busy.passes && (busy.pass ?? 0) < busy.passes ? `Making the cells’ own remesh: pass ${busy.pass ?? 0} of ${busy.passes}…` : busy.fusing ? 'Joining the pipes and the plate into one shell…' : 'Building the pipes…') : tab === 'scaffold' && scaffoldBuilt && scaffoldStale && !busy && !isError(status) ? 'Settings changed: the faded pipes are the last build. Build again to update them.' : busy?.kind === 'remesh' && busy.passes ? (busy.retrying ? `It ran away on long CAD triangles; splitting them and running again${busy.pass ? `: pass ${busy.pass} of ${busy.passes}` : ''}…` : busy.pass ? `Remeshing: pass ${busy.pass} of ${busy.passes}…` : kept ? 'Preparing: splitting the long edges of kept faces, then the first pass…' : 'Remeshing: first pass…') : busy?.kind === 'run' ? `Running the recipe: step ${busy.step} of ${busy.steps}${busy.passes ? `, remesh pass ${busy.pass} of ${busy.passes}` : ''}…` : status}</div>
             {tab === 'scaffold' && scaffoldBuilt && !scaffoldStale && !busy && <div className="next-step" role="group" aria-label="Next step">
               <span className="menu-anchor" ref={menuRef} onBlur={e => { if (!menuRef.current?.contains(e.relatedTarget as Node)) setExportMenu(false) }}>
                 <button type="button" ref={exportButton} aria-haspopup="menu" aria-expanded={exportMenu} data-tip="Save the scaffold’s pipes as STL or OBJ to print, or STEP for CAD." onClick={() => setExportMenu(o => !o)}>Export scaffold ▾</button>
@@ -1111,7 +1111,7 @@ export default function App() {
           </div>
           {busy?.kind === 'run' && busy.steps && <progress className="remesh-progress" max={busy.steps} value={(busy.step ?? 1) - 1 + (busy.passes ? (busy.pass ?? 0) / busy.passes : 0)} aria-label="Recipe progress" />}
           {busy?.kind === 'remesh' && <progress className="remesh-progress" max={busy.passes} value={busy.pass} aria-label="Remesh progress" />}
-          {busy?.kind === 'scaffold' && (busy.passes ? <progress className="remesh-progress" max={busy.passes} value={busy.pass ?? 0} aria-label="The cells’ own remesh" /> : <progress className="remesh-progress" aria-label={busy.fusing ? 'Fusing the solid faces with the pipes' : 'Building the pipes'} />)}
+          {busy?.kind === 'scaffold' && (busy.passes ? <progress className="remesh-progress" max={busy.passes} value={busy.pass ?? 0} aria-label="The cells’ own remesh" /> : <progress className="remesh-progress" aria-label={busy.fusing ? 'Joining the pipes and the plate' : 'Building the pipes'} />)}
         </section>
       </div>
     </section>

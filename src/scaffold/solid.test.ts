@@ -72,7 +72,7 @@ describe('Solid faces (1.12)', () => {
     expect(s.result).toBeNull()
   }, 60_000)
 
-  it('makes cells only from the other faces, and a plate flush with the pipes from the solid ones', async () => {
+  it('makes cells only from the other faces, and a plate from the solid ones', async () => {
     const { s, solidFaces } = await cupWithSolidFloor()
     const built = buildScaffold({ ...SCAFFOLD_DEFAULTS, sizes: SIZES }, s.result!, s.model!, 30, solidFaces)
     // No curve crosses the floor's middle: its cells are gone (with the floor in, hundreds of points lie there).
@@ -80,10 +80,12 @@ describe('Solid faces (1.12)', () => {
     expect(inside).toBe(0)
     const whole = buildScaffold({ ...SCAFFOLD_DEFAULTS, sizes: SIZES }, s.result!, s.model!, 30)
     expect(whole.nets.curves!.x.filter((x, i) => Math.hypot(x, whole.nets.curves!.y[i]) < 27).length).toBeGreaterThan(100)
-    expect(built.stats.solid).toMatchObject({ thickness: 2.8, onBed: true })
+    // 1.13: built into the pipes' SubD, 1.65 strut radii thick, on the bed 0.65 strut radii below the floor (scaffold/
+    // plate.test).
+    expect(built.stats.solid).toMatchObject({ onBed: true, subd: true })
+    expect(built.stats.solid!.thickness).toBeCloseTo(2.31, 9)
     expect(built.stats.solid!.area).toBeCloseTo(Math.PI * 30 * 30, -2)
-    // The base lies on the bed a strut radius below the floor, where the pipes' undersides are.
-    expect(built.plate!.bed).toBeCloseTo(-1.4, 6)
+    expect(built.plate!.bed).toBeCloseTo(-0.91, 6)
     // Every face Solid leaves nothing for the cells.
     expect(() => buildScaffold({ ...SCAFFOLD_DEFAULTS, sizes: SIZES }, s.result!, s.model!, 30, new Uint8Array(s.result!.indices.length / 3).fill(1))).toThrow(/Every face is painted Solid/)
   }, 60_000)
@@ -103,21 +105,24 @@ describe('Solid faces (1.12)', () => {
     for (const x of [...solids, plate]) x.delete()
   }, 60_000)
 
-  it('fuses pipes and plate into one closed shell standing flat on the bed, at any thickness, crumbs left out', async () => {
+  it('fuses pipes and a plate it can’t build in into one closed shell standing flat on the bed, at any thickness, crumbs left out', async () => {
+    // 1.13: a whole floor is built into the pipes' SubD (scaffold/plate.test); the middle of one, 8 mm round, is too
+    // small for the pipe's blend, so it is fused on as 1.12 did.
     const { s, solidFaces } = await cupWithSolidFloor()
+    const R = s.result!, middle = solidFaces.map((x, f) => {
+      const c = [0, 1].map(k => (R.positions[3 * R.indices[3 * f] + k] + R.positions[3 * R.indices[3 * f + 1] + k] + R.positions[3 * R.indices[3 * f + 2] + k]) / 3)
+      return x && Math.hypot(c[0], c[1]) < 8 ? 1 : 0
+    })
     for (const solidThickness of [null, 1.2, 4]) {
-      const built = buildScaffold({ ...SCAFFOLD_DEFAULTS, sizes: SIZES, solidThickness }, s.result!, s.model!, 30, solidFaces)
+      const built = buildScaffold({ ...SCAFFOLD_DEFAULTS, sizes: SIZES, solidThickness }, R, s.model!, 30, middle)
+      expect(built.stats.solid).toMatchObject({ onBed: true, subd: false, why: 'their outline turns too tightly for the pipe’s blend', thickness: solidThickness ?? 2.8 })
       const f = await fuseScaffold(tubeMeshes(built.nets, 2).parts, built.plate!.pieces, built.plate!.bed, built.plate!.crumb)
-      // One piece: with the plate's top level with the ring's (matching the pipes), the pipes' folds left 9 crumbs
-      // over a thousandth of a mm³ as pieces of their own.
+      // One piece: the pipes' folds left crumbs over a thousandth of a mm³ as pieces of their own.
       expect(pieces(f.part)).toBe(1)
       expect(f.pieces).toBe(1)
       expect(f.floating).toBe(0)
-      // Flat on the bed at the plate's underside, its edge flush with the pipes' outsides (30 + 1.4 mm out).
+      // Flat on the bed at the plate's underside, where the pipes' undersides are.
       expect(lowest(f.part.positions)).toBeCloseTo(-1.4, 4)
-      let edge = 0
-      for (let i = 0; i < f.part.positions.length; i += 3) if (f.part.positions[i + 2] < -1.4 + 1e-3) edge = Math.max(edge, Math.hypot(f.part.positions[i], f.part.positions[i + 1]))
-      expect(edge).toBeGreaterThan(31.3)
     }
   }, 120_000)
 

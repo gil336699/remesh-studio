@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.13.0 2026-12-07
+
+- **Solid faces are built into the pipes' own smooth surface.** A flat plate of solid faces is now part of MultiPipe's SubD net: the net's faces on the plate's side of the ring of pipe round its edge come out, flat rings and a fill of triangles close the gap, and one subdivision smooths pipes and plate together, as at a joint. The ring rolls into the plate with no crease, and the struts grow out of it. Before, 1.12 fused a separate plate under the pipes, which met them at hard creases, with lens shapes at each strut's foot: up to 78° between neighbouring triangles on Gil's Vpenholder_2, where now the most is 37°.
+- **A base is cut flat a third of a pipe radius above the pipes' undersides** (0.35 radii: 0.5 mm on 3 mm pipes), so its edge is sharp and its foot wide. A model with a base is that much shorter than in 1.12.
+- **Match the pipes** puts the plate's top level with the top of the ring: 1.65 strut radii thick on the bed (2.5 mm on 3 mm pipes), 2 radii elsewhere. **Plate thickness** measures up from the bed for a base, and in from the pipes' outsides elsewhere. Thinner, the ring stands up round the plate as a rim; thicker, the plate rises inside the ring and the struts' feet sink into it. Turning Match the pipes off starts the slider at 1.65 radii.
+- **Where a plate can't be built in, it is fused on as in 1.12, and the status says why**, with what does build in: "flat solid faces with a ring of pipe all round them". It falls back when the solid faces aren't flat (a patch on a curved wall), are too small for the pipe's blend (16 mm across, in the middle of a floor of 6 mm cells), or when the ring's net opens unevenly round them.
+- Plates with holes build in too: a ring-shaped floor's inner ring of pipe rolls into it the same way.
+- Measured in the app (the production build, 7 December 2026), default pipes:
+  - The sample vase's floor (Flat area, 72 faces), Remesh's cells at 6 mm, Cells: a 1.0 mm plate built in, in 9.0 s, 7.6 s of it joining pipes and plate into one shell; one piece standing on the bed. Its STL is 2,814,574 triangles (141 MB), exported in 6.8 s. 1.12.0 took 11.4 s and made 2,602,928 triangles: the plate's filled middle is finer than 1.12's flat faces were.
+  - Gil's Vpenholder_2's floor (one CAD face), Stretched 6 mm across, 3× along Z, Aligned rows: Cells in 5.9 s (4.6 s joining), one piece, STL 1,722,470 triangles (86 MB) in 4.0 s; with the same clicks 1.12.0 took 6.7 s. Woven in 7.4 s (5.4 s), one piece, 1,620,014 triangles (81 MB).
+- The status says "Joining the pipes and the plate into one shell…" while that step runs. It still cuts the bed and joins Woven's two nets and any pipes that pass through each other.
+- Known limits: on very dense cells (6 mm cells with 2.8 mm pipes) the plate's blend touches the lowest pipes above it at a few struts' feet, in folds about a millimetre long (5 on the test cup). Woven's fibres, weaving up and down, leave faint streaks where they meet the plate. A plate much thicker than the pipes (5 mm on 3 mm pipes) shows small points where some struts meet it. STEP still isn't offered with solid faces.
+
 ## 1.12.0 2026-12-07
 
 - **Solid faces.** Paint faces with **Make solid** in the Edit tab (slate in the view; **Stop solid** unpaints them), and the Scaffold tab makes them a solid plate instead of cells, fused with the pipes into one closed shell: a solid base, a flat top, a patch for a label. Before, every face got cells, and a base had to be modelled and joined in CAD. Cells and Woven; Inside ignores them. Painting leaves the remesh as it is.

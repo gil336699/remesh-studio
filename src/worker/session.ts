@@ -199,7 +199,7 @@ export class Session {
       this.remember()
       this.solid = solid
       this.steps = [...this.steps, step]
-      return op === 'solid' ? `${faces(n)} will be a solid plate in the scaffold, fused with its pipes, instead of cells.` : `${faces(n)} will have cells again.`
+      return op === 'solid' ? `${faces(n)} will be a solid plate in the scaffold, built into its pipes, instead of cells.` : `${faces(n)} will have cells again.`
     }
     this.remember()
     const next = this.keep.slice()

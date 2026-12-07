@@ -6,8 +6,9 @@
 // MultiPipe itself is hippo-pipe's (worked out by running Rhino's, not Rhino's code), the engine Vessel Studio 3D uses
 // too, from its repository as a git submodule (vendor/hippo-pipe) pinned to a release; an update there comes here when
 // the pin is moved: `git -C vendor/hippo-pipe checkout <tag>`, then the tests, then commit the new pin.
-import { rhinoPipe, RHINO_PIPE, skinNet, stepFile, type CapType, type QuadNet, type RhinoPipe, type StepStats } from '../../vendor/hippo-pipe/src'
+import { multiPipeCage, polySubdivide, rhinoCurves, rhinoOptions, rhinoPipe, RHINO_PIPE, skinNet, stepFile, type CapType, type PolyNet, type QuadNet, type RhinoPipe, type StepStats } from '../../vendor/hippo-pipe/src'
 import type { Net } from './nets'
+import { plateCage, type PlateCage, type PlateSpec } from './plate'
 
 // ring: the rim rings' radius (Woven, 1.6), or the joints' when absent.
 export type PipeSizes = { node: number; strut: number; end: number; ring?: number }
@@ -315,8 +316,31 @@ export function netsTouch(given: Net, s: PipeSizes): { places: number; closest: 
   return { places: hits.length, closest: Number.isFinite(closest) ? closest : Infinity, at: hits }
 }
 
-/** The pipes' SubD nets, one for each system, named as PART_NAMES. reach: the largest cageReach of them. */
-export function pipeNets(given: Net, s: PipeSizes, options: PipeOptions = PIPE, angle?: number): { name: string; net: QuadNet }[] & { reach?: number; joined?: number; curves?: Net } {
+// The pipes' SubD nets, one for each system, named as PART_NAMES. ahead (1.13): subdivided this many times more than
+// the others (a net with a plate built in: once more), so skinned as many fewer. reach: the largest cageReach of them.
+// plate (1.13): how the solid faces' plate went into the cage, or why it couldn't (then the pipes are as without it).
+export type PipeNet = { name: string; net: QuadNet; ahead?: number }
+export type Nets = PipeNet[] & { reach?: number; joined?: number; curves?: Net; plate?: { dropped: number } | { fail: string } }
+
+/** The nets' quads, counted at the others' level. */
+export function netQuads(nets: PipeNet[]): number {
+  return nets.reduce((n, p) => n + p.net.quads.length / 4 / 4 ** (p.ahead ?? 0), 0)
+}
+
+// The system whose pipes run round the patch's outline: the one nearest most of its points that have a curve close by.
+function systemRound(net: Net, patch: PlateSpec['patch'], reach: number): number {
+  const votes = [0, 0], P = patch.positions
+  for (let v = 0; v < P.length; v += 3) {
+    let best = reach, sys = -1
+    for (let i = 0; i < net.x.length; i++) { const d = Math.hypot(net.x[i] - P[v], net.y[i] - P[v + 1], net.z[i] - P[v + 2]); if (d < best) { best = d; sys = net.sys[i] ? 1 : 0 } }
+    if (sys >= 0) votes[sys]++
+  }
+  return votes[1] > votes[0] ? 1 : 0
+}
+
+/** Each system's MultiPipe net round the curves, tidied. plate (1.13): solid faces to build into the cage of the pipes round
+ * their outline (scaffold/plate), so pipes and plate are one SubD. */
+export function pipeNets(given: Net, s: PipeSizes, options: PipeOptions = PIPE, angle?: number, plate?: PlateSpec): Nets {
   const tidy = tidyNet(given, s), wide = widenForks(tidy.net, angle), net = wide.net, joined = tidy.joined + wide.fixed
   const r = netRadii(net, s)
   const lists: number[][] = [[], []]
@@ -325,20 +349,43 @@ export function pipeNets(given: Net, s: PipeSizes, options: PipeOptions = PIPE, 
     lists[net.sys[a] ? 1 : 0].push(net.x[a], net.y[a], net.z[a], net.x[b], net.y[b], net.z[b], r[a], r[b])
   }
   const single = !lists[1].length || !lists[0].length
-  const nets: { name: string; net: QuadNet }[] & { reach?: number; joined?: number; curves?: Net } = lists.flatMap((l, t) => (l.length ? [{ name: single ? 'Scaffold' : PART_NAMES[t], net: rhinoPipe(Float64Array.from(l), options.rhino, options.cap).net }] : []))
-  nets.reach = Math.max(0, ...nets.map(p => cageReach(p.net, net, r)))
+  const round = !plate ? -1 : single ? (lists[0].length ? 0 : 1) : systemRound(net, plate.patch, 2 * plate.band)
+  let plated: Nets['plate'], own: Uint32Array | null = null
+  const nets: Nets = lists.flatMap((l, t) => {
+    if (!l.length) return []
+    const name = single ? 'Scaffold' : PART_NAMES[t]
+    if (t !== round) return [{ name, net: rhinoPipe(Float64Array.from(l), options.rhino, options.cap).net }]
+    // rhinoPipe's own steps, with the plate built into the net once subdivided, then subdivided again. The cage's pipes
+    // are four points round, and its rings turn from one strut to the next (as the joints set them), so an opening
+    // through its points steps between corners, up and down by most of a pipe radius (jagged teeth along the cup's
+    // floor); subdivided once, eight points round, it steps a quarter as far.
+    const curves = rhinoCurves(Float64Array.from(l), options.rhino), cage = multiPipeCage(curves, rhinoOptions(curves, options.rhino, options.cap)).net
+    const once = polySubdivide(cage), faces: number[][] = []
+    for (let q = 0; q < once.quads.length; q += 4) faces.push([once.quads[q], once.quads[q + 1], once.quads[q + 2], once.quads[q + 3]])
+    const poly: PolyNet = { positions: once.positions, faces }
+    let built: PlateCage | { fail: string }
+    try { built = plateCage(poly, plate!) } catch (e) { built = { fail: `building it failed (${e instanceof Error ? e.message : String(e)})` } }
+    plated = 'fail' in built ? { fail: built.fail } : { dropped: built.dropped }
+    if ('fail' in built) return [{ name, net: once }]
+    own = built.own
+    return [{ name, net: polySubdivide(built.net), ahead: 1 }]
+  })
+  // How far the pipes reach from their curves, on their own points: a plate's lie far from every curve.
+  const pipesOnly = (q: QuadNet) => { const P = new Float64Array(3 * own!.length); own!.forEach((v, i) => { for (let k = 0; k < 3; k++) P[3 * i + k] = q.positions[3 * v + k] }); return { ...q, positions: P } }
+  nets.reach = Math.max(0, ...nets.map((p, i) => cageReach(own && i === (single ? 0 : round) ? pipesOnly(p.net) : p.net, net, r)))
   nets.joined = joined
   nets.curves = net
+  if (plated) nets.plate = plated
   return nets
 }
 
 /** The smooth surface of each net, subdivided `levels` times, or fewer if that would pass `most` triangles, but always
  * at least once: the bare net's limit points look lumpy at the joints. */
-export function tubeMeshes(nets: { name: string; net: QuadNet }[], levels: number, most = MOST_TRIANGLES): { parts: TubePart[]; levels: number } {
-  const quads = nets.reduce((n, p) => n + p.net.quads.length / 4, 0)
+export function tubeMeshes(nets: PipeNet[], levels: number, most = MOST_TRIANGLES): { parts: TubePart[]; levels: number } {
+  const quads = netQuads(nets)
   let used = levels
   while (used > 1 && quads * 4 ** used * 2 > most) used--
-  return { parts: nets.map(p => { const m = skinNet(p.net, used); return { name: p.name, positions: m.positions, indices: m.indices } }), levels: used }
+  return { parts: nets.map(p => { const m = skinNet(p.net, Math.max(0, used - (p.ahead ?? 0))); return { name: p.name, positions: m.positions, indices: m.indices } }), levels: used }
 }
 
 // A STEP face is about 1.55 kB (measured: 92.2 MB for 61,612 faces); past this many faces CAD apps take minutes and

@@ -21,5 +21,8 @@ describe('Solid faces advice (1.12)', () => {
     expect(line).toBe(' Solid faces: a 1.2 mm plate of 28.1 cm², fused with the pipes into one shell in 12.6 s and cut flat on the bed.')
     expect(solidLine({ solid: { area: 640, thickness: 3, onBed: false } })).toBe(' Solid faces: a 3.0 mm plate of 6.4 cm², fused with the pipes into one shell.')
     expect(solidLine({})).toBe('')
+    // 1.13: built into the pipes' SubD, or fused on with the reason it couldn't be and what builds in.
+    expect(solidLine({ solid: { area: 3412, thickness: 2.475, onBed: true, ms: 1300, subd: true } })).toBe(' Solid faces: a 2.5 mm plate of 34.1 cm², built into the pipes’ smooth surface in 1.3 s and cut flat on the bed.')
+    expect(solidLine({ solid: { area: 640, thickness: 3, onBed: false, subd: false, why: 'they aren’t flat' } })).toBe(' Solid faces: a 3.0 mm plate of 6.4 cm², fused with the pipes into one shell. It couldn’t be built into the pipes’ smooth surface (they aren’t flat), so it meets them at a crease: flat solid faces with a ring of pipe all round them build in smoothly.')
   })
 })

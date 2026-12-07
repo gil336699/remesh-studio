@@ -15,12 +15,15 @@ export const ALL_SOLID = 'Every face is painted Solid, so none is left for the c
 
 /** Solid faces (1.12): what the plate is and how it joins the pipes, for the status after a build. Its area, not its
  * faces: the Edit tab counts the model's faces and the plate is made from the remesh's, so the counts differ. */
-export function solidLine(st: { solid?: { area: number; thickness: number; onBed: boolean; ms?: number } }): string {
+export function solidLine(st: { solid?: { area: number; thickness: number; onBed: boolean; ms?: number; subd?: boolean; why?: string } }): string {
   const p = st.solid
   if (!p) return ''
   const cm2 = (p.area / 100).toLocaleString('en-US', { maximumFractionDigits: p.area < 1000 ? 2 : 1 })
-  const took = p.ms ? ` in ${fmt(p.ms / 1000, 1)} s` : ''
-  return ` Solid faces: a ${fmt(p.thickness, 1)} mm plate of ${cm2} cm², fused with the pipes into one shell${took}${p.onBed ? ' and cut flat on the bed' : ''}.`
+  const took = p.ms ? ` in ${fmt(p.ms / 1000, 1)} s` : '', bed = p.onBed ? ' and cut flat on the bed' : ''
+  // 1.13: built into the pipes' SubD, or, where it can't be, fused on as 1.12 did, with the reason and the crease said.
+  if (p.subd) return ` Solid faces: a ${fmt(p.thickness, 1)} mm plate of ${cm2} cm², built into the pipes’ smooth surface${took}${bed}.`
+  const why = p.why ? ` (${p.why})` : ''
+  return ` Solid faces: a ${fmt(p.thickness, 1)} mm plate of ${cm2} cm², fused with the pipes into one shell${took}${bed}.${p.subd === false ? ` It couldn’t be built into the pipes’ smooth surface${why}, so it meets them at a crease: flat solid faces with a ring of pipe all round them build in smoothly.` : ''}`
 }
 
 /** How many pieces a build makes and whether they all stand on the bed, so a maker knows before slicing (1.6). Where

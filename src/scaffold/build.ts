@@ -5,13 +5,14 @@ import type { Stretch } from '../mesh/stretch'
 import { Inside, scatterSeeds } from './inside'
 import { alongHardEdges, hardEdgeGap, offsetRings, traceEdges } from './edges'
 import { cellsNet, graphNet, wovenNet, type Net } from './nets'
-import { netsTouch, pipeNets, type PipeSizes } from './tubes'
+import { netQuads, netsTouch, pipeNets, type Nets, type PipeSizes } from './tubes'
 import { voronoiGraph } from './voronoi'
 import { bedOf, checkOnly, printability, SEG, slopeOf, steepen, type SteepStats } from './steep'
 import { closestOnTriangle, FaceGrid, faceNormal } from '../mesh/quality'
 import { bedOfPlate, platePieces, subMesh, type Piece } from './solid'
+import { BELOW, FOOT, type PlateSpec } from './plate'
 import { selectionArea } from '../mesh/edit'
-import { limitPositions, type QuadNet } from '../../vendor/hippo-pipe/src'
+import { limitPositions } from '../../vendor/hippo-pipe/src'
 
 export type ScaffoldKind = 'cells' | 'woven' | 'inside'
 export type ScaffoldSettings = {
@@ -36,8 +37,9 @@ export type ScaffoldSettings = {
   // Bridges (1.10): a flat strut is left as it is where it can print as a bridge: between two joints held from below,
   // at most bridgeSpan mm long (0: no bridges), its highest point at most bridgeRise of the strut's thickness above its lowest.
   bridgeSpan: number; bridgeRise: number
-  // Solid faces (1.12), Cells and Woven: faces painted Solid in the Edit tab become a plate fused with the pipes, this
-  // thick in mm, or null to match the pipes (a strut thick, centred on the surface as they are). See scaffold/solid.
+  // Solid faces (1.12), Cells and Woven: faces painted Solid in the Edit tab become a plate, built into the pipes' SubD
+  // (1.13, scaffold/plate), this thick in mm from its outer face (a base's: the bed), or null to match the pipes: its
+  // inner face level with the tops of the ring of pipe round it. See scaffold/plate and scaffold/solid.
   solidThickness: number | null
 }
 export type OwnCells = { size: number; stretch: Stretch | null }
@@ -61,8 +63,9 @@ export const BRIDGE_RISE_RANGE: [number, number] = [0, 1.5]
 // don't fold too sharply. outside: Inside, points of the pipes' net that
 // lie outside the model's skin. reach: how far MultiPipe's net strays from the curves, in radii (about 1.5 when sound).
 // steep: Self-supporting's work (scaffold/steep), and least: the flattest counted strut as piped, degrees. solid (1.12):
-// the faces made solid, their area (mm²), the plate's thickness (mm) and whether it lies on the bed.
-export type ScaffoldStats = { nodes: number; struts: number; ends: number; crossings: number; dropped: number; touching?: number; closest?: number; thin?: number; capped?: number; wall?: number; pieces?: number[]; floating?: number; outside?: number; reach?: number; steep?: SteepStats; solid?: { faces: number; area: number; thickness: number; onBed: boolean; ms?: number } }
+// the faces made solid, their area (mm²), the plate's thickness (mm) and whether it lies on the bed; subd (1.13): built
+// into the pipes' SubD, or else fused with them as in 1.12, and why.
+export type ScaffoldStats = { nodes: number; struts: number; ends: number; crossings: number; dropped: number; touching?: number; closest?: number; thin?: number; capped?: number; wall?: number; pieces?: number[]; floating?: number; outside?: number; reach?: number; steep?: SteepStats; solid?: { faces: number; area: number; thickness: number; onBed: boolean; ms?: number; subd?: boolean; why?: string } }
 
 // MultiPipe's quads for each curve segment, measured: about 22 on cells, 23 on weaves, 45 on Inside's 4- to 8-way nodes.
 const QUADS_PER_SEGMENT = { cells: 22, woven: 23, inside: 45 }
@@ -114,13 +117,15 @@ export function scaffoldNet(s: ScaffoldSettings, surface: Mesh, solid: Mesh, sha
   return { net, stats: { ...netCounts(net), crossings: 0, dropped } }
 }
 
-// nets: each system's MultiPipe net, and the curves they were built round, once tidied.
-// plate (1.12): the solid faces' plate, as closed pieces to fuse with the pipes, the bed to cut them flat at, and the
-// largest crumb the union may leave, mm³ (scaffold/fuse).
-export type Built = { nets: { name: string; net: QuadNet }[] & { curves?: Net }; stats: ScaffoldStats; ms: number; plate?: { pieces: Piece[]; bed: number | null; crumb: number } }
+// nets: each system's MultiPipe net, and the curves they were built round, once tidied (1.13: with the solid faces'
+// plate built into one, when it could be).
+// plate (1.12): the solid faces' plate, as closed pieces to fuse with the pipes (none when it is in the nets), the bed
+// to cut them flat at, and the largest crumb the union may leave, mm³ (scaffold/fuse).
+export type Built = { nets: Nets; stats: ScaffoldStats; ms: number; plate?: { pieces: Piece[]; bed: number | null; crumb: number } }
 
 /** The scaffold: its curves and MultiPipe's nets round them. solidFaces (1.12): which of surface's faces are solid, so
- * Cells and Woven are made from the others and the solid ones become a plate (fused with the pipes afterwards). */
+ * Cells and Woven are made from the others and the solid ones become a plate (1.13: built into the pipes' SubD where it
+ * can be, else fused with them afterwards). */
 export function buildScaffold(s: ScaffoldSettings, whole: Mesh, solid: Mesh, sharpAngle: number | null, solidFaces: Uint8Array | null = null): Built {
   const t0 = performance.now()
   const solidCount = s.kind !== 'inside' && solidFaces ? solidFaces.reduce((a, b) => a + b, 0) : 0
@@ -136,17 +141,36 @@ export function buildScaffold(s: ScaffoldSettings, whole: Mesh, solid: Mesh, sha
   if (!net.edges.length) throw new Error(s.kind === 'inside' ? 'No struts fit inside the model, clear of its skin. Use fewer cells or a smaller edge clearance.' : 'The mesh has no edges to build pipes round.')
   const guess = estimateQuads(s.kind, net.edges.length / 2)
   if (guess > MAX_QUADS) throw new Error(tooBig(s, guess, surface))
-  const nets = pipeNets(net, s.sizes, undefined, stats.steep ? s.leastAngle : undefined)
-  const quads = nets.reduce((n, p) => n + p.net.quads.length / 4, 0)
+  // Solid faces (1.13): the plate's two faces in the pipes' cage. Its outer face is the bed under a base (cut FOOT pipe
+  // radii above the pipes' undersides, its cage BELOW under the surface), else level with the pipes' outsides; its
+  // inner face as thick inward from there, matching the pipes level with the ring's tops.
+  const r = s.sizes.strut
+  let spec: PlateSpec | undefined, patch: Mesh | undefined, onBed = false, face = r, thickness = 0
+  if (solidCount) {
+    patch = subMesh(whole, f => !!solidFaces![f])
+    onBed = bedOfPlate(patch, whole, r) !== null
+    face = onBed ? (1 - FOOT) * r : r
+    thickness = s.solidThickness ?? face + r
+    spec = { patch, r, band: Math.max(s.sizes.node, s.sizes.strut, s.sizes.ring ?? 0), inner: face - thickness, outer: onBed ? BELOW * r : r }
+  }
+  const nets = pipeNets(net, s.sizes, undefined, stats.steep ? s.leastAngle : undefined, spec)
+  const quads = netQuads(nets)
   if (quads > MAX_QUADS) throw new Error(tooBig(s, quads, surface))
   stats.reach = nets.reach
   let plate: Built['plate']
-  if (solidCount) {
-    // The plate's outer face where the pipes' outsides are, a strut radius out; matching the pipes, a strut thick.
-    const patch = subMesh(whole, f => !!solidFaces![f]), r = s.sizes.strut, thickness = s.solidThickness ?? 2 * r
-    const bed = bedOfPlate(patch, whole, r)
-    plate = { pieces: platePieces(patch, r, thickness, r), bed, crumb: r ** 3 }
-    stats.solid = { faces: solidCount, area: selectionArea(whole, solidFaces!), thickness, onBed: bed !== null }
+  if (patch) {
+    const area = selectionArea(whole, solidFaces!)
+    if (nets.plate && !('fail' in nets.plate)) {
+      // In the SubD: the pipes' one net, cut flat at the bed under a base (scaffold/fuse).
+      plate = { pieces: [], bed: onBed ? bedOfPlate(patch, whole, face) : null, crumb: r ** 3 }
+      stats.solid = { faces: solidCount, area, thickness, onBed, subd: true }
+    } else {
+      // Not in the SubD (scaffold/plate says why): 1.12's plate, fused with the pipes, its outer face where the pipes'
+      // outsides are, a strut radius out; matching the pipes, a strut thick.
+      const t = s.solidThickness ?? 2 * r, bed = bedOfPlate(patch, whole, r)
+      plate = { pieces: platePieces(patch, r, t, r), bed, crumb: r ** 3 }
+      stats.solid = { faces: solidCount, area, thickness: t, onBed: bed !== null, subd: false, why: nets.plate && 'fail' in nets.plate ? nets.plate.fail : 'no pipe runs round their outline' }
+    }
   }
   // The counts of the curves as piped, once tidied.
   if (nets.curves) { Object.assign(stats, netCounts(nets.curves)); Object.assign(stats, piecesOf(nets.curves)) }

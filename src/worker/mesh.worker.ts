@@ -17,7 +17,7 @@ import type { Edited, Remeshed, Reply, Request, ViewMesh } from './messages'
 import { Session, type RemeshOutcome, type Remesher } from './session'
 import type { RemeshResult } from '../mesh/remesh'
 import { buildScaffold, type Built } from '../scaffold/build'
-import { MAX_STEP_FACES, STEP_FACE_BYTES, tubeMeshes, tubeStep, type TubePart } from '../scaffold/tubes'
+import { MAX_STEP_FACES, netQuads, STEP_FACE_BYTES, tubeMeshes, tubeStep, type TubePart } from '../scaffold/tubes'
 import { solidOn } from '../scaffold/solid'
 import { fuseScaffold } from '../scaffold/fuse'
 
@@ -207,7 +207,7 @@ self.onmessage = async (event: MessageEvent<Request>) => {
       // Solid faces (1.12), painted on the model: on the surface the cells come from, the model face nearest each.
       const solidFaces = req.settings.kind !== 'inside' && session.solid.some(x => x) ? solidOn(session.model, session.solid, surface) : null
       const built = buildScaffold(req.settings, surface, session.model, req.sharpAngle, solidFaces)
-      const quads = built.nets.reduce((n, p) => n + p.net.quads.length / 4, 0)
+      const quads = netQuads(built.nets)
       // The fuse is part of the wait, so the time said includes it (a cup's floor: 0.2 s of curves, 12 s of fusing).
       const tubes = tubeMeshes(built.nets, 2, VIEW_TRIANGLES).parts
       if (built.plate) post({ type: 'progress', id: req.id, pass: 0, passes: 0, fusing: true })
@@ -220,7 +220,7 @@ self.onmessage = async (event: MessageEvent<Request>) => {
       if (!scaffold) throw new Error('Build the scaffold first.')
       const name = `${req.name.replace(/\.(stl|obj|step|stp)$/i, '')} scaffold`
       if (req.format === 'scaffold-step') {
-        if (scaffold.plate) throw new Error('STEP can’t hold solid faces fused with the pipes yet: export STL or OBJ, which do.')
+        if (scaffold.plate) throw new Error('STEP can’t hold the solid faces’ plate yet: export STL or OBJ, which do.')
         const faces = scaffold.nets.reduce((n, p) => n + p.net.quads.length / 4, 0)
         if (faces > MAX_STEP_FACES) throw new Error(`The STEP would be ${faces.toLocaleString('en-US')} NURBS faces, about ${Math.round(faces * STEP_FACE_BYTES / 1e6)} MB, more than CAD apps open in reasonable time (${MAX_STEP_FACES.toLocaleString('en-US')} at most). Use larger cells, or export STL.`)
         const { chunks, stats } = tubeStep(scaffold.nets, name)
@@ -228,7 +228,7 @@ self.onmessage = async (event: MessageEvent<Request>) => {
       } else {
         const tubes = tubeMeshes(scaffold.nets, req.levels ?? 2), levels = tubes.levels, parts = (await withPlate(scaffold, tubes.parts)).parts
         const triangles = parts.reduce((n, p) => n + p.indices.length / 3, 0)
-        const note = `${triangles.toLocaleString('en-US')} triangles, subdivided ${levels === 1 ? 'once' : `${levels} times`}${scaffold.plate ? ', fused with the solid faces into one shell' : ''}`
+        const note = `${triangles.toLocaleString('en-US')} triangles, subdivided ${levels === 1 ? 'once' : `${levels} times`}${scaffold.plate ? ', one shell with the solid faces’ plate' : ''}`
         if (req.format === 'scaffold-stl') { const data = exportStl(joined(parts), name); post({ type: 'exported', id: req.id, data, filename: `${name}.stl`, note }, [data]) }
         else post({ type: 'exported', id: req.id, data: partsObj(parts, req.version), filename: `${name}.obj`, note })
       }

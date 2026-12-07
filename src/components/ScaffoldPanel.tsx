@@ -6,6 +6,7 @@ import type { RowRule } from '../mesh/aligned'
 import { STRETCH_RANGE, TURNS_TOWARD, type Axis, type Stretch } from '../mesh/stretch'
 import { MAX_STEP_FACES, tubeSizes, type PipeSizes } from '../scaffold/tubes'
 import { SOLID_THICKNESS_RANGE } from '../scaffold/solid'
+import { FOOT } from '../scaffold/plate'
 import type { Scaffolded } from '../worker/messages'
 import { ALL_SOLID, piecesLine, solidLine, steepLine, wovenAdvice } from './advice'
 
@@ -35,7 +36,7 @@ export function ScaffoldPanel({ s, set, scale, sizeRange, remeshSize, closed, ri
   // The remesh the Cells come from, if in Aligned rows and Aligned rows are still on (1.10): the rule its rows were laid
   // to, or null for none.
   rows?: { rule: RowRule | null } | null
-  // Faces painted Solid in the Edit tab (1.12), which become a plate fused with the pipes.
+  // Faces painted Solid in the Edit tab (1.12), which become a plate built into the pipes (1.13).
   solidFaces?: number
   // Every face is Solid: nothing left for the cells (Inside ignores solid faces).
   solidAll?: boolean
@@ -126,13 +127,13 @@ export function ScaffoldPanel({ s, set, scale, sizeRange, remeshSize, closed, ri
       {s.kind === 'inside'
         ? <p className="hint">Inside fills the model with a lattice, so the {fmt(solidFaces)} faces painted Solid aren’t used. Choose Cells or Woven for a solid plate.</p>
         : <>
-          <p className="hint">{fmt(solidFaces)} {solidFaces === 1 ? 'face' : 'faces'} painted Solid in the Edit tab become a plate instead of cells, fused with the pipes into one closed shell. Its outer face is flush with the pipes’ outsides and it reaches past its edge as far, so a base stands flat with a sharp bed edge.</p>
-          <label className="switch-row" data-tip={`The plate as thick as the struts (${fmt(2 * s.sizes.strut, 1)} mm), centred on the surface as the pipes are, so it lies level with the ring of pipe round its edge.`}>
+          <p className="hint">{fmt(solidFaces)} {solidFaces === 1 ? 'face' : 'faces'} painted Solid in the Edit tab become a plate instead of cells. It is built into the pipes’ own smooth surface, so the ring of pipe round its edge rolls into it with no crease, as pipes do at a joint. A base is cut flat on the bed, a third of a pipe’s radius above the pipes’ undersides, so its edge is sharp.</p>
+          <label className="switch-row" data-tip={`The plate’s top level with the top of the ring of pipe round its edge: ${fmt((2 - FOOT) * s.sizes.strut, 1)} mm thick on the bed, ${fmt(2 * s.sizes.strut, 1)} mm elsewhere.`}>
             <span>Match the pipes</span>
-            <input type="checkbox" checked={s.solidThickness === null} disabled={busy} onChange={e => set({ solidThickness: e.target.checked ? null : Math.round(20 * Math.max(SOLID_THICKNESS_RANGE[0], 2 * s.sizes.strut)) / 20 })} />
+            <input type="checkbox" checked={s.solidThickness === null} disabled={busy} onChange={e => set({ solidThickness: e.target.checked ? null : Math.round(20 * Math.max(SOLID_THICKNESS_RANGE[0], (2 - FOOT) * s.sizes.strut)) / 20 })} />
           </label>
           {s.solidThickness !== null && <Slider label="Plate thickness" value={s.solidThickness} min={SOLID_THICKNESS_RANGE[0]} max={Math.min(SOLID_THICKNESS_RANGE[1], Math.max(10 * s.sizes.strut, 6, s.solidThickness))} step={0.1} digits={1} unit="mm" disabled={busy}
-            tip="How thick the plate is, inward from its outer face (flush with the pipes’ outsides). Thinner than the struts, the ring of pipe round its edge stands on it; thicker, the pipes sink into it. For a base, a few layers more than your bottom shell keeps it flat." onChange={solidThickness => set({ solidThickness })} />}
+            tip="How thick the plate is, in from its outer face: up from the bed for a base, in from the pipes’ outsides elsewhere. Thinner than Match the pipes, the ring of pipe round its edge stands up round it as a rim; thicker, the plate rises inside the ring and the struts’ feet sink into it. For a base, a few layers more than your bottom shell keeps it flat." onChange={solidThickness => set({ solidThickness })} />}
         </>}
     </section>}
     <section>
@@ -157,7 +158,7 @@ export function ScaffoldPanel({ s, set, scale, sizeRange, remeshSize, closed, ri
         {fmt(built.stats.nodes)} joints, {fmt(built.stats.struts)} struts{built.stats.ends ? `, ${fmt(built.stats.ends)} open ends` : ''}{built.stats.crossings ? `, ${fmt(built.stats.crossings)} crossings` : ''}, built in {fmt(built.ms / 1000, 1)} s.
         {wovenAdvice(built.stats)}{steepLine(built.stats, s.leastAngle, { aligned: !!rows && s.cellsFrom === 'remesh', shown: !stale })}{solidLine(built.stats)}{piecesLine(built.stats, s.kind === 'woven')}
         {built.stats.outside ? ` ${fmt(built.stats.outside)} points of the pipes lie outside the skin: a larger Edge clearance keeps them in.` : ''}
-        {sizes && !stale ? ` Files: STL about ${mb(sizes.stl)}${sizes.stlLevels === 1 ? ' (smoothed once)' : ''}${sizes.stl > 50e6 ? ', large: slicers can be slow to open it, and larger cells make a smaller file' : ''}; ${built.stats.solid ? 'no STEP: it can’t hold the solid faces fused with the pipes yet' : built.quads > MAX_STEP_FACES ? `no STEP: it would be about ${mb(sizes.step)}, too large for CAD apps` : `STEP about ${mb(sizes.step)}`}. Export from the bottom bar or the Export tab.` : ''}</p>}
+        {sizes && !stale ? ` Files: STL about ${mb(sizes.stl)}${sizes.stlLevels === 1 ? ' (smoothed once)' : ''}${sizes.stl > 50e6 ? ', large: slicers can be slow to open it, and larger cells make a smaller file' : ''}; ${built.stats.solid ? 'no STEP: it can’t hold the solid faces’ plate yet' : built.quads > MAX_STEP_FACES ? `no STEP: it would be about ${mb(sizes.step)}, too large for CAD apps` : `STEP about ${mb(sizes.step)}`}. Export from the bottom bar or the Export tab.` : ''}</p>}
     </section>
   </>
 }

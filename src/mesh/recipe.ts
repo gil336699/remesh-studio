@@ -9,6 +9,7 @@ import { REACH_RANGE, type RimPick } from './rimfield'
 import { STRETCH_RANGE, type Stretch } from './stretch'
 import { BRIDGE_RISE_RANGE, BRIDGE_SPAN_RANGE, LEAST_ANGLE_RANGE, SCAFFOLD_DEFAULTS, type ScaffoldKind, type ScaffoldSettings } from '../scaffold/build'
 import type { PipeSizes } from '../scaffold/tubes'
+import { SOLID_THICKNESS_RANGE } from '../scaffold/solid'
 
 export const RECIPE_SCHEMA = 'remesh-studio.recipe'
 export const RECIPE_VERSION = 1
@@ -27,7 +28,7 @@ export type Unit = keyof typeof UNITS
 export type Step =
   | { type: 'units'; unit: Unit }
   | { type: 'openTop' }
-  | { type: 'delete' | 'keep' | 'unkeep' | 'finer' | 'coarser' | 'resetSize'; picks: Pick[] }
+  | { type: 'delete' | 'keep' | 'unkeep' | 'finer' | 'coarser' | 'resetSize' | 'solid' | 'unsolid'; picks: Pick[] }
   | { type: 'remesh'; settings: RemeshSettings }
 
 export type Source = { name: string; kind: 'stl' | 'obj' | 'step' | 'sample'; bytes: number; hash: string; units: 'mm' }
@@ -89,6 +90,8 @@ function readScaffold(t: Record<string, unknown>): RecipeScaffold {
     // Bridges (1.10): a recipe from before with Self-supporting saved arched every flat strut, so it gets none, and builds
     // as it did (but for the Y forks, now placed for the angle); its own Least angle as saved.
     bridgeSpan: num(t.bridgeSpan, BRIDGE_SPAN_RANGE[0], BRIDGE_SPAN_RANGE[1], 'selfSupport' in t && !('bridgeSpan' in t) ? 0 : d.bridgeSpan), bridgeRise: num(t.bridgeRise, BRIDGE_RISE_RANGE[0], BRIDGE_RISE_RANGE[1], d.bridgeRise),
+    // Solid faces (1.12): a thickness in range, or matching the pipes (null), as recipes from before have no solid faces.
+    solidThickness: isNum(t.solidThickness) && t.solidThickness >= SOLID_THICKNESS_RANGE[0] && t.solidThickness <= SOLID_THICKNESS_RANGE[1] ? t.solidThickness : null,
   }
 }
 
@@ -153,7 +156,7 @@ function readStep(x: unknown, n: number): Step {
     }
     return { type: 'remesh', settings }
   }
-  if (s.type === 'delete' || s.type === 'keep' || s.type === 'unkeep' || s.type === 'finer' || s.type === 'coarser' || s.type === 'resetSize') {
+  if (s.type === 'delete' || s.type === 'keep' || s.type === 'unkeep' || s.type === 'finer' || s.type === 'coarser' || s.type === 'resetSize' || s.type === 'solid' || s.type === 'unsolid') {
     if (!Array.isArray(s.picks) || !s.picks.length) throw bad('has no faces picked')
     return { type: s.type, picks: s.picks.map(p => readPick(p, bad)) }
   }
@@ -192,7 +195,7 @@ export function stepName(s: Step): string {
     if (st) return `Remesh stretched ${st.ratio}× along ${st.axis.toUpperCase()}${st.angle ? ` turned ${st.angle}°` : ''}, ${mm(s.settings.size)} across${rows}`
     return `Remesh at ${mm(s.settings.size)}${rows}`
   }
-  const what = s.type === 'delete' ? 'Delete' : s.type === 'keep' ? 'Keep as it is' : s.type === 'unkeep' ? 'Stop keeping' : s.type === 'finer' ? 'Finer' : s.type === 'coarser' ? 'Coarser' : 'Reset size'
+  const what = s.type === 'delete' ? 'Delete' : s.type === 'keep' ? 'Keep as it is' : s.type === 'unkeep' ? 'Stop keeping' : s.type === 'finer' ? 'Finer' : s.type === 'coarser' ? 'Coarser' : s.type === 'resetSize' ? 'Reset size' : s.type === 'solid' ? 'Make solid' : 'Stop solid'
   const how = [...new Set(s.picks.map(p => p.op === 'brush' ? 'brush' : p.op === 'flat' ? 'flat area' : p.op === 'cad' ? 'CAD face' : p.op === 'flagged' ? 'flagged' : null).filter(Boolean))]
   return how.length ? `${what} (${how.join(', ')})` : what
 }

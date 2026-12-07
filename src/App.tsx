@@ -13,7 +13,7 @@ import { TabPanel, Tabs } from './components/Tabs'
 import { TooltipLayer } from './components/Tooltip'
 import { frameOf } from './components/frame'
 import { CompareLayer, type Pick, Viewport, type ViewMode } from './components/Viewport'
-import { piecesLine, steepLine, wovenAdvice } from './components/advice'
+import { ALL_SOLID, piecesLine, solidLine, steepLine, wovenAdvice } from './components/advice'
 import { ScaffoldPanel } from './components/ScaffoldPanel'
 import { fitSizes, SCAFFOLD_DEFAULTS, type ScaffoldSettings } from './scaffold/build'
 import { MAX_STEP_FACES, tubeSizes } from './scaffold/tubes'
@@ -41,13 +41,15 @@ const RIMS_GONE = 'None of the rims or sharp edges picked for Finer at rims is o
 const QUICK_START_KEY = 'remesh-studio:quick-start-dismissed'
 const GROWTH_SLOW = 30_000
 const SLIDER_STEPS = 400
+// Solid faces (1.12) are fused into a triangle shell, which STEP's smooth NURBS pipes can't hold.
+const STEP_PLATE_TIP = 'STEP can’t hold solid faces fused with the pipes yet: export STL or OBJ, which do.'
 // A binary STL is 84 bytes plus 50 per triangle.
 const stlBytes = (triangles: number) => 84 + 50 * triangles
 const megabytes = (b: number) => (b < 1e5 ? `${fmt(b / 1e3, 0)}\u00a0KB` : `${fmt(b / 1e6, b < 1e7 ? 1 : 0)}\u00a0MB`)
 type Tab = 'edit' | 'remesh' | 'scaffold' | 'send'
 type Side = 'mesh' | 'growth'
 type Tool = 'orbit' | 'brush' | 'flat' | 'cad'
-type Busy = null | { kind: 'open' | 'remesh' | 'export' | 'edit' | 'run' | 'scaffold'; pass?: number; passes?: number; step?: number; steps?: number; retrying?: boolean }
+type Busy = null | { kind: 'open' | 'remesh' | 'export' | 'edit' | 'run' | 'scaffold'; pass?: number; passes?: number; step?: number; steps?: number; retrying?: boolean; fusing?: boolean }
 type Model = { name: string; report: CleanReport; measure: Measure; view: ViewMesh; original: Mesh; opened: Mesh; wall: Wall; source: Source; cadFaces: number; bodies: number; unit: Unit }
 // shape: how the remesh sized its triangles, for the Export tab's Growth Studio notes.
 type Result = { measure: Measure; view: ViewMesh; result: Mesh; ms: number; check: Remeshed['check']; size: number; shape: 'even' | 'graded' | 'stretched'; settings: Settings }
@@ -125,6 +127,8 @@ export default function App() {
   const [keep, setKeep] = useState<Uint8Array>(new Uint8Array(0))
   // Each face's painted size level, for a Graded remesh (see Session.sizes).
   const [sizes, setSizes] = useState<Int8Array>(new Int8Array(0))
+  // Solid faces (1.12): 1 where the scaffold makes a plate instead of cells.
+  const [solid, setSolid] = useState<Uint8Array>(new Uint8Array(0))
   // The Graded and Stretched settings last used, so switching to Even and back keeps them. minSize 0: a third of the size.
   const [gradedDraft, setGradedDraft] = useState<Graded>({ minSize: 0, error: 0.05 })
   // Finer at rims as last set, so turning it off and on keeps the picks; the line pointed at in its list; and whether
@@ -213,6 +217,7 @@ export default function App() {
     if (!r.measure.closed) setScaffold(s => (s.kind === 'inside' ? { ...s, kind: 'cells' } : s))
     setKeep(new Uint8Array(r.measure.triangles))
     setSizes(new Int8Array(r.measure.triangles))
+    setSolid(new Uint8Array(r.measure.triangles))
     // Finer at rims' picks belong to the model they were picked on.
     setGradedDraft(g => ({ ...g, minSize: 0, rims: null })); setRimDraft(null); setHoverLine(null); setAllLines(false)
     setSelection({ faces: new Uint8Array(r.measure.triangles), count: 0, area: 0 })
@@ -302,7 +307,7 @@ export default function App() {
     setBusy(null)
     const flagged: number[] = []
     result?.view.flags.forEach((f, i) => { if (f === 2) flagged.push(i) })
-    if (model) await ask({ type: 'restore', unit: model.unit, opened: model.opened, original: model.original, result: result?.result ?? null, flagged, keep, sizes, resultSettings: result?.settings ?? null, steps, source: model.source, gap: GAP_DEFAULT, sharpAngle: settings.sharpAngle, size: result?.size ?? 0 })
+    if (model) await ask({ type: 'restore', unit: model.unit, opened: model.opened, original: model.original, result: result?.result ?? null, flagged, keep, sizes, solid, resultSettings: result?.settings ?? null, steps, source: model.source, gap: GAP_DEFAULT, sharpAngle: settings.sharpAngle, size: result?.size ?? 0 })
     setHistory({ undo: false, redo: false })
     setSelection(s => ({ faces: new Uint8Array(s.faces.length), count: 0, area: 0 }))
     setStatus('Stopped. The mesh is as it was; undo starts again from here.')
@@ -325,7 +330,7 @@ export default function App() {
     const same = recipe.source && recipe.source.hash === model.source.hash
     try {
       const r = await ask<Ran>({ type: 'run', recipe, from }, [], p => p.type === 'progress' && setBusy({ kind: 'run', pass: p.pass, passes: p.passes, step: p.step, steps: p.steps }))
-      onEdited(r.edited)
+      onEdited(r.edited, false)
       if (r.remeshed) onRemeshed(r.remeshed)
       // The controls show the settings of the recipe's last remesh, so the next Remesh repeats it.
       const last = [...r.edited.steps].reverse().find(x => x.type === 'remesh')
@@ -358,7 +363,8 @@ export default function App() {
     } catch (e) { setStatus((e as Error).message) }
   }
 
-  const onEdited = (r: Edited) => {
+  // keepResult: an edit the remesh doesn't depend on (solid faces), so the remesh shown stays.
+  const onEdited = (r: Edited, keepResult = r.resultKept) => {
     setModel(m => (m ? { ...m, measure: r.measure, view: r.view, original: r.original, wall: r.wall, unit: r.unit, opened: r.opened, report: r.report ?? m.report } : m))
     // After a change of scale (units, or undo and redo across one) a size outside the new range starts again.
     const [lo, hi] = sizeRange(r.measure)
@@ -367,10 +373,10 @@ export default function App() {
     setSteps(r.steps)
     setKeep(r.keep)
     setSizes(r.sizes)
+    setSolid(r.solid)
     setSelection({ faces: r.selection, count: r.selection.reduce((a, b) => a + b, 0), area: 0 })
     setHistory({ undo: r.canUndo, redo: r.canRedo })
-    setResult(null)
-    setCompare(false)
+    if (!keepResult) { setResult(null); setCompare(false) }
     setUnsaved(true)
     setStatus(r.message)
     if (section.on) void refreshSection(section.at)
@@ -388,7 +394,7 @@ export default function App() {
     finally { setBusy(null) }
   }
 
-  const edit = async (op: 'delete' | 'keep' | 'unkeep' | 'openTop' | 'finer' | 'coarser' | 'resetSize' | 'undo' | 'redo') => {
+  const edit = async (op: 'delete' | 'keep' | 'unkeep' | 'openTop' | 'finer' | 'coarser' | 'resetSize' | 'solid' | 'unsolid' | 'undo' | 'redo') => {
     if (!model || busy) return
     setBusy({ kind: 'edit' })
     try { onEdited(await ask<Edited>(op === 'undo' || op === 'redo' ? { type: op } : { type: 'edit', op })) }
@@ -479,10 +485,15 @@ export default function App() {
     return result ? result.size : model.measure.radius / 10
   }
   const scaffoldScale = cellSize(scaffold.kind)
+  // The solid faces, as a key: painting them changes the scaffold to build.
+  const solidCount = useMemo(() => solid.reduce((a, b) => a + b, 0), [solid])
+  // Every face Solid leaves the cells nothing to be made from (1.12): Build scaffold says so instead of failing.
+  const allSolid = !!model && scaffold.kind !== 'inside' && solidCount > 0 && solidCount === solid.length
+  const solidKey = useMemo(() => { let h = 2166136261; solid.forEach((x, f) => { if (x) h = Math.imul(h ^ f, 16777619) }); return `${solidCount}:${h >>> 0}` }, [solid, solidCount])
   // Until the user sets a thickness, the pipes are fitted to the cells' size as it is now, so the sliders always show
   // what a build makes (they used to be fitted on the first build only, and drifted from what was shown).
   const fitted: ScaffoldSettings = sizesOwn ? scaffold : { ...scaffold, sizes: fitSizes(scaffold.kind, scaffoldScale) }
-  const scaffoldKey = JSON.stringify(fitted) + (scaffold.kind !== 'inside' ? `|${cellAngle}` : '')
+  const scaffoldKey = JSON.stringify(fitted) + (scaffold.kind !== 'inside' ? `|${cellAngle}|${solidKey}` : '')
     + (scaffold.kind !== 'inside' && scaffold.cellsFrom === 'own' ? `|${settings.sharpAngle}|${settings.keepSharp}|${settings.keepRims}|${settings.cadBorders}` : '')
   // Inside, and cells of their own, are made from the model as edited; the rest from the mesh shown.
   const ownCells = scaffold.kind !== 'inside' && scaffold.cellsFrom === 'own'
@@ -494,6 +505,8 @@ export default function App() {
   const flagged = useMemo(() => (flaggedAt?.length ? Float32Array.from(flaggedAt) : null), [flaggedAt])
   // STEP has a size limit: past it, the export is offered greyed out, saying why.
   const stepTooBig = !!scaffoldBuilt && scaffoldBuilt.quads > MAX_STEP_FACES
+  // Solid faces (1.12) are fused with the pipes as triangles, which STEP's NURBS export can't carry.
+  const stepHasPlate = !!scaffoldBuilt?.stats.solid
   const stepTooBigTip = scaffoldBuilt ? `Too large for STEP: about ${fmt(Math.round(tubeSizes(scaffoldBuilt.quads).step / 1e6))} MB and ${fmt(scaffoldBuilt.quads)} faces, more than CAD apps open in reasonable time (${fmt(MAX_STEP_FACES)} at most). Export STL, or use larger cells.` : ''
   // Fit to the cells: the thicknesses follow the cells again, from here on, until the user sets one.
   const fitScaffold = () => {
@@ -509,20 +522,21 @@ export default function App() {
   }
   const buildScaffold = async () => {
     if (!model || busy) return
+    if (allSolid) { setStatus(ALL_SOLID); return }
     setBusy({ kind: 'scaffold' })
     setStatus('Building the scaffold…')
     const asked = fitted
     try {
       const cellRemesh = ownCells ? { sharpAngle: settings.sharpAngle, keepSharp: settings.keepSharp, keepRims: settings.keepRims, cadBorders: settings.cadBorders, graded: null, size: scaffold.own.size, stretch: scaffold.own.stretch } : null
       const r = await ask<Scaffolded>({ type: 'scaffold', settings: asked, of: result ? 'result' : 'model', sharpAngle: cellAngle, cellRemesh }, [],
-        p => p.type === 'progress' && setBusy({ kind: 'scaffold', pass: p.pass, passes: p.passes }))
+        p => p.type === 'progress' && setBusy({ kind: 'scaffold', pass: p.pass, passes: p.passes, fusing: p.fusing }))
       setScaffoldBuilt(r)
       setScaffoldFits(null)
       // On a phone the panel sits below the view: bring the view, with the pipes, back into sight.
       if (window.matchMedia('(max-width: 899px)').matches) document.querySelector('main canvas')?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' })
       setBuiltFor({ key: scaffoldKey, mesh: scaffoldFrom })
       const warn = r.stats.touching || (r.stats.closest !== undefined && r.stats.closest < 0.3) ? wovenAdvice(r.stats) : r.stats.outside ? ` ${fmt(r.stats.outside)} points of the pipes lie outside the skin: a larger Edge clearance keeps them in.` : ''
-      setStatus(`Scaffold built: ${fmt(r.stats.struts)} struts round ${fmt(r.stats.nodes)} joints, in ${fmt(r.ms / 1000, 1)} s.${r.source === 'own' ? ` Its cells come from their own remesh of ${fmt(r.cellTriangles)} triangles; the remesh you export is as it was.` : ''}${warn}${steepLine(r.stats, asked.leastAngle, { aligned: !!result?.settings.aligned && !ownCells, reshape: asked.reshape })}${piecesLine(r.stats, asked.kind === 'woven')}`)
+      setStatus(`Scaffold built: ${fmt(r.stats.struts)} struts round ${fmt(r.stats.nodes)} joints, in ${fmt(r.ms / 1000, 1)} s.${r.source === 'own' ? ` Its cells come from their own remesh of ${fmt(r.cellTriangles)} triangles; the remesh you export is as it was.` : ''}${warn}${steepLine(r.stats, asked.leastAngle, { aligned: !!result?.settings.aligned && !ownCells, reshape: asked.reshape })}${solidLine(r.stats)}${piecesLine(r.stats, asked.kind === 'woven')}`)
     } catch (e) {
       const m = (e as Error).message, fit = /(?:Triangle size|Size across) of ([0-9.]+) mm or more/.exec(m)
       setScaffoldFits(fit ? +fit[1] : null)
@@ -586,9 +600,9 @@ export default function App() {
   const marks = useMemo(() => {
     if (!showingModel || !model) return null
     const out = new Uint8Array(selection.faces.length)
-    for (let f = 0; f < out.length; f++) out[f] = (selection.faces[f] ? 1 : 0) | (keep[f] ? 2 : 0) | (sizes[f] < 0 ? 4 : sizes[f] > 0 ? 8 : 0)
+    for (let f = 0; f < out.length; f++) out[f] = (selection.faces[f] ? 1 : 0) | (keep[f] ? 2 : 0) | (sizes[f] < 0 ? 4 : sizes[f] > 0 ? 8 : 0) | (solid[f] ? 16 : 0)
     return out
-  }, [showingModel, model, selection, keep, sizes])
+  }, [showingModel, model, selection, keep, sizes, solid])
   const after = result?.measure
   const before = model?.measure
   const inRange = range ? settings.size >= range.min - 1e-9 && settings.size <= range.max + 1e-9 : true
@@ -832,6 +846,11 @@ export default function App() {
             <button type="button" aria-disabled={!selection.count || !!busy} data-tip={selection.count ? 'The selected faces keep their surface exactly when you remesh. Edges longer than the Triangle size are split along themselves, so the triangles around them can be even.' : 'Select faces first.'} onClick={() => void edit('keep')}>Keep as it is</button>
             <button type="button" aria-disabled={!selection.count || !!busy} data-tip={selection.count ? 'The selected faces are no longer kept: the next remesh rebuilds them too.' : 'Select faces first.'} onClick={() => void edit('unkeep')}>Stop keeping</button>
           </div>
+          <div className="button-row">
+            <button type="button" aria-disabled={!selection.count || !!busy} data-tip={selection.count ? 'The Scaffold tab makes the selected faces a solid plate instead of cells, fused with the pipes into one shell: a solid base, a flat top, a patch for a label. The remesh is unchanged.' : 'Select faces first.'} onClick={() => void edit('solid')}>Make solid</button>
+            <button type="button" aria-disabled={!selection.count || !!busy} data-tip={selection.count ? 'The selected faces get cells again in the scaffold.' : 'Select faces first.'} onClick={() => void edit('unsolid')}>Stop solid</button>
+          </div>
+          {solidCount > 0 && <p className="hint">{fmt(solidCount)} {solidCount === 1 ? 'face' : 'faces'} solid, in slate: the scaffold makes {solidCount === 1 ? 'it' : 'them'} a plate fused with its pipes.</p>}
           <p className="hint">Sizes, for a Graded remesh:</p>
           <div className="button-row three" role="group" aria-label="Sizes, for a Graded remesh">
             <button type="button" aria-disabled={!selection.count || !!busy} data-tip={selection.count ? 'Half the triangle size on the selected faces in a Graded remesh, within its smallest size. Press again for a quarter.' : 'Select faces first.'} onClick={() => void edit('finer')}>Finer</button>
@@ -992,7 +1011,7 @@ export default function App() {
       </TabPanel>
       <TabPanel idBase="steps" id="scaffold" value={tab}>
         <ScaffoldPanel s={fitted} set={setScaffoldPatch} scale={scaffoldScale} sizeRange={[sizeMin, sizeMax]} remeshSize={result?.size ?? null} closed={!!model?.measure.closed} rims={!!model?.measure.rims} fits={scaffoldFits} remeshed={!!result && !showingModel} busy={!!busy || !model}
-          built={scaffoldBuilt} stale={scaffoldStale} rows={result?.settings.aligned && settings.aligned ? { rule: result.settings.rule ?? null } : null} onBuild={() => void buildScaffold()} onFit={() => { const z = fitScaffold(); setStatus(`Fitted to the cells: struts ${fmt(2 * z.strut, 1)} mm thick, joints ${fmt(2 * z.node, 1)} mm.`) }} />
+          built={scaffoldBuilt} stale={scaffoldStale} solidFaces={model ? solidCount : 0} solidAll={allSolid} rows={result?.settings.aligned && settings.aligned ? { rule: result.settings.rule ?? null } : null} onBuild={() => void buildScaffold()} onFit={() => { const z = fitScaffold(); setStatus(`Fitted to the cells: struts ${fmt(2 * z.strut, 1)} mm thick, joints ${fmt(2 * z.node, 1)} mm.`) }} />
       </TabPanel>
       <TabPanel idBase="steps" id="send" value={tab}>
         <section>
@@ -1008,9 +1027,9 @@ export default function App() {
           <h2>Scaffold</h2>
           <p className="hint">{scaffoldBuilt && !scaffoldStale ? 'The pipes built in the Scaffold tab, in millimetres.' : 'Build a scaffold in the Scaffold tab first: pipes round the cells, a weave, or a lattice inside the model.'}</p>
           <div className="button-row three">
-            {(['scaffold-stl', 'scaffold-obj', 'scaffold-step'] as const).map(f => <button key={f} type="button" aria-disabled={!scaffoldBuilt || scaffoldStale || !!busy || (f === 'scaffold-step' && stepTooBig)}
-              data-tip={!scaffoldBuilt ? 'Build a scaffold in the Scaffold tab first.' : scaffoldStale ? 'The settings or the mesh changed: build the scaffold again first.' : f === 'scaffold-step' && stepTooBig ? stepTooBigTip : f === 'scaffold-stl' ? 'The pipes as one STL, to print.' : f === 'scaffold-obj' ? 'The pipes as OBJ, each net its own object.' : 'The pipes as STEP for CAD apps: smooth NURBS surfaces, each closed piece a solid.'}
-              onClick={() => { if (scaffoldBuilt && !scaffoldStale && !busy && !(f === 'scaffold-step' && stepTooBig)) void exportScaffold(f) }}>{f === 'scaffold-stl' ? 'STL' : f === 'scaffold-obj' ? 'OBJ' : 'STEP'}</button>)}
+            {(['scaffold-stl', 'scaffold-obj', 'scaffold-step'] as const).map(f => <button key={f} type="button" aria-disabled={!scaffoldBuilt || scaffoldStale || !!busy || (f === 'scaffold-step' && (stepTooBig || stepHasPlate))}
+              data-tip={!scaffoldBuilt ? 'Build a scaffold in the Scaffold tab first.' : scaffoldStale ? 'The settings or the mesh changed: build the scaffold again first.' : f === 'scaffold-step' && stepHasPlate ? STEP_PLATE_TIP : f === 'scaffold-step' && stepTooBig ? stepTooBigTip : f === 'scaffold-stl' ? (stepHasPlate ? 'The pipes and the solid faces’ plate, fused into one shell, as one STL to print.' : 'The pipes as one STL, to print.') : f === 'scaffold-obj' ? (stepHasPlate ? 'The pipes and the solid faces’ plate, fused into one shell, as one OBJ object.' : 'The pipes as OBJ, each net its own object.') : 'The pipes as STEP for CAD apps: smooth NURBS surfaces, each closed piece a solid.'}
+              onClick={() => { if (scaffoldBuilt && !scaffoldStale && !busy && !(f === 'scaffold-step' && (stepTooBig || stepHasPlate))) void exportScaffold(f) }}>{f === 'scaffold-stl' ? 'STL' : f === 'scaffold-obj' ? 'OBJ' : 'STEP'}</button>)}
           </div>
         </section>
         <section>
@@ -1064,18 +1083,18 @@ export default function App() {
             <div className="transport">
               {busy?.kind === 'remesh' || busy?.kind === 'run' || (busy?.kind === 'scaffold' && busy.passes)
                 ? <button type="button" className="primary" data-key="Space" data-tip={busy?.kind === 'scaffold' ? 'Stop making the cells’ own remesh. The scaffold and the mesh stay as they were.' : 'Stop the remesh or the recipe. The mesh stays as it was before.'} onClick={() => void stop()}>Stop</button>
-                : tab === 'scaffold' ? <button type="button" className="primary" data-key="Space" aria-disabled={!model || !!busy || (scaffold.kind === 'inside' && !model.measure.closed)}
-                  data-tip={!model ? 'Open a model first.' : scaffold.kind === 'inside' && !model.measure.closed ? 'Inside fills a closed model; this one is open.' : busy?.kind === 'scaffold' ? 'Building the pipes: this step can’t be stopped.' : 'Build the curves and the pipes round them, and show them.'}
+                : tab === 'scaffold' ? <button type="button" className="primary" data-key="Space" aria-disabled={!model || !!busy || (scaffold.kind === 'inside' && !model.measure.closed) || allSolid}
+                  data-tip={!model ? 'Open a model first.' : scaffold.kind === 'inside' && !model.measure.closed ? 'Inside fills a closed model; this one is open.' : allSolid ? ALL_SOLID : busy?.kind === 'scaffold' ? 'Building the pipes: this step can’t be stopped.' : 'Build the curves and the pipes round them, and show them.'}
                   onClick={() => void buildScaffold()}>{scaffoldBuilt && !scaffoldStale ? 'Build again' : 'Build scaffold'}</button>
                 : <button type="button" className="primary" data-key="Space" aria-disabled={!model || !!busy || rimsGone}
                   data-tip={model ? rimsGone ? RIMS_GONE : (shape === 'graded' ? 'Rebuild the triangles, smaller where the surface bends.' : shape === 'stretched' ? 'Rebuild the triangles, stretched along the direction.' : 'Rebuild the triangles evenly at the Triangle size.') : 'Open a model first.'} onClick={() => void runRemesh()}>Remesh</button>}
             </div>
-            <div className="timeline-status" role="status" data-error={!busy && isError(status)}>{busy?.kind === 'scaffold' ? (busy.passes && (busy.pass ?? 0) < busy.passes ? `Making the cells’ own remesh: pass ${busy.pass ?? 0} of ${busy.passes}…` : 'Building the pipes…') : tab === 'scaffold' && scaffoldBuilt && scaffoldStale && !busy ? 'Settings changed: the faded pipes are the last build. Build again to update them.' : busy?.kind === 'remesh' && busy.passes ? (busy.retrying ? `It ran away on long CAD triangles; splitting them and running again${busy.pass ? `: pass ${busy.pass} of ${busy.passes}` : ''}…` : busy.pass ? `Remeshing: pass ${busy.pass} of ${busy.passes}…` : kept ? 'Preparing: splitting the long edges of kept faces, then the first pass…' : 'Remeshing: first pass…') : busy?.kind === 'run' ? `Running the recipe: step ${busy.step} of ${busy.steps}${busy.passes ? `, remesh pass ${busy.pass} of ${busy.passes}` : ''}…` : status}</div>
+            <div className="timeline-status" role="status" data-error={!busy && isError(status)}>{busy?.kind === 'scaffold' ? (busy.passes && (busy.pass ?? 0) < busy.passes ? `Making the cells’ own remesh: pass ${busy.pass ?? 0} of ${busy.passes}…` : busy.fusing ? 'Fusing the solid faces with the pipes into one shell…' : 'Building the pipes…') : tab === 'scaffold' && scaffoldBuilt && scaffoldStale && !busy && !isError(status) ? 'Settings changed: the faded pipes are the last build. Build again to update them.' : busy?.kind === 'remesh' && busy.passes ? (busy.retrying ? `It ran away on long CAD triangles; splitting them and running again${busy.pass ? `: pass ${busy.pass} of ${busy.passes}` : ''}…` : busy.pass ? `Remeshing: pass ${busy.pass} of ${busy.passes}…` : kept ? 'Preparing: splitting the long edges of kept faces, then the first pass…' : 'Remeshing: first pass…') : busy?.kind === 'run' ? `Running the recipe: step ${busy.step} of ${busy.steps}${busy.passes ? `, remesh pass ${busy.pass} of ${busy.passes}` : ''}…` : status}</div>
             {tab === 'scaffold' && scaffoldBuilt && !scaffoldStale && !busy && <div className="next-step" role="group" aria-label="Next step">
               <span className="menu-anchor" ref={menuRef} onBlur={e => { if (!menuRef.current?.contains(e.relatedTarget as Node)) setExportMenu(false) }}>
                 <button type="button" ref={exportButton} aria-haspopup="menu" aria-expanded={exportMenu} data-tip="Save the scaffold’s pipes as STL or OBJ to print, or STEP for CAD." onClick={() => setExportMenu(o => !o)}>Export scaffold ▾</button>
                 {exportMenu && <span className="menu glass" role="menu" onKeyDown={menuKeys}>
-                  {(['scaffold-stl', 'scaffold-obj', 'scaffold-step'] as const).map(f => <button key={f} type="button" role="menuitem" autoFocus={f === 'scaffold-stl'} aria-disabled={f === 'scaffold-step' && stepTooBig} data-tip={f === 'scaffold-step' && stepTooBig ? stepTooBigTip : undefined} onClick={() => { if (f === 'scaffold-step' && stepTooBig) return; setExportMenu(false); exportButton.current?.focus(); void exportScaffold(f) }}>{f === 'scaffold-stl' ? 'STL' : f === 'scaffold-obj' ? 'OBJ' : 'STEP'}</button>)}
+                  {(['scaffold-stl', 'scaffold-obj', 'scaffold-step'] as const).map(f => <button key={f} type="button" role="menuitem" autoFocus={f === 'scaffold-stl'} aria-disabled={f === 'scaffold-step' && (stepTooBig || stepHasPlate)} data-tip={f === 'scaffold-step' && stepHasPlate ? STEP_PLATE_TIP : f === 'scaffold-step' && stepTooBig ? stepTooBigTip : undefined} onClick={() => { if (f === 'scaffold-step' && (stepTooBig || stepHasPlate)) return; setExportMenu(false); exportButton.current?.focus(); void exportScaffold(f) }}>{f === 'scaffold-stl' ? 'STL' : f === 'scaffold-obj' ? 'OBJ' : 'STEP'}</button>)}
                 </span>}
               </span>
             </div>}
@@ -1092,7 +1111,7 @@ export default function App() {
           </div>
           {busy?.kind === 'run' && busy.steps && <progress className="remesh-progress" max={busy.steps} value={(busy.step ?? 1) - 1 + (busy.passes ? (busy.pass ?? 0) / busy.passes : 0)} aria-label="Recipe progress" />}
           {busy?.kind === 'remesh' && <progress className="remesh-progress" max={busy.passes} value={busy.pass} aria-label="Remesh progress" />}
-          {busy?.kind === 'scaffold' && (busy.passes ? <progress className="remesh-progress" max={busy.passes} value={busy.pass ?? 0} aria-label="The cells’ own remesh" /> : <progress className="remesh-progress" aria-label="Building the pipes" />)}
+          {busy?.kind === 'scaffold' && (busy.passes ? <progress className="remesh-progress" max={busy.passes} value={busy.pass ?? 0} aria-label="The cells’ own remesh" /> : <progress className="remesh-progress" aria-label={busy.fusing ? 'Fusing the solid faces with the pipes' : 'Building the pipes'} />)}
         </section>
       </div>
     </section>

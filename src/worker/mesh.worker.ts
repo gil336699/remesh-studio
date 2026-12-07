@@ -18,6 +18,8 @@ import { Session, type RemeshOutcome, type Remesher } from './session'
 import type { RemeshResult } from '../mesh/remesh'
 import { buildScaffold, type Built } from '../scaffold/build'
 import { MAX_STEP_FACES, STEP_FACE_BYTES, tubeMeshes, tubeStep, type TubePart } from '../scaffold/tubes'
+import { solidOn } from '../scaffold/solid'
+import { fuseScaffold } from '../scaffold/fuse'
 
 // The engine runs in a worker of its own. Stop ends it, and the remesh waiting on it fails with "Stopped.", while this
 // worker keeps the model and its undo history.
@@ -109,11 +111,19 @@ function opened(id: number, name: string, mesh: Mesh, source: Source, gap: numbe
   post({ type: 'opened', id, name, report, measure: measure(m, sharpAngle), view: v, original: copy(m), wall: thinnestWall(m), source, ...extra }, transferOf(v))
 }
 
+// The pipes, fused with the solid faces' plate when there is one (1.12): one closed shell, as the view shows and the
+// file holds.
+async function withPlate(built: { plate?: Built['plate'] }, parts: TubePart[]): Promise<{ parts: TubePart[]; ms: number; pieces?: number; floating?: number }> {
+  if (!built.plate) return { parts, ms: 0 }
+  const f = await fuseScaffold(parts, built.plate.pieces, built.plate.bed, built.plate.crumb)
+  return { parts: [f.part], ms: f.ms, pieces: f.pieces, floating: f.floating }
+}
+
 function editedReply(id: number, message: string): [Edited, Transferable[]] {
   const m = session.model!, v = view(m)
   return [{
-    type: 'edited', id, measure: measure(m, sharpAngle), view: v, original: copy(m), keep: session.keep.slice(), sizes: session.sizes.slice(), selection: session.selection.slice(),
-    message, canUndo: session.history.length > 0, canRedo: session.future.length > 0, wall: thinnestWall(m), steps: structuredClone(session.steps), unit: session.unit, report: session.report ?? undefined, opened: copy(session.opened!),
+    type: 'edited', id, measure: measure(m, sharpAngle), view: v, original: copy(m), keep: session.keep.slice(), sizes: session.sizes.slice(), solid: session.solid.slice(), selection: session.selection.slice(),
+    message, resultKept: !!session.result, canUndo: session.history.length > 0, canRedo: session.future.length > 0, wall: thinnestWall(m), steps: structuredClone(session.steps), unit: session.unit, report: session.report ?? undefined, opened: copy(session.opened!),
   }, transferOf(v)]
 }
 
@@ -194,23 +204,31 @@ self.onmessage = async (event: MessageEvent<Request>) => {
       const source = own ? 'own' : req.of === 'result' && session.result ? 'result' : 'model'
       if (own) post({ type: 'progress', id: req.id, pass: 0, passes: 10 })
       const surface = own ? await session.cellMesh(req.cellRemesh!, (pass, passes) => post({ type: 'progress', id: req.id, pass, passes })) : source === 'result' ? session.result! : session.model
-      const built = buildScaffold(req.settings, surface, session.model, req.sharpAngle)
+      // Solid faces (1.12), painted on the model: on the surface the cells come from, the model face nearest each.
+      const solidFaces = req.settings.kind !== 'inside' && session.solid.some(x => x) ? solidOn(session.model, session.solid, surface) : null
+      const built = buildScaffold(req.settings, surface, session.model, req.sharpAngle, solidFaces)
       const quads = built.nets.reduce((n, p) => n + p.net.quads.length / 4, 0)
-      const { parts } = tubeMeshes(built.nets, 2, VIEW_TRIANGLES)
+      // The fuse is part of the wait, so the time said includes it (a cup's floor: 0.2 s of curves, 12 s of fusing).
+      const tubes = tubeMeshes(built.nets, 2, VIEW_TRIANGLES).parts
+      if (built.plate) post({ type: 'progress', id: req.id, pass: 0, passes: 0, fusing: true })
+      const fused = await withPlate(built, tubes), parts = fused.parts
+      // Fused, the nets are one shell: its pieces replace theirs (Woven's two nets said "both stand on the bed").
+      if (built.stats.solid) { built.stats.solid.ms = fused.ms; built.stats.pieces = [fused.pieces ?? 1]; built.stats.floating = fused.floating ?? 0 }
       scaffold = { ...built, base: '' }
-      post({ type: 'scaffolded', id: req.id, parts, stats: built.stats, quads, ms: built.ms, source, cellTriangles: surface.indices.length / 3 }, parts.flatMap(p => [p.positions.buffer, p.indices.buffer]))
+      post({ type: 'scaffolded', id: req.id, parts, stats: built.stats, quads, ms: built.ms + fused.ms, source, cellTriangles: surface.indices.length / 3 }, parts.flatMap(p => [p.positions.buffer, p.indices.buffer]))
     } else if (req.type === 'export' && req.format.startsWith('scaffold')) {
       if (!scaffold) throw new Error('Build the scaffold first.')
       const name = `${req.name.replace(/\.(stl|obj|step|stp)$/i, '')} scaffold`
       if (req.format === 'scaffold-step') {
+        if (scaffold.plate) throw new Error('STEP can’t hold solid faces fused with the pipes yet: export STL or OBJ, which do.')
         const faces = scaffold.nets.reduce((n, p) => n + p.net.quads.length / 4, 0)
         if (faces > MAX_STEP_FACES) throw new Error(`The STEP would be ${faces.toLocaleString('en-US')} NURBS faces, about ${Math.round(faces * STEP_FACE_BYTES / 1e6)} MB, more than CAD apps open in reasonable time (${MAX_STEP_FACES.toLocaleString('en-US')} at most). Use larger cells, or export STL.`)
         const { chunks, stats } = tubeStep(scaffold.nets, name)
         post({ type: 'exported', id: req.id, data: new Blob(chunks, { type: 'model/step' }), filename: `${name}.step`, note: `${stats.faces.toLocaleString('en-US')} NURBS faces in ${stats.solids} closed ${stats.solids === 1 ? 'solid' : 'solids'}` })
       } else {
-        const { parts, levels } = tubeMeshes(scaffold.nets, req.levels ?? 2)
+        const tubes = tubeMeshes(scaffold.nets, req.levels ?? 2), levels = tubes.levels, parts = (await withPlate(scaffold, tubes.parts)).parts
         const triangles = parts.reduce((n, p) => n + p.indices.length / 3, 0)
-        const note = `${triangles.toLocaleString('en-US')} triangles, subdivided ${levels === 1 ? 'once' : `${levels} times`}`
+        const note = `${triangles.toLocaleString('en-US')} triangles, subdivided ${levels === 1 ? 'once' : `${levels} times`}${scaffold.plate ? ', fused with the solid faces into one shell' : ''}`
         if (req.format === 'scaffold-stl') { const data = exportStl(joined(parts), name); post({ type: 'exported', id: req.id, data, filename: `${name}.stl`, note }, [data]) }
         else post({ type: 'exported', id: req.id, data: partsObj(parts, req.version), filename: `${name}.obj`, note })
       }

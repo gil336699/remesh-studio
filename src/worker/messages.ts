@@ -24,7 +24,7 @@ export type Request =
   | { id: number; type: 'open'; name: string; buffer: ArrayBuffer; gap: number; sharpAngle: number }
   | { id: number; type: 'openStep'; name: string; read: StepRead; gap: number; sharpAngle: number }
   | { id: number; type: 'sample'; gap: number; sharpAngle: number }
-  | { id: number; type: 'restore'; unit: Unit; opened: Mesh; original: Mesh; result: Mesh | null; flagged: number[]; keep: Uint8Array; sizes?: Int8Array; resultSettings?: RemeshSettings | null; steps: Step[]; source: Source | null; gap: number; sharpAngle: number; size: number }
+  | { id: number; type: 'restore'; unit: Unit; opened: Mesh; original: Mesh; result: Mesh | null; flagged: number[]; keep: Uint8Array; sizes?: Int8Array; solid?: Uint8Array; resultSettings?: RemeshSettings | null; steps: Step[]; source: Source | null; gap: number; sharpAngle: number; size: number }
   | { id: number; type: 'select'; op: SelectOp; point?: [number, number, number]; radius?: number; add?: boolean; face?: number }
   | { id: number; type: 'edit'; op: EditOp }
   | { id: number; type: 'undo' | 'redo' }
@@ -51,8 +51,12 @@ export type Selection = { type: 'selection'; id: number; selection: Uint8Array; 
 // After an edit, undo or redo: the edited model, which replaces the remesh result (that no longer matches it).
 export type Edited = {
   type: 'edited'; id: number; measure: Measure; view: ViewMesh; original: Mesh; keep: Uint8Array; selection: Uint8Array
+  // Whether the last remesh still stands: after Make solid and Stop solid (1.12), and undo or redo across only them.
+  resultKept: boolean
   // Each face's painted size level (0 none; each step below halves its size in a Graded remesh, above doubles it).
   sizes: Int8Array
+  // Solid faces (1.12): 1 where the scaffold makes a plate instead of cells.
+  solid: Uint8Array
   message: string; canUndo: boolean; canRedo: boolean; wall: Wall; steps: Step[]; unit: Unit
   // Clean's report and the model as opened, which a change of units makes anew.
   report?: CleanReport; opened: Mesh
@@ -70,7 +74,8 @@ export type Ran = {
   type: 'ran'; id: number; edited: Edited; remeshed: Remeshed | null
   ran: number; total: number; stoppedAt: number | null; message: string
 }
-export type Progress = { type: 'progress'; id: number; pass: number; passes: number; step?: number; steps?: number; retrying?: boolean }
+// fusing (1.12): the scaffold's solid faces are being fused with its pipes, the longest part of such a build.
+export type Progress = { type: 'progress'; id: number; pass: number; passes: number; step?: number; steps?: number; retrying?: boolean; fusing?: boolean }
 // The cells of the mesh shown (the remesh, or the model as edited): their walls as line segments, for the Cells view.
 export type CellsView = { type: 'cells'; id: number; walls: Float32Array; count: number }
 // A scaffold's pipes, as the view draws them (subdivided once, within a budget), and what its curves are made of.

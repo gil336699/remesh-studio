@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.12.0 2026-12-07
+
+- **Solid faces.** Paint faces with **Make solid** in the Edit tab (slate in the view; **Stop solid** unpaints them), and the Scaffold tab makes them a solid plate instead of cells, fused with the pipes into one closed shell: a solid base, a flat top, a patch for a label. Before, every face got cells, and a base had to be modelled and joined in CAD. Cells and Woven; Inside ignores them. Painting leaves the remesh as it is.
+- **Match the pipes**, on to start, makes the plate a strut thick, centred on the surface as the pipes are. Off, **Plate thickness** sets it, inward from its outer face, from 0.4 mm. The outer face is flush with the pipes' outsides and reaches a strut radius past the plate's edge, so a base stands flat on the bed with a sharp edge, flush with the ring of pipe round it. A plate facing down at the model's lowest point is cut flat there.
+- Measured in the app with default pipes:
+  - The sample vase's floor, Remesh's cells at 6 mm: built in 11.4 s, 11.2 s of it fusing, one piece standing on the bed; its STL is 2,602,928 triangles (130 MB), exported in 10.2 s.
+  - Gil's Vpenholder_2's floor (one CAD face), Aligned rows 6 mm across: every segment climbs at 45° or bridges, one piece, built in 5.9 s; its STL is 1,339,670 triangles (67 MB), in 5.2 s. Woven: one piece, in 9.0 s.
+- **Fusing is most of the wait**, about 6 s for a Cells scaffold of 1.3 million triangles and 26 s for a Woven of 4.4 million, at each build and export. The status says "Fusing the solid faces with the pipes into one shell…" while it runs, and the time it gives includes it.
+- **STL and OBJ** hold the fused shell, as one object. **STEP** isn't offered with solid faces (greyed out, saying why): its NURBS pipes can't hold the plate yet.
+- The fuse is [Manifold](https://github.com/elalish/manifold)'s exact union (Apache-2.0), loaded only by the worker that builds scaffolds. Rhino joins a plate to MultiPipe's pipes the same way, with BooleanUnion, which its users find fragile on many pipes.
+- Recipes keep Make solid and Stop solid as steps, picked again by their rules on a changed file, and the plate's thickness. Recipes from before have neither and build as they did.
+- Undoing or redoing only Make solid or Stop solid keeps the remesh, as the edits themselves do.
+- **A scaffold build that fails now says why** in the bottom bar. Before, once a scaffold had been built, the bar showed "Settings changed: the faded pipes are the last build" over the error, and the reason was only seen on another tab. With every face Solid, Build scaffold is greyed out, saying why.
+
 ## 1.11.0 2026-12-07
 
 - **Spiral rows.** A new **Spiral** slider under Aligned rows leans the cells from upright, from −60° to 60° (0, off, to start), the same lean everywhere. The cells then stack in lines that wind round the model like a thread: a positive lean rises to the right on the side facing you (counterclockwise seen from above), a negative one to the left. The rings stay level. Where the model narrows the lines wind faster, since the lean is the same on a shorter ring. Underneath, each band of triangles is the lattice that is equilateral in a metric stretched along the lean, with one edge level. So each ring sits that lattice's shift round from the one below (half a spacing for 1.10's bricks), and the triangles are zipped as that lattice's own, even where the shift is more than a whole spacing.

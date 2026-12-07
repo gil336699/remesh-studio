@@ -25,6 +25,8 @@ COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER I
 OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `
 
+const WORKER_ONLY = ['manifold-3d']
+
 function notices(): Plugin {
   return {
     name: 'third-party-notices',
@@ -45,6 +47,8 @@ function notices(): Plugin {
       // Workers are bundled on their own; their packages are among these, since the page imports the same ones.
       const parts = [readFileSync('notices-header.txt', 'utf8'), '\n----- pmp-library -----\n\n' + readFileSync('src/engine/LICENSE-pmp-library.txt', 'utf8'),
         '\n----- hippo-pipe (vendor/hippo-pipe) -----\n\n' + readFileSync('vendor/hippo-pipe/LICENSE', 'utf8')]
+      // Packages only a worker loads, which this bundle doesn't see: Manifold, in the mesh worker (1.12).
+      for (const name of WORKER_ONLY) dirs.add(join(process.cwd(), 'node_modules', name))
       for (const dir of [...dirs].sort()) {
         const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { name: string; version: string; license?: string; author?: string | { name: string } }
         const file = ['LICENSE', 'LICENSE.md', 'LICENSE.txt', 'license', 'LICENCE'].map(f => join(dir, f)).find(f => existsSync(f))
@@ -59,11 +63,28 @@ function notices(): Plugin {
   }
 }
 
+// The engine's and Manifold's scripts (Emscripten's) import node:module only when they run in Node, never in a browser.
+// The workers' bundles get a stub for it, before Vite's own resolver would leave it out with a warning (one per script
+// and worker, since 1.0); tests run in Node and keep the real one.
+function nodeModuleStub(): Plugin {
+  const stub = '\0node-module-stub'
+  return {
+    name: 'node-module-stub',
+    apply: 'build',
+    enforce: 'pre',
+    resolveId: source => (source === 'node:module' ? stub : null),
+    load: id => (id === stub ? 'export function createRequire() { throw new Error("node:module isn’t in the browser.") }' : null),
+  }
+}
+
 export default defineConfig({
   // Relative asset paths, so the built site works from any address: a GitHub Pages
   // subfolder such as /growth-studio/, another host, or a custom domain.
   base: './',
   plugins: [react(), notices()],
+  // Manifold (1.12) finds its wasm next to its own script; pre-bundling would move the script away from it.
+  optimizeDeps: { exclude: ['manifold-3d'] },
+  worker: { plugins: () => [nodeModuleStub()], rollupOptions: { output: { inlineDynamicImports: true } } },
   test: {
     environment: 'node',
     // Only the app's tests; scratch scripts in local/ (gitignored) stay out.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { piecesLine, wovenAdvice } from './advice'
+import { piecesLine, solidLine, wovenAdvice } from './advice'
 
 describe('Woven advice', () => {
   it('suggests a smaller depth only where a wall held the weave back, and warns of pipes close enough to fuse', () => {
@@ -11,5 +11,15 @@ describe('Woven advice', () => {
     expect(piecesLine({ pieces: [1, 1], floating: 0, touching: 22 }, true)).not.toMatch(/one piece/)
     expect(piecesLine({ pieces: [1, 1], floating: 0 }, true)).toMatch(/one piece each, and both stand on the bed/)
     expect(wovenAdvice({ touching: 0, closest: 0.5 })).toBe('')
+  })
+})
+
+describe('Solid faces advice (1.12)', () => {
+  it('says the plate by its area and how long the fuse took, not by a face count that differs from the Edit tab’s', () => {
+    // The sample vase's floor: 72 faces painted on the model, 338 in the remesh the plate came from, 12.6 s to fuse.
+    const line = solidLine({ solid: { area: 2810, thickness: 1.2, onBed: true, ms: 12600 } })
+    expect(line).toBe(' Solid faces: a 1.2 mm plate of 28.1 cm², fused with the pipes into one shell in 12.6 s and cut flat on the bed.')
+    expect(solidLine({ solid: { area: 640, thickness: 3, onBed: false } })).toBe(' Solid faces: a 3.0 mm plate of 6.4 cm², fused with the pipes into one shell.')
+    expect(solidLine({})).toBe('')
   })
 })

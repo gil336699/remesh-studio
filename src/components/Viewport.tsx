@@ -17,6 +17,8 @@ const SELECTED = new Color('#3d8bff'), KEPT = new Color('#9b7be0')
 // Painted sizes: finer dark teal (3.9:1 on clay), coarser gold, between clay and teal in lightness so the three differ
 // in grayscale too.
 const FINER = new Color('#237a6e'), COARSER = new Color('#c08a1e')
+// Solid faces (1.12): slate, darker than every other mark, so it differs in grayscale too.
+const SOLID = new Color('#45505e')
 const ARROW = '#0a6cf0'
 const SHARP = '#0055c4', RIM = '#137038'
 // Finer at rims: picked lines in the painted-finer teal, the one pointed at in the list in the stretch arrow's blue.
@@ -69,7 +71,7 @@ function Model({ view, frame, mode, climb, picked, hovered, flagged, marks, clip
     }
     for (let f = 0; f < flags.length; f++) {
       const m = marks?.[f] ?? 0
-      const c = m & 1 ? SELECTED : m & 2 ? KEPT : m & 4 ? FINER : m & 8 ? COARSER : gaps ? gapColour(gaps[f], g) : cl ? climbColour(f) : mode === 'quality' && flags[f] === 2 ? FLAG : mode === 'quality' && flags[f] === 1 ? THIN : CLAY
+      const c = m & 1 ? SELECTED : m & 16 ? SOLID : m & 2 ? KEPT : m & 4 ? FINER : m & 8 ? COARSER : gaps ? gapColour(gaps[f], g) : cl ? climbColour(f) : mode === 'quality' && flags[f] === 2 ? FLAG : mode === 'quality' && flags[f] === 1 ? THIN : CLAY
       for (let k = 0; k < 3; k++) col.setXYZ(3 * f + k, c.r, c.g, c.b)
     }
     col.needsUpdate = true

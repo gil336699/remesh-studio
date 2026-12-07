@@ -5,8 +5,9 @@ import { BRIDGE_RISE_RANGE, BRIDGE_SPAN_RANGE, LEAST_ANGLE_RANGE, type OwnCells,
 import type { RowRule } from '../mesh/aligned'
 import { STRETCH_RANGE, TURNS_TOWARD, type Axis, type Stretch } from '../mesh/stretch'
 import { MAX_STEP_FACES, tubeSizes, type PipeSizes } from '../scaffold/tubes'
+import { SOLID_THICKNESS_RANGE } from '../scaffold/solid'
 import type { Scaffolded } from '../worker/messages'
-import { piecesLine, steepLine, wovenAdvice } from './advice'
+import { ALL_SOLID, piecesLine, solidLine, steepLine, wovenAdvice } from './advice'
 
 const fmt = (n: number, digits = 0) => n.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })
 
@@ -23,7 +24,7 @@ function Slider({ label, value, min, max, step, digits, unit = '', tip, disabled
   </label>
 }
 
-export function ScaffoldPanel({ s, set, scale, sizeRange, remeshSize, closed, rims, remeshed, busy, built, stale, fits, rows, onBuild, onFit }: {
+export function ScaffoldPanel({ s, set, scale, sizeRange, remeshSize, closed, rims, remeshed, busy, built, stale, fits, rows, solidFaces = 0, solidAll = false, onBuild, onFit }: {
   s: ScaffoldSettings; set: (patch: Partial<ScaffoldSettings>) => void
   // The Triangle sizes the model allows, and the remesh's own size, if there is one.
   sizeRange: [number, number] | number[]; remeshSize: number | null
@@ -34,6 +35,10 @@ export function ScaffoldPanel({ s, set, scale, sizeRange, remeshSize, closed, ri
   // The remesh the Cells come from, if in Aligned rows and Aligned rows are still on (1.10): the rule its rows were laid
   // to, or null for none.
   rows?: { rule: RowRule | null } | null
+  // Faces painted Solid in the Edit tab (1.12), which become a plate fused with the pipes.
+  solidFaces?: number
+  // Every face is Solid: nothing left for the cells (Inside ignores solid faces).
+  solidAll?: boolean
   onBuild: () => void; onExport?: (format: 'scaffold-stl' | 'scaffold-obj' | 'scaffold-step') => void; onFit: () => void
 }) {
   // Aligned rows laid to other settings than these: the cells won't climb as these ask until the remesh runs again.
@@ -48,7 +53,7 @@ export function ScaffoldPanel({ s, set, scale, sizeRange, remeshSize, closed, ri
     { id: 'inside', label: 'Inside', tip: closed ? 'A 3D foam of cells filling the model, like spongy bone: struts along the cells’ edges, stopping inside the skin.' : 'Inside fills a closed model; this one is open. Close it in your CAD app first.' },
   ]
   const top = Math.max(0.4, scale * (s.kind === 'inside' ? 1.2 : 0.8))
-  const cantBuild = busy ? 'Wait for the current step to finish.' : s.kind === 'inside' && !closed ? 'Inside fills a closed model; this one is open.' : ''
+  const cantBuild = busy ? 'Wait for the current step to finish.' : s.kind === 'inside' && !closed ? 'Inside fills a closed model; this one is open.' : solidAll ? ALL_SOLID : ''
   const thinnest = 2 * Math.min(s.sizes.node, s.sizes.strut, s.sizes.end)
   const sizes = built ? tubeSizes(built.quads) : null
   const mb = (bytes: number) => (bytes >= 1e9 ? `${fmt(bytes / 1e9, 1)} GB` : `${fmt(Math.max(0.1, bytes / 1e6), bytes < 1e7 ? 1 : 0)} MB`)
@@ -116,6 +121,20 @@ export function ScaffoldPanel({ s, set, scale, sizeRange, remeshSize, closed, ri
         {rowsNote && <p className="hint">{rowsNote}</p>}
       </>}
     </section>
+    {solidFaces > 0 && <section>
+      <h2>Solid faces</h2>
+      {s.kind === 'inside'
+        ? <p className="hint">Inside fills the model with a lattice, so the {fmt(solidFaces)} faces painted Solid aren’t used. Choose Cells or Woven for a solid plate.</p>
+        : <>
+          <p className="hint">{fmt(solidFaces)} {solidFaces === 1 ? 'face' : 'faces'} painted Solid in the Edit tab become a plate instead of cells, fused with the pipes into one closed shell. Its outer face is flush with the pipes’ outsides and it reaches past its edge as far, so a base stands flat with a sharp bed edge.</p>
+          <label className="switch-row" data-tip={`The plate as thick as the struts (${fmt(2 * s.sizes.strut, 1)} mm), centred on the surface as the pipes are, so it lies level with the ring of pipe round its edge.`}>
+            <span>Match the pipes</span>
+            <input type="checkbox" checked={s.solidThickness === null} disabled={busy} onChange={e => set({ solidThickness: e.target.checked ? null : Math.round(20 * Math.max(SOLID_THICKNESS_RANGE[0], 2 * s.sizes.strut)) / 20 })} />
+          </label>
+          {s.solidThickness !== null && <Slider label="Plate thickness" value={s.solidThickness} min={SOLID_THICKNESS_RANGE[0]} max={Math.min(SOLID_THICKNESS_RANGE[1], Math.max(10 * s.sizes.strut, 6, s.solidThickness))} step={0.1} digits={1} unit="mm" disabled={busy}
+            tip="How thick the plate is, inward from its outer face (flush with the pipes’ outsides). Thinner than the struts, the ring of pipe round its edge stands on it; thicker, the pipes sink into it. For a base, a few layers more than your bottom shell keeps it flat." onChange={solidThickness => set({ solidThickness })} />}
+        </>}
+    </section>}
     <section>
       <h2>Pipes</h2>
       <p className="hint" data-tip="Built by hippo-pipe’s MultiPipe (shared with Vessel Studio 3D), which makes them the way Rhino’s MultiPipe does.">Smooth, round pipes along every line, blended where they meet.</p>
@@ -136,9 +155,9 @@ export function ScaffoldPanel({ s, set, scale, sizeRange, remeshSize, closed, ri
       </div>
       {built && <p className="hint" role="status" data-tip={`The pipes’ control net: ${fmt(built.quads)} four-sided faces, smoothed into the pipes. The file sizes follow from it.`}>{stale ? 'Settings changed: the faded pipes are the last build. Build scaffold to update them. ' : ''}
         {fmt(built.stats.nodes)} joints, {fmt(built.stats.struts)} struts{built.stats.ends ? `, ${fmt(built.stats.ends)} open ends` : ''}{built.stats.crossings ? `, ${fmt(built.stats.crossings)} crossings` : ''}, built in {fmt(built.ms / 1000, 1)} s.
-        {wovenAdvice(built.stats)}{steepLine(built.stats, s.leastAngle, { aligned: !!rows && s.cellsFrom === 'remesh', shown: !stale })}{piecesLine(built.stats, s.kind === 'woven')}
+        {wovenAdvice(built.stats)}{steepLine(built.stats, s.leastAngle, { aligned: !!rows && s.cellsFrom === 'remesh', shown: !stale })}{solidLine(built.stats)}{piecesLine(built.stats, s.kind === 'woven')}
         {built.stats.outside ? ` ${fmt(built.stats.outside)} points of the pipes lie outside the skin: a larger Edge clearance keeps them in.` : ''}
-        {sizes && !stale ? ` Files: STL about ${mb(sizes.stl)}${sizes.stlLevels === 1 ? ' (smoothed once)' : ''}${sizes.stl > 50e6 ? ', large: slicers can be slow to open it, and larger cells make a smaller file' : ''}; ${built.quads > MAX_STEP_FACES ? `no STEP: it would be about ${mb(sizes.step)}, too large for CAD apps` : `STEP about ${mb(sizes.step)}`}. Export from the bottom bar or the Export tab.` : ''}</p>}
+        {sizes && !stale ? ` Files: STL about ${mb(sizes.stl)}${sizes.stlLevels === 1 ? ' (smoothed once)' : ''}${sizes.stl > 50e6 ? ', large: slicers can be slow to open it, and larger cells make a smaller file' : ''}; ${built.stats.solid ? 'no STEP: it can’t hold the solid faces fused with the pipes yet' : built.quads > MAX_STEP_FACES ? `no STEP: it would be about ${mb(sizes.step)}, too large for CAD apps` : `STEP about ${mb(sizes.step)}`}. Export from the bottom bar or the Export tab.` : ''}</p>}
     </section>
   </>
 }

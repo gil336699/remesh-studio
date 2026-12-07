@@ -2,6 +2,7 @@
 // changes. Each pick is stored as a rule, not as triangle numbers, so it can be found again in a changed file:
 // a flat area by a point on it and its normal; a CAD face by its shape; Open the top by the rule itself. A brush
 // pick is stored as triangle numbers with a fingerprint of the model it was made on, and works only on that model.
+import { SPIRAL_RANGE } from './aligned'
 import type { CadShape } from './cad'
 import type { RemeshSettings } from './remesh'
 import { REACH_RANGE, type RimPick } from './rimfield'
@@ -144,6 +145,11 @@ function readStep(x: unknown, n: number): Step {
         if (!isNum(ru.angle) || !(ru.angle >= LEAST_ANGLE_RANGE[0] && ru.angle <= LEAST_ANGLE_RANGE[1]) || !isNum(ru.span) || !(ru.span >= BRIDGE_SPAN_RANGE[0] && ru.span <= BRIDGE_SPAN_RANGE[1])) throw bad(`has Aligned rows with a rule outside ${LEAST_ANGLE_RANGE[0]}–${LEAST_ANGLE_RANGE[1]}° or a bridge outside ${BRIDGE_SPAN_RANGE[0]}–${BRIDGE_SPAN_RANGE[1]} mm`)
         settings.rule = { angle: ru.angle, span: ru.span }
       }
+      // Spiral rows (1.11): the cells' lean from upright; older recipes have none, and lay level rows.
+      if (t.spiral !== undefined && t.spiral !== 0) {
+        if (!isNum(t.spiral) || !(t.spiral >= SPIRAL_RANGE[0] && t.spiral <= SPIRAL_RANGE[1])) throw bad(`has Aligned rows with a spiral lean outside ${SPIRAL_RANGE[0]}–${SPIRAL_RANGE[1]}°`)
+        settings.spiral = t.spiral
+      }
     }
     return { type: 'remesh', settings }
   }
@@ -182,7 +188,7 @@ export function stepName(s: Step): string {
     const mm = (x: number) => `${x.toLocaleString('en-US', { maximumSignificantDigits: 3 })} mm`
     const g = s.settings.graded, st = s.settings.stretch
     if (g) return `Remesh graded, ${mm(g.minSize)} to ${mm(s.settings.size)}${g.rims?.picks.length ? ', finer at rims' : ''}${st && st.ratio > 1 ? `, stretched ${st.ratio}× along ${st.axis.toUpperCase()}` : ''}`
-    const rows = s.settings.aligned ? ', aligned rows' : ''
+    const sp = s.settings.spiral, rows = s.settings.aligned ? (sp ? `, spiral rows ${Math.abs(sp)}° ${sp > 0 ? 'right' : 'left'}` : ', aligned rows') : ''
     if (st) return `Remesh stretched ${st.ratio}× along ${st.axis.toUpperCase()}${st.angle ? ` turned ${st.angle}°` : ''}, ${mm(s.settings.size)} across${rows}`
     return `Remesh at ${mm(s.settings.size)}${rows}`
   }

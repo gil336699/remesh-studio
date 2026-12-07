@@ -179,7 +179,8 @@ export const roundTolerance = (radius: number) => Math.max(0.3, 0.006 * radius)
 // to a pole, how many rows from it. aim (1.10, the printable rule): the share of the aim its points are spaced at, where
 // taller rows alone fall short.
 // match (1.10): the corner row whose count this row takes, so the two stagger by exactly half a spacing (rowsOf).
-type Row = { r: number; z: number; u: number; kind: 'pole' | 'rim' | 'edge' | 'bend' | 'plain'; fromPole?: number; aim?: number; match?: Row }
+// lat (1.11, spiral rows): the lattice of the rows from this one to the next, its spacing and shift (spiralLattice).
+type Row = { r: number; z: number; u: number; kind: 'pole' | 'rim' | 'edge' | 'bend' | 'plain'; fromPole?: number; aim?: number; match?: Row; lat?: SpiralLattice }
 type Break = 'edge' | 'bend' | null
 
 // A corner of the profile turning more than this, degrees, gets a ring of its own, as a sharp edge does but not kept
@@ -243,9 +244,9 @@ export const RIM_SHARE = 0.97
 
 /** How many times taller than even the rows are laid on a stretch of profile running dr out and dz up (the model as it
  * is, mm), stretched k along Z: by the lean alone (1.9, taller()), or by the printable rule. */
-export function rowTaller(dr: number, dz: number, k: number, rule: RowRule | null): number {
+export function rowTaller(dr: number, dz: number, k: number, rule: RowRule | null, lean = 0): number {
   if (!rule) { const z = dz / k, len = Math.hypot(dr, z); return len > 0 ? taller(z / len) : 1 }
-  return Math.min(MOST_RULE, ruleNeed(dr, dz, k, rule).need)
+  return Math.min(MOST_RULE, ruleNeed(dr, dz, k, rule, lean).need)
 }
 // The steepest a slanted wall is made to run up the surface, degrees from the surface's level line. A cell's two upper
 // walls leave its top corner 2(90° − ψ) apart, and the tubes split two struts closer than NARROW (25°, scaffold/tubes.ts)
@@ -264,13 +265,21 @@ export function ruleReachFrom(angle: number): number {
  * can't (flatter than the angle), need fades back to even over 15° (a floor, a dome's top), and closer points wouldn't
  * help. Walls run up the surface at most STEEPEST_WALL: where that reaches the angle but not its margin, they are made
  * that steep; where it doesn't reach the angle, rows are MOST_RULE tall, with no closer points. */
-export function ruleNeed(dr: number, dz: number, k: number, rule: RowRule): { need: number; reach: boolean } {
+export function ruleNeed(dr: number, dz: number, k: number, rule: RowRule, lean = 0): { need: number; reach: boolean } {
   const L = Math.hypot(dr, dz)
   if (!(L > 0)) return { need: 1, reach: false }
   const c = Math.abs(dz) / L, s = Math.abs(dr) / L, sin = Math.sin(((rule.angle + RULE_MARGIN) * Math.PI) / 180)
   const d = c * c - sin * sin
   const level = (Math.asin(Math.min(1, c)) * 180) / Math.PI, short = rule.angle + RULE_MARGIN - level
   if (d <= 0 || short >= 0) return { need: short >= 15 ? 1 : MOST_RULE - ((MOST_RULE - 1) * Math.max(0, short)) / 15, reach: false }
+  // Spiral rows (1.11): the stretch up the wall the lattice needs, found by search, as far as its joints allow; where
+  // that reaches the angle but not its margin, as far as they allow (as walls are made STEEPEST_WALL steep without a
+  // lean). Over the stretch the wall already has: the squeezed profile is √(s² + c²/k²) as long.
+  if (lean) {
+    const most = spiralMost(lean), K = spiralStretchFor(c, lean, rule.angle + RULE_MARGIN, most) ?? (spiralStretchFor(c, lean, rule.angle, most) !== null ? most : null)
+    if (K === null) return { need: MOST_RULE, reach: false }
+    return { need: Math.max(1, K * Math.sqrt(s * s + (c * c) / (k * k))), reach: true }
+  }
   const steepest = (STEEPEST_WALL * Math.PI) / 180
   if (Math.sin((rule.angle * Math.PI) / 180) > c * Math.sin(steepest)) return { need: MOST_RULE, reach: false }
   const q = ((Math.min(sin / Math.sqrt(d), Math.tan(steepest))) * Math.sqrt(s * s + (c * c) / (k * k))) / Math.tan(Math.PI / 6)
@@ -285,6 +294,91 @@ export const LEAST_AIM = 1 / 3
 export function ruleAim(q: number, need: number, reach: boolean): number {
   return reach ? Math.max(LEAST_AIM, Math.min(1, q / need)) : 1
 }
+
+// Spiral rows (1.11): the cells lean a set angle from upright, the same everywhere, so they stack in lines that wind round the wall while the rows stay level.
+// On the surface, Aligned rows' lattice is stretched K times up the wall: the stretch as the wall feels it, times how
+// much taller the rows are made, over how much closer their points come. It is equilateral in the metric that squeezes
+// the up-the-wall direction by 1/K. A spiral turns that direction by the lean, round the surface's normal, and the
+// lattice is laid equilateral in the metric squeezing the turned direction instead. Its rings stay level (rims and
+// sharp edges stay rows); in units of the aim, each has its points L apart and sits shift·L round from the ring before,
+// rows H apart up the wall. With no lean, L = 1 and shift = 1/2 (bricks), H = K·√3/2. The cells keep their size (each
+// point has the same area), and where K is 1 (a floor, round a pole) the lattice is even and stays as it was.
+// A lean is positive rising counterclockwise seen from above (to the right on the side facing you): a right-hand helix.
+export const SPIRAL_RANGE: [number, number] = [-60, 60]
+export type SpiralLattice = { L: number; shift: number; H: number }
+/** The rows' lattice stretched K times along a direction leaning lean degrees from up the wall (s round the wall, m
+ * along the profile the way the rows go; see SpiralLattice). */
+export function spiralLattice(K: number, lean: number): SpiralLattice {
+  if (!lean || K === 1) return { L: 1, shift: 0.5, H: (K * Math.sqrt(3)) / 2 }
+  const b = (lean * Math.PI) / 180, es = Math.sin(b), em = Math.cos(b), t = 1 - 1 / K
+  // The level edge, squeezed along e, set to the aim; the next edge is it turned 60° there, and stretched back.
+  const ds = es, hs = 1 - t * ds * es, hm = -t * ds * em, len = Math.hypot(hs, hm), L = 1 / len
+  const us = hs / len, um = hm / len, c = 0.5, sn = Math.sqrt(3) / 2
+  const vs = us * c - um * sn, vm = us * sn + um * c, along = (vs * es + vm * em) * (K - 1)
+  return { L, shift: (vs + along * es) / L, H: vm + along * em }
+}
+// The narrowest two of a joint's three walls may come on the surface, degrees: 2(90° − STEEPEST_WALL), as the walls'
+// own cap keeps the two upper walls of a cell with no lean.
+const NARROWEST = 2 * (90 - STEEPEST_WALL)
+// The three walls at a joint of a spiral lattice, as (s, m) on the surface: a Cells wall is (C − D)/3 (rowRuleOf).
+function spiralWalls(K: number, lean: number): [number, number][] {
+  const g = spiralLattice(K, lean), P = (i: number, j: number) => [i * g.L + j * g.shift * g.L, j * g.H]
+  const mid = (a: number[], b: number[], c: number[]) => [(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3]
+  // A down triangle's centre, and the three up triangles' centres across its edges: left, right and above.
+  const joint = mid(P(1, 0), P(1, 1), P(0, 1)), others = [mid(P(0, 0), P(1, 0), P(0, 1)), mid(P(1, 0), P(2, 0), P(1, 1)), mid(P(0, 1), P(1, 1), P(0, 2))]
+  return others.map(o => [o[0] - joint[0], o[1] - joint[1]] as [number, number])
+}
+// How steeply a wall (s, m) on the surface climbs, degrees from level, where the profile climbs at asin(c).
+const wallClimb = (w: [number, number], c: number) => (Math.atan2(Math.abs(w[1]) * c, Math.hypot(w[0], w[1] * Math.sqrt(Math.max(0, 1 - c * c)))) * 180) / Math.PI
+const flattestWall = (K: number, lean: number, c: number) => Math.min(...spiralWalls(K, lean).map(w => wallClimb(w, c)))
+const narrowestJoint = (K: number, lean: number) => {
+  const w = spiralWalls(K, lean), ang = (u: number[], v: number[]) => (Math.acos(Math.max(-1, Math.min(1, (u[0] * v[0] + u[1] * v[1]) / (Math.hypot(u[0], u[1]) * Math.hypot(v[0], v[1]))))) * 180) / Math.PI
+  return Math.min(ang(w[0], w[1]), ang(w[1], w[2]), ang(w[0], w[2]))
+}
+const mostByLean = new Map<number, number>()
+/** The most a spiral lattice leaning lean may be stretched before its joints' walls come closer than NARROWEST: they
+ * close up as K grows, about 6.5 whatever the lean (tan 75° / tan 30° with none). */
+export function spiralMost(lean: number): number {
+  const known = mostByLean.get(lean)
+  if (known !== undefined) return known
+  let lo = 1, hi = 64
+  for (let it = 0; it < 50; it++) { const mid = (lo + hi) / 2; if (narrowestJoint(mid, lean) >= NARROWEST) lo = mid; else hi = mid }
+  mostByLean.set(lean, lo)
+  return lo
+}
+/** The least stretch K, up to most, at which every Cells wall of a spiral lattice leaning lean climbs at target on a
+ * surface whose profile climbs at asin(c); null if none does. Walls climb more as K grows (past a dip just above 1 at
+ * large leans, far under any Least angle), so a scan finds where, and a bisection how far. */
+export function spiralStretchFor(c: number, lean: number, target: number, most: number): number | null {
+  const reaches = (K: number) => flattestWall(K, lean, c) >= target - 1e-9
+  if (reaches(1)) return 1
+  const top = Number.isFinite(most) ? most : 1000, steps = 48
+  let a = 1, b = NaN
+  for (let i = 1; i <= steps; i++) { const K = 1 + ((top - 1) * i) / steps; if (reaches(K)) { b = K; break } a = K }
+  if (Number.isNaN(b)) return null
+  for (let it = 0; it < 50; it++) { const mid = (a + b) / 2; if (reaches(mid)) b = mid; else a = mid }
+  return b
+}
+/** Spiral rows: the least lean from level, degrees, of a face where some stretch lets every wall climb at angle: walls
+ * stretched far enough run along the lean, at lean° from upright, and climb asin(cos lean · sin b) on a face leaning b.
+ * 90 where no face is steep enough (a lean of 90 − angle or more). */
+export function spiralReach(angle: number, lean: number): number {
+  const s = Math.sin((angle * Math.PI) / 180) / Math.cos((lean * Math.PI) / 180)
+  return s >= 1 ? 90 : (Math.asin(s) * 180) / Math.PI
+}
+/** Spiral rows under the printable rule: the least lean from level, degrees, of a face whose walls reach the angle
+ * within spiralMost (the joints' limit, as STEEPEST_WALL is for upright cells), so that ruleNeed lays it; 90 where none
+ * does. Flatter faces stay short of it. */
+export function spiralReachFrom(angle: number, lean: number): number {
+  const most = spiralMost(lean), reaches = (b: number) => flattestWall(most, lean, Math.sin((b * Math.PI) / 180)) >= angle - 1e-9
+  if (!reaches(90)) return 90
+  let a = angle, b = 90
+  for (let it = 0; it < 40; it++) { const mid = (a + b) / 2; if (reaches(mid)) b = mid; else a = mid }
+  return b
+}
+/** Spiral rows: how steeply, degrees, the flattest wall of cells leaning lean° from upright climbs, stretched K times up
+ * a face whose lean from level has sine c. */
+export const spiralClimb = (K: number, lean: number, c: number) => flattestWall(K, lean, c)
 // How much a ring's spacing may narrow from the next one's, under the rule: as the count rule keeps a ring's count
 // while its spacing stays within 75 % of the aim, a ring narrows no faster, so counts step up over a few rings, not
 // all at once (a jump makes long thin triangles that cut across the wall).
@@ -293,19 +387,26 @@ const AIM_STEP = COUNT_RULE.low
 // The rows along one profile line: its ends, rims, sharp corners and bends are rows, and between them rows as close to
 // the height h apart as fit (taller where the wall leans, up to cap[i] times on segment i, or as the rule asks),
 // measured along the profile squeezed by k. Each row's u: how many rows from the line's start; q: each segment's height
-// factor as used. Exported for its tests.
-export function rowsOf(l: ProfileLine, k: number, h: number, cap: Float64Array, breakAt: (i: number) => Break, poleR: number, rule: RowRule | null) {
+// factor as used. lean (1.11): the spiral's lean, degrees; rows are then as tall as its lattice (spiralLattice) and
+// each row carries it. Exported for its tests.
+export function rowsOf(l: ProfileLine, k: number, h: number, cap: Float64Array, breakAt: (i: number) => Break, poleR: number, rule: RowRule | null, lean = 0) {
   const n = l.r.length, segs = l.closed ? n : n - 1
   // Arc length along the squeezed profile, at each point (and back to the start, for a loop), and U, the count of rows
   // that fit up to it.
   // need: how much taller the rule asks for; q: as far as the cap lets them, which keeps them near a curved profile.
   const S = [0], U = [0], q = new Float64Array(segs), need = new Float64Array(segs).fill(1), reach = new Uint8Array(segs)
+  // With a spiral, each segment's lattice: stretched K times up the wall (the stretch it feels, times q, over the aim),
+  // leaning the spiral's way as the rows go (up the profile, or down it).
+  const lats: SpiralLattice[] = []
   for (let i = 0; i < segs; i++) {
     const dr = l.r[(i + 1) % n] - l.r[i], dz = (l.z[(i + 1) % n] - l.z[i]) / k, len = Math.hypot(dr, dz)
-    if (rule && len > 0) { const w = ruleNeed(dr, dz * k, k, rule); need[i] = w.need; reach[i] = w.reach ? 1 : 0 }
+    if (rule && len > 0) { const w = ruleNeed(dr, dz * k, k, rule, lean); need[i] = w.need; reach[i] = w.reach ? 1 : 0 }
     q[i] = len > 0 ? Math.max(1, Math.min(rule ? Math.min(need[i], MOST_RULE) : taller(dz / len), cap[i])) : 1
     S.push(S[i] + len)
-    U.push(U[i] + len / (h * q[i]))
+    if (!lean || !(len > 0)) { U.push(U[i] + len / (h * q[i])); lats.push(spiralLattice(1, 0)); continue }
+    const K = (q[i] * (Math.hypot(dr, dz * k) / len)) / (rule ? ruleAim(q[i], need[i], reach[i] === 1) : 1), lat = spiralLattice(K, dz >= 0 ? lean : -lean)
+    lats.push(lat)
+    U.push(U[i] + len / ((h * q[i] * lat.H) / ((K * Math.sqrt(3)) / 2)))
   }
   // The profile point u rows along.
   // The profile point u rows along, and the segment it is on.
@@ -386,7 +487,13 @@ export function rowsOf(l: ProfileLine, k: number, h: number, cap: Float64Array, 
       if (before < 0 || after >= nr || before === after) continue
       for (const [f, w] of [[before, after], [after, before]]) {
         const flat = rows[f], wall = rows[w]
-        if (climbs(corner, flat, tanLeast) || !climbs(corner, wall, tanLeast) || climbs(flat, wall, tanA)) continue
+        if (climbs(corner, flat, tanLeast) || !climbs(corner, wall, tanLeast)) continue
+        // Spiral rows (1.11): where counts differ across the corner, the zip leaves those walls running round the wall
+        // as well, flatter, so the floor's row takes the corner's count even where the line climbs already (and the
+        // corner the wall's, in build()). Across matched rings they still run round (σ − ½)/3 of a spacing, σ the wall
+        // band's shift, which RULE_MARGIN covered on every model measured. Shifting the floor's band to cancel it
+        // sheared the floor's cells, and the pipes' clean-up joined their joints to the corner's, flattening more.
+        if (climbs(flat, wall, tanA)) { if (lean && flat.kind === 'plain') { flat.match = corner; break } continue }
         // How many rows from the corner to the flat side's row (round a loop, the short way), and the point du of them
         // along: the farthest at which the line to the wall's row climbs at the angle.
         let gap = flat.u - corner.u
@@ -424,6 +531,8 @@ export function rowsOf(l: ProfileLine, k: number, h: number, cap: Float64Array, 
       for (let j = nr - 2; j >= (l.closed ? -1 : 0); j--) relax((j + nr) % nr, (j + 1) % nr)
     }
   }
+  // Each row's lattice, for its ring's spacing and the shift to the next ring.
+  if (lean) for (const row of rows) row.lat = lats[at(row.u)[2]]
   return { rows, closed: l.closed, U, q }
 }
 
@@ -461,6 +570,8 @@ export function alignedRemesh(mesh: Mesh, s: RemeshSettings, keep: Uint8Array | 
   const prof = roundProfile(mesh)
   if (typeof prof === 'string') throw new Error(prof)
   const tol = roundTolerance(prof.radius), k = st?.ratio ?? 1, a = s.size * ALIGNED_SHARE, h = (a * Math.sqrt(3)) / 2, rule = s.rule ?? null
+  // Spiral rows (1.11): the lean, degrees, within SPIRAL_RANGE; none is 1.10's rows.
+  const lean = Math.max(SPIRAL_RANGE[0], Math.min(SPIRAL_RANGE[1], s.spiral ?? 0))
   const cosSharp = Math.cos((s.sharpAngle * Math.PI) / 180), cadOn = !!mesh.cad && s.cadBorders === true
   const poleR = poleOf(prof), flagAt = farLimit(s.size), far = TALL_FAR * flagAt
   let lowest = Infinity
@@ -503,7 +614,7 @@ export function alignedRemesh(mesh: Mesh, s: RemeshSettings, keep: Uint8Array | 
       // Round a pole, rings of 6, 12, 18… points, as a flat hexagonal lattice has round a point, while they stay near
       // the aim apart (a dome's rings are shorter than a disc's); elsewhere as many as fit at the aim.
       const six = row.fromPole ? 6 * row.fromPole : 0
-      const ar = a * (row.aim ?? 1)
+      const ar = a * (row.aim ?? 1) * (row.lat ? row.lat.L : 1)
       const count = six && around / six >= 0.8 * ar && around / six <= 1.15 * ar ? six
         : prev > 1 && around / prev >= COUNT_RULE.low * ar && around / prev <= COUNT_RULE.high * ar ? prev : Math.max(3, Math.round(around / (COUNT_RULE.mid * ar)))
       // A rim above the bed, under the printable rule: points no farther apart than a bridge.
@@ -511,9 +622,20 @@ export function alignedRemesh(mesh: Mesh, s: RemeshSettings, keep: Uint8Array | 
       // Longest bridge that short is shown red instead.
       counts.push(rule && rule.span > 0 && row.kind === 'rim' && row.z > lowest + 0.5 ? Math.max(count, Math.min(2 * count, Math.ceil(around / (RIM_SHARE * rule.span)))) : count)
     }
-    // A floor's row brought up to a corner takes the corner's count (rowsOf).
-    rows.forEach((row, j) => { const c = row.match ? rows.indexOf(row.match) : -1; if (c >= 0) counts[j] = counts[c] })
-    const angles = ringAngles(counts)
+    // A floor's row brought up to a corner takes the corner's count (rowsOf). With a spiral the corner takes the wall's
+    // first ring's count first: where the wall needs closer points its ring has more than the corner, and across rings
+    // that differ the zip runs the walls over the corner round the wall, too flat to bridge (13 struts on Vpenholder_2
+    // at a 20° lean, 18 at 120 mm).
+    rows.forEach((row, j) => {
+      const c = row.match ? rows.indexOf(row.match) : -1
+      if (c < 0) return
+      const wall = c === j + 1 ? c + 1 : c - 1
+      if (rows.some(r => r.lat) && wall >= 0 && wall < rows.length && counts[wall] > 1) counts[c] = counts[wall]
+      counts[j] = counts[c]
+    })
+    // With a spiral, each ring sits its lattice's shift round from the one before, not half a spacing.
+    const shifts = rows.some(row => row.lat) ? rows.map(row => row.lat?.shift ?? 0.5) : null
+    const angles = ringAngles(counts, shifts)
     const rings: { start: number; angles: number[] }[] = []
     let border = 0, rimRows = 0
     rows.forEach((row, j) => {
@@ -529,7 +651,12 @@ export function alignedRemesh(mesh: Mesh, s: RemeshSettings, keep: Uint8Array | 
       if (row.kind === 'rim') { border += count; rimRows++ }
       rings.push({ start, angles: angles[j] })
     })
-    for (let j = 0; j + 1 < rings.length; j++) { const f0 = indices.length; zip(rings[j], rings[j + 1], indices); for (let f = f0; f < indices.length; f += 3) strip.push(j) }
+    // A shift of more than a spacing would leave the zip pairing each point with the wrong ones below: it is zipped
+    // against the next ring turned back by the whole spacings, so the triangles are the lattice's own.
+    for (let j = 0; j + 1 < rings.length; j++) {
+      const back = shifts && counts[j] > 1 ? (Math.floor(shifts[j]) * 2 * Math.PI) / counts[j] : 0, next = back ? { start: rings[j + 1].start, angles: rings[j + 1].angles.map(t => t - back) } : rings[j + 1]
+      const f0 = indices.length; zip(rings[j], next, indices); for (let f = f0; f < indices.length; f += 3) strip.push(j)
+    }
     if (closed && rings.length > 2) { const f0 = indices.length; zip(rings[rings.length - 1], rings[0], indices); for (let f = f0; f < indices.length; f += 3) strip.push(rings.length - 1) }
     const P = (v: number, c: number) => positions[3 * (v - base) + c]
     const gap: number[] = []
@@ -578,7 +705,7 @@ export function alignedRemesh(mesh: Mesh, s: RemeshSettings, keep: Uint8Array | 
       const cap = new Float64Array(segs).fill(rule ? MOST_RULE : MOST_TALLER)
       let out: ReturnType<typeof build> | null = null, best: ReturnType<typeof build> | null = null, bestScore = Infinity, flagged = 0
       for (let pass = 0; pass < 12; pass++) {
-        const laid = rowsOf(line, k, h, cap, breakAt, poleR, rule)
+        const laid = rowsOf(line, k, h, cap, breakAt, poleR, rule, lean)
         out = build(laid.rows, laid.closed, positions.length / 3, rule)
         // Under the rule, the pass with the fewest triangles the check would flag as far from the model is kept, then
         // the fewest past far (a lower cap narrows the cells, which can make it worse); 1.9's rows keep the last, as
@@ -620,17 +747,18 @@ export function alignedRemesh(mesh: Mesh, s: RemeshSettings, keep: Uint8Array | 
 }
 
 // Each ring's angles round the axis, radians, increasing, within a turn of its first: evenly spaced, each ring half a
-// step round from the one before, so the rows stagger like bricks.
+// step round from the one before, so the rows stagger like bricks (or, in spiral rows, its lattice's shift round).
 //
 // Tried and dropped: making each point halfway between two of the ring it comes from, dropping points to lose them.
 // That keeps every edge off upright, but the gaps a dropped point leaves spread too slowly, so near the 120 mm
 // penholder's rim, where the rings lose a few points each, triangles grew wide (up to 1.65 mm off the model, 23
 // flagged, the smallest angle 18°), and there were more flat struts, not fewer (93 against 77).
-export function ringAngles(counts: number[]): number[][] {
+export function ringAngles(counts: number[], shifts: number[] | null = null): number[][] {
   const out: number[][] = []
   let phase = 0
   counts.forEach((n, j) => {
-    if (j > 0) phase += Math.PI / counts[j - 1]
+    // shifts (1.11, spiral rows): each ring's shift to the next, as a share of its spacing; none, half (bricks).
+    if (j > 0) phase += shifts ? (2 * Math.PI * shifts[j - 1]) / counts[j - 1] : Math.PI / counts[j - 1]
     out.push(Array.from({ length: n }, (_, i) => phase + (2 * Math.PI * i) / n))
   })
   return out

@@ -23,16 +23,23 @@
 // enough their points come closer, by ruleAim(): the same functions the remesh lays them with. So a face steeper than
 // the angle is green unless it needs more than 9 times even (a few degrees above the angle), and the stretch it has is
 // what the angle plus the margin needs.
-import { MOST_RULE, type RowRule, ruleAim, ruleNeed, taller } from '../mesh/aligned'
+//
+// With a spiral (1.11) the cells lean that far from upright, and one of each cell's two upper walls is the flatter for
+// it: the stretch a face needs is the least at which every wall of the leaning lattice climbs at the angle there
+// (spiralStretchFor, as the rows are laid). A face steeper than the angle can still be too flat for the lean: where
+// even walls running straight along it, at the lean from upright, climb less steeply than the angle, no stretch is
+// enough, and it shows red with the flat faces.
+import { MOST_RULE, type RowRule, ruleAim, ruleNeed, spiralStretchFor, taller } from '../mesh/aligned'
 import { type Stretch, stretchDirection } from '../mesh/stretch'
 
 // aligned: the remesh lays the model in Aligned rows (a stretch along Z, a round model); rule: the printable rule they
-// follow (mesh/aligned.ts rowRuleOf), or none.
-export type Climb = { angle: number; stretch: Stretch | null; aligned?: boolean; rule?: RowRule | null }
+// follow (mesh/aligned.ts rowRuleOf), or none; spiral: their lean from upright, degrees (1.11), or none.
+export type Climb = { angle: number; stretch: Stretch | null; aligned?: boolean; rule?: RowRule | null; spiral?: number }
 // The stretch is enough green; needs more from light amber (a little) to deep orange (twice or more what it has);
 // flatter than the angle dark red; on the bed clay. They differ in grayscale too.
 export const CLIMB_COLOURS = { covered: '#4caf72', little: '#f2c14e', lot: '#c25e00', flat: '#a3221a', bed: '#e4e0da' }
-// Each face: 0 on the bed (it holds struts up), 1 the stretch is enough, 2 it needs more, 3 flatter than the angle.
+// Each face: 0 on the bed (it holds struts up), 1 the stretch is enough, 2 it needs more, 3 flatter than the angle (or,
+// in spiral rows, than their lean lets walls climb at it).
 // need: the stretch up the face cells pointing up need there; have: what they get; rows: with Aligned rows, how much
 // taller its rows are made (have includes it), else null; closer: under the rule, how many times closer the rows'
 // points come (have includes it too), else null.
@@ -52,6 +59,8 @@ export function climbFaces(P: ArrayLike<number>, F: ArrayLike<number>, c: Climb)
   const nf = F.length / 3, kind = new Uint8Array(nf), need = new Float32Array(nf), have = new Float32Array(nf)
   const rows = c.aligned ? new Float32Array(nf).fill(1) : null, rule = c.aligned ? c.rule ?? null : null
   const closer = rule ? new Float32Array(nf).fill(1) : null
+  // A spiral's searches, once for each lean of face to a hundredth of a degree: they cost a few hundred lattices each.
+  const lean0 = c.aligned ? c.spiral ?? 0 : 0, spiralNeeds = new Map<number, number>(), ruleNeeds = new Map<number, ReturnType<typeof ruleNeed>>()
   const area: [number, number, number, number] = [0, 0, 0, 0]
   let z0 = Infinity
   for (let i = 2; i < P.length; i += 3) z0 = Math.min(z0, P[i])
@@ -69,9 +78,16 @@ export function climbFaces(P: ArrayLike<number>, F: ArrayLike<number>, c: Climb)
     nx /= l2; ny /= l2; nz /= l2
     const ar = l2 / 2, lean = (Math.acos(Math.min(1, Math.abs(nz))) * 180) / Math.PI
     if (Math.abs(nz) > 0.99 && Math.max(P[a + 2], P[b + 2], P[e + 2]) <= z0 + BED) { kind[f] = 0; area[0] += ar; continue }
-    const r = needFor(c.angle, lean)
+    let r = needFor(c.angle, lean)
+    if (!Number.isFinite(r)) { need[f] = r; kind[f] = 3; area[3] += ar; continue }
+    if (lean0) {
+      const key = Math.round(lean * 100)
+      let w = spiralNeeds.get(key)
+      if (w === undefined) { w = spiralStretchFor(Math.sin((key / 100) * (Math.PI / 180)), lean0, c.angle, Infinity) ?? Infinity; spiralNeeds.set(key, w) }
+      r = w
+      if (!Number.isFinite(r)) { need[f] = r; kind[f] = 3; area[3] += ar; continue }
+    }
     need[f] = r
-    if (!Number.isFinite(r)) { kind[f] = 3; area[3] += ar; continue }
     // Up the face, and level across it.
     let up = [-nz * nx, -nz * ny, 1 - nz * nz]
     const lu = Math.hypot(up[0], up[1], up[2]) || 1
@@ -82,7 +98,14 @@ export function climbFaces(P: ArrayLike<number>, F: ArrayLike<number>, c: Climb)
     let t = rows ? taller(Math.abs(sz) / squeezed(up)) : 1
     if (rule) {
       // Under the rule, as rowsOf lays them: rows taller up to MOST_RULE, then points closer. The stretch is along Z.
-      const w = ruleNeed(Math.hypot(up[0], up[1]), up[2], k, rule), q = Math.max(1, Math.min(w.need, MOST_RULE)), aim = ruleAim(q, w.need, w.reach)
+      let w: ReturnType<typeof ruleNeed>
+      if (lean0) {
+        const key = Math.round(Math.abs(up[2]) * 1e5)
+        const known = ruleNeeds.get(key)
+        w = known ?? ruleNeed(Math.sqrt(Math.max(0, 1 - (key / 1e5) ** 2)), key / 1e5, k, rule, lean0)
+        if (!known) ruleNeeds.set(key, w)
+      } else w = ruleNeed(Math.hypot(up[0], up[1]), up[2], k, rule)
+      const q = Math.max(1, Math.min(w.need, MOST_RULE)), aim = ruleAim(q, w.need, w.reach)
       closer![f] = 1 / aim
       t = q / aim
       rows![f] = q

@@ -28,7 +28,7 @@ import { edgeLines, type EdgeLine, findPick, pickOf, REACH_RANGE, type RimGradin
 import { KEEP_REFUSAL, roundProfile } from './mesh/aligned'
 import type { Measure } from './mesh/quality'
 import { SHARP_DEFAULT, SHARP_RANGE, type RemeshSettings } from './mesh/remesh'
-import { rowRuleOf, rowTaller, ruleReachFrom } from './mesh/aligned'
+import { MOST_RULE, rowRuleOf, rowTaller, ruleAim, ruleNeed, ruleReachFrom, SPIRAL_RANGE, spiralClimb, spiralReachFrom } from './mesh/aligned'
 import type { Mesh } from './mesh/types'
 import type { CellsView, Scaffolded, Edited, Opened, Ran, Remeshed, Reply, Request, RequestBody, Section, Selection, SelectOp, StepRead, ViewMesh, Wall } from './worker/messages'
 import { version } from '../package.json'
@@ -330,7 +330,7 @@ export default function App() {
       // The controls show the settings of the recipe's last remesh, so the next Remesh repeats it.
       const last = [...r.edited.steps].reverse().find(x => x.type === 'remesh')
       // A recipe without Graded or Stretched (1.0, 1.1) remeshes evenly.
-      if (last?.type === 'remesh') { setSettings(s => ({ ...s, graded: null, stretch: null, aligned: false, ...last.settings })); if (last.settings.stretch && !last.settings.graded) setAlignedDraft(!!last.settings.aligned) }
+      if (last?.type === 'remesh') { setSettings(s => ({ ...s, graded: null, stretch: null, aligned: false, spiral: 0, ...last.settings })); if (last.settings.stretch && !last.settings.graded) setAlignedDraft(!!last.settings.aligned) }
       // The Scaffold tab takes the recipe's settings (1.7), so Build scaffold makes the same scaffold.
       const sc = recipe.scaffold
       if (sc) { setScaffold(s => ({ ...sc, sizes: sc.sizes ?? s.sizes })); setSizesOwn(!!sc.sizes) }
@@ -630,7 +630,8 @@ export default function App() {
   const alignedWhyNot = !alignedSet ? null : kept > 0 ? KEEP_REFUSAL : typeof alignedRound === 'string' ? alignedRound : null
   // With Aligned rows, the printable rule they follow (1.10), from the Scaffold tab as the next remesh would take it.
   const climbRule = useMemo(() => (alignedSet && !alignedWhyNot ? rowRuleOf(scaffold) : null), [alignedSet, alignedWhyNot, scaffold])
-  const climb = useMemo<Climb>(() => ({ angle: scaffold.leastAngle, stretch: stretchSet && stretchSet.ratio > 1 ? stretchSet : null, aligned: alignedSet && !alignedWhyNot, rule: climbRule }), [scaffold.leastAngle, stretchSet, alignedSet, alignedWhyNot, climbRule])
+  const spiralSet = alignedSet ? settings.spiral ?? 0 : 0
+  const climb = useMemo<Climb>(() => ({ angle: scaffold.leastAngle, stretch: stretchSet && stretchSet.ratio > 1 ? stretchSet : null, aligned: alignedSet && !alignedWhyNot, rule: climbRule, spiral: spiralSet }), [scaffold.leastAngle, stretchSet, alignedSet, alignedWhyNot, climbRule, spiralSet])
   const climbView = useMemo(() => (mode === 'climb' && shown ? climbFaces(shown.positions, shown.indices, climb) : null), [mode, shown, climb])
   const span = useMemo(() => (model ? spanOf(model.original) : 0), [model])
   const rimGrading = settings.graded?.rims ?? null
@@ -936,7 +937,12 @@ export default function App() {
               <input type="checkbox" checked={!!settings.aligned} aria-disabled={!alongZ(settings.stretch)} disabled={!!busy}
                 onChange={e => { if (alongZ(settings.stretch!)) setAligned(e.target.checked) }} />
             </label>}
-            {settings.aligned && !settings.graded && <p className="hint">{alignedNote(settings.stretch.ratio, scaffold)}</p>}
+            {settings.aligned && !settings.graded && <label data-tip={`Leans the cells this far from upright, the same everywhere, so they stack in lines that wind round the model like a thread: rising to the right on the side facing you (counterclockwise seen from above), or, below 0, to the left. The rows stay level, and where the model narrows the lines wind faster. A leaning cell’s upper walls are one steeper, one flatter, so it needs more stretch to climb at the Least angle: at ${scaffold.leastAngle}° on an upright wall, ${fmt(spiralStretchShown(scaffold.leastAngle, 0), 2)}× upright, ${fmt(spiralStretchShown(scaffold.leastAngle, 15), 2)}× at 15°, ${fmt(spiralStretchShown(scaffold.leastAngle, 25), 2)}× at 25°.${rowRuleOf(scaffold) ? ' Self-supporting’s rule makes the rows that much taller.' : ''} 0 lays level rows, as before.`}>
+              <span>Spiral<b>{spiralText(settings.spiral ?? 0)}</b></span>
+              <input type="range" min={SPIRAL_RANGE[0]} max={SPIRAL_RANGE[1]} step={1} value={settings.spiral ?? 0} disabled={!model || !!busy} aria-valuetext={spiralText(settings.spiral ?? 0)}
+                style={{ ['--fill' as string]: `${(((settings.spiral ?? 0) - SPIRAL_RANGE[0]) / (SPIRAL_RANGE[1] - SPIRAL_RANGE[0])) * 100}%` }} onChange={e => setSettings(s => ({ ...s, spiral: +e.target.value }))} />
+            </label>}
+            {settings.aligned && !settings.graded && <p className="hint">{alignedNote(settings.stretch.ratio, scaffold, settings.spiral ?? 0)}</p>}
           </>}
           {estimate > 0 && <p className="hint">{sizeNote || (settings.graded
             ? `Between about ${fmt(roundTo3(estimate))} triangles (all at ${mm(settings.size)}) and ${fmt(roundTo3(gradedMost))} (all at ${mm(settings.graded.minSize)}, ${megabytes(stlBytes(gradedMost))} as STL); more where the surface bends${painted.finer ? ' or is painted finer' : ''}.${gradedMost > MOST_TRIANGLES_OFFERED ? ' If much of it bends, that is more than a browser holds well, and the remesh stops with a message; a larger Smallest size is safer.' : ''}`
@@ -1185,18 +1191,35 @@ const roundOf = (m: Mesh) => {
   return r
 }
 
-const alignedNote = (k: number, sc: Parameters<typeof rowRuleOf>[0]) => {
+// A spiral's lean, as the slider shows it: which way the rows rise on the side facing you.
+const spiralText = (lean: number) => (lean ? `${Math.abs(lean)}° ${lean > 0 ? 'right' : 'left'}` : 'Off')
+// The stretch cells leaning lean° need on an upright wall for their flattest wall to climb at angle (1.74× for 45°
+// upright, 2.81× at a 20° lean).
+const spiralStretchShown = (angle: number, lean: number) => {
+  let a = 1, b = 1
+  while (spiralClimb(b, lean, 1) < angle && b < 64) { a = b; b *= 2 }
+  for (let it = 0; it < 40; it++) { const m = (a + b) / 2; if (spiralClimb(m, lean, 1) >= angle) b = m; else a = m }
+  return b
+}
+const alignedNote = (k: number, sc: Parameters<typeof rowRuleOf>[0], lean = 0) => {
   const least = sc.leastAngle, rule = rowRuleOf(sc)
+  // 1.11: a spiral's cells lean, and one of their upper walls is the flatter for it.
+  const leaning = lean ? ` The cells lean ${Math.abs(lean)}°, so they stack in lines winding round the model, rising to the ${lean > 0 ? 'right' : 'left'} on the side facing you.` : ''
   // 1.10: with Self-supporting on for Cells from this remesh, the rows follow its rule (mesh/aligned.ts, rowTaller).
   if (rule) {
-    const up = rowTaller(0, 1, k, rule)
-    return `Rows are laid so the cells’ slanted walls climb at the Least angle, ${least}° (Scaffold tab): on an upright wall ${up > 1.005 ? `${fmt(up, 2)}× taller than even at ${k}×` : `as even rows at ${k}× already do`}, more where the wall leans; where taller rows would stray from a curved wall, cells come narrower instead. Faces leaning less than ${fmt(ruleReachFrom(least), 1)}° from level stay short of it: their walls would run too close together to pipe.${sc.bridgeSpan > 0 ? ` A rim’s points are at most ${fmt(sc.bridgeSpan, 1)} mm apart, the Longest bridge, so the rim’s pipe bridges between them.` : ''} Where neighbouring rings differ in count, pairs of five- and seven-sided cells form, with a short level wall: a bridge if both its ends are held from below and it is within the Longest bridge, red otherwise. Round models only.`
+    const up = rowTaller(0, 1, k, rule, lean), reach = lean ? spiralReachFrom(least, Math.abs(lean)) : ruleReachFrom(least)
+    // With a lean the rule often needs more than MOST_RULE: the rest comes from closer points (ruleAim), as rowsOf lays it.
+    const w = ruleNeed(0, 1, k, rule, lean), q = Math.max(1, Math.min(w.need, MOST_RULE)), aim = ruleAim(q, w.need, w.reach)
+    const short = reach >= 90 ? `At this lean no face reaches it: walls would have to run too close together to pipe, so lean less.` : `Faces leaning less than ${fmt(reach, 1)}° from level stay short of it: their walls would run too close together to pipe.`
+    return `Rows are laid so the cells’ slanted walls climb at the Least angle, ${least}° (Scaffold tab)${lean ? `.${leaning} On an upright wall the cells are stretched ${fmt((k * q) / aim, 2)}× up it: rows ${fmt(q, 2)}× taller than even at ${k}×${aim < 0.995 ? ` and points ${fmt(1 / aim, 2)}× closer` : ''}` : `: on an upright wall ${up > 1.005 ? `${fmt(up, 2)}× taller than even at ${k}×` : `as even rows at ${k}× already do`}`}, more where the wall leans; where taller rows would stray from a curved wall, cells come narrower instead. ${short}${sc.bridgeSpan > 0 ? ` A rim’s points are at most ${fmt(sc.bridgeSpan, 1)} mm apart, the Longest bridge, so the rim’s pipe bridges between them.` : ''} Where neighbouring rings differ in count, pairs of five- and seven-sided cells form, with a short level wall: a bridge if both its ends are held from below and it is within the Longest bridge, red otherwise. Round models only.`
   }
-  const wall = (Math.atan(k * Math.tan(Math.PI / 6)) * 180) / Math.PI, need = Math.tan((least * Math.PI) / 180) / Math.tan(Math.PI / 6)
+  const wall = lean ? spiralClimb(k, Math.abs(lean), 1) : (Math.atan(k * Math.tan(Math.PI / 6)) * 180) / Math.PI
+  const need = lean ? spiralStretchShown(least, Math.abs(lean)) : Math.tan((least * Math.PI) / 180) / Math.tan(Math.PI / 6)
+  const walls = lean ? 'the cells’ flattest walls' : 'the cells’ slanted walls'
   const climb = wall >= least
-    ? `On upright walls the cells’ slanted walls climb at about ${fmt(wall, 0)}° at ${k}×, steeper where cells narrow: above the Least angle, ${least}°.`
-    : `At ${k}× the cells’ slanted walls climb at about ${fmt(wall, 0)}°, under the Least angle of ${least}°: stretch ${fmt(need, 2)}× or more${sc.kind === 'cells' && sc.cellsFrom === 'remesh' ? ', or turn on Self-supporting, whose rule the rows then follow' : ''}.`
-  return `${climb} Where neighbouring rings differ in count, pairs of five- and seven-sided cells form and a wall can lie level. Round models only.`
+    ? `On upright walls ${walls} climb at about ${fmt(wall, 0)}° at ${k}×, steeper where cells narrow: above the Least angle, ${least}°.`
+    : `At ${k}× ${walls} climb at about ${fmt(wall, 0)}°, under the Least angle of ${least}°: stretch ${fmt(need, 2)}× or more${lean ? ', or lean less' : ''}${sc.kind === 'cells' && sc.cellsFrom === 'remesh' ? ', or turn on Self-supporting, whose rule the rows then follow' : ''}.`
+  return `${climb}${leaning} Where neighbouring rings differ in count, pairs of five- and seven-sided cells form and a wall can lie level. Round models only.`
 }
 // The remesh as sent: with Aligned rows, and Self-supporting on for Cells from this remesh, the printable rule the rows
 // follow (1.10).
@@ -1204,13 +1227,15 @@ function withRule(s: RemeshSettings, sc: Parameters<typeof rowRuleOf>[0]): Remes
   const out = { ...s }, rule = s.aligned ? rowRuleOf(sc) : null
   delete out.rule
   if (rule) out.rule = rule
+  // A spiral only lays Aligned rows; with none, or 0, the remesh and its recipe are as 1.10 made them.
+  if (!s.aligned || !s.spiral) delete out.spiral
   return out
 }
 const alongZ = (st: Stretch) => st.axis === 'z' && ((st.angle % 180) + 180) % 180 === 0
 
 function remeshLine(r: Remeshed) {
   const flagged = r.check.flagged
-  return `${r.retried ? 'It ran away on long CAD triangles, so they were split first and it ran again; Split long triangles first is now on for this model. ' : ''}Remeshed in ${fmt(r.ms / 1000, 1)} s: ${fmt(r.measure.triangles)} triangles${r.settings.aligned ? ' in level rows round Z' : ''}, edges ${fmt(r.measure.edgeMin, 1)}–${mm(r.measure.edgeMax)}, ${pct(r.measure.thinShare)} thin${shapeOf(r.settings) === 'stretched' ? ', judged before stretching (stretched triangles are long by design)' : ''}.${gradedNote(r)}`
+  return `${r.retried ? 'It ran away on long CAD triangles, so they were split first and it ran again; Split long triangles first is now on for this model. ' : ''}Remeshed in ${fmt(r.ms / 1000, 1)} s: ${fmt(r.measure.triangles)} triangles${r.settings.aligned ? ` in level rows round Z${r.settings.spiral ? `, cells leaning ${spiralText(r.settings.spiral)}` : ''}` : ''}, edges ${fmt(r.measure.edgeMin, 1)}–${mm(r.measure.edgeMax)}, ${pct(r.measure.thinShare)} thin${shapeOf(r.settings) === 'stretched' ? ', judged before stretching (stretched triangles are long by design)' : ''}.${gradedNote(r)}`
     + (flagged ? ` ${fmt(flagged)} flagged${r.check.crossings ? `, ${fmt(r.check.crossings)} of them crossing each other` : ''}: see Quality.` : ` ${keptLine(r.measure)}`)
 }
 

@@ -25,7 +25,7 @@ function Slider({ label, value, min, max, step, digits, unit = '', tip, disabled
   </label>
 }
 
-export function ScaffoldPanel({ s, set, scale, sizeRange, remeshSize, closed, rims, remeshed, busy, built, stale, fits, rows, solidFaces = 0, solidAll = false, onBuild, onFit }: {
+export function ScaffoldPanel({ s, set, scale, sizeRange, remeshSize, closed, rims, remeshed, busy, built, stale, fits, rows, twisted = false, solidFaces = 0, solidAll = false, onBuild, onFit }: {
   s: ScaffoldSettings; set: (patch: Partial<ScaffoldSettings>) => void
   // The Triangle sizes the model allows, and the remesh's own size, if there is one.
   sizeRange: [number, number] | number[]; remeshSize: number | null
@@ -36,6 +36,8 @@ export function ScaffoldPanel({ s, set, scale, sizeRange, remeshSize, closed, ri
   // The remesh the Cells come from, if in Aligned rows and Aligned rows are still on (1.10): the rule its rows were laid
   // to, or null for none.
   rows?: { rule: RowRule | null } | null
+  // Whether the remesh the Cells come from has Twist (1.14), a look whose cells stay irregular.
+  twisted?: boolean
   // Faces painted Solid in the Edit tab (1.12), which become a plate built into the pipes (1.13).
   solidFaces?: number
   // Every face is Solid: nothing left for the cells (Inside ignores solid faces).
@@ -156,7 +158,7 @@ export function ScaffoldPanel({ s, set, scale, sizeRange, remeshSize, closed, ri
       </div>
       {built && <p className="hint" role="status" data-tip={`The pipes’ control net: ${fmt(built.quads)} four-sided faces, smoothed into the pipes. The file sizes follow from it.`}>{stale ? 'Settings changed: the faded pipes are the last build. Build scaffold to update them. ' : ''}
         {fmt(built.stats.nodes)} joints, {fmt(built.stats.struts)} struts{built.stats.ends ? `, ${fmt(built.stats.ends)} open ends` : ''}{built.stats.crossings ? `, ${fmt(built.stats.crossings)} crossings` : ''}, built in {fmt(built.ms / 1000, 1)} s.
-        {wovenAdvice(built.stats)}{steepLine(built.stats, s.leastAngle, { aligned: !!rows && s.cellsFrom === 'remesh', shown: !stale })}{solidLine(built.stats)}{piecesLine(built.stats, s.kind === 'woven')}
+        {wovenAdvice(built.stats)}{steepLine(built.stats, s.leastAngle, { aligned: !!rows && s.cellsFrom === 'remesh', twisted: twisted && s.cellsFrom === 'remesh', shown: !stale })}{solidLine(built.stats)}{piecesLine(built.stats, s.kind === 'woven')}
         {built.stats.outside ? ` ${fmt(built.stats.outside)} points of the pipes lie outside the skin: a larger Edge clearance keeps them in.` : ''}
         {sizes && !stale ? ` Files: STL about ${mb(sizes.stl)}${sizes.stlLevels === 1 ? ' (smoothed once)' : ''}${sizes.stl > 50e6 ? ', large: slicers can be slow to open it, and larger cells make a smaller file' : ''}; ${built.stats.solid ? 'no STEP: it can’t hold the solid faces’ plate yet' : built.quads > MAX_STEP_FACES ? `no STEP: it would be about ${mb(sizes.step)}, too large for CAD apps` : `STEP about ${mb(sizes.step)}`}. Export from the bottom bar or the Export tab.` : ''}</p>}
     </section>

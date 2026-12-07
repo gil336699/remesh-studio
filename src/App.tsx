@@ -23,7 +23,8 @@ import { growthRange, MOST_TRIANGLES_OFFERED, roundSize, sizeRange } from './mes
 import { selectionArea, splitKeptEdges } from './mesh/edit'
 import { estimateTriangles, sizeForTriangles } from './mesh/estimate'
 import { type Axis, squeezedArea, STRETCH_RANGE, type Stretch, stretchDirection, TURNS_TOWARD } from './mesh/stretch'
-import { type Graded, type RemeshSettings as Settings, shapeOf, stretchOf } from './mesh/remesh'
+import { type Graded, type RemeshSettings as Settings, shapeOf, stretchOf, twistOf } from './mesh/remesh'
+import { TWIST_RANGE, TWIST_STEADY, twistLeanAt, twistRadii, type TwistRadii } from './mesh/twist'
 import { edgeLines, type EdgeLine, findPick, pickOf, REACH_RANGE, type RimGrading, spanOf } from './mesh/rimfield'
 import { KEEP_REFUSAL, roundProfile } from './mesh/aligned'
 import type { Measure } from './mesh/quality'
@@ -536,7 +537,7 @@ export default function App() {
       if (window.matchMedia('(max-width: 899px)').matches) document.querySelector('main canvas')?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' })
       setBuiltFor({ key: scaffoldKey, mesh: scaffoldFrom })
       const warn = r.stats.touching || (r.stats.closest !== undefined && r.stats.closest < 0.3) ? wovenAdvice(r.stats) : r.stats.outside ? ` ${fmt(r.stats.outside)} points of the pipes lie outside the skin: a larger Edge clearance keeps them in.` : ''
-      setStatus(`Scaffold built: ${fmt(r.stats.struts)} struts round ${fmt(r.stats.nodes)} joints, in ${fmt(r.ms / 1000, 1)} s.${r.source === 'own' ? ` Its cells come from their own remesh of ${fmt(r.cellTriangles)} triangles; the remesh you export is as it was.` : ''}${warn}${steepLine(r.stats, asked.leastAngle, { aligned: !!result?.settings.aligned && !ownCells, reshape: asked.reshape })}${solidLine(r.stats)}${piecesLine(r.stats, asked.kind === 'woven')}`)
+      setStatus(`Scaffold built: ${fmt(r.stats.struts)} struts round ${fmt(r.stats.nodes)} joints, in ${fmt(r.ms / 1000, 1)} s.${r.source === 'own' ? ` Its cells come from their own remesh of ${fmt(r.cellTriangles)} triangles; the remesh you export is as it was.` : ''}${warn}${steepLine(r.stats, asked.leastAngle, { aligned: !!result?.settings.aligned && !ownCells, twisted: !!twistOf(result?.settings) && !ownCells, reshape: asked.reshape })}${solidLine(r.stats)}${piecesLine(r.stats, asked.kind === 'woven')}`)
     } catch (e) {
       const m = (e as Error).message, fit = /(?:Triangle size|Size across) of ([0-9.]+) mm or more/.exec(m)
       setScaffoldFits(fit ? +fit[1] : null)
@@ -645,7 +646,12 @@ export default function App() {
   // With Aligned rows, the printable rule they follow (1.10), from the Scaffold tab as the next remesh would take it.
   const climbRule = useMemo(() => (alignedSet && !alignedWhyNot ? rowRuleOf(scaffold) : null), [alignedSet, alignedWhyNot, scaffold])
   const spiralSet = alignedSet ? settings.spiral ?? 0 : 0
-  const climb = useMemo<Climb>(() => ({ angle: scaffold.leastAngle, stretch: stretchSet && stretchSet.ratio > 1 ? stretchSet : null, aligned: alignedSet && !alignedWhyNot, rule: climbRule, spiral: spiralSet }), [scaffold.leastAngle, stretchSet, alignedSet, alignedWhyNot, climbRule, spiralSet])
+  // Twist (1.14, look only): where its walls are, for its hint and the Overhang view, once a model.
+  const twistShown = !!stretchSet && alongZ(stretchSet) && !settings.aligned && !settings.graded
+  const radii = useMemo(() => (twistShown && current ? twistRadiiOf(current) : null), [twistShown, current])
+  const twistSet = radii ? twistOf(settings) : 0
+  const climbTwist = useMemo(() => (twistSet && radii ? { lean: twistSet, cx: radii.cx, cy: radii.cy, widest: radii.widest } : null), [twistSet, radii])
+  const climb = useMemo<Climb>(() => ({ angle: scaffold.leastAngle, stretch: stretchSet && stretchSet.ratio > 1 ? stretchSet : null, aligned: alignedSet && !alignedWhyNot, rule: climbRule, spiral: spiralSet, twist: climbTwist }), [scaffold.leastAngle, stretchSet, alignedSet, alignedWhyNot, climbRule, spiralSet, climbTwist])
   const climbView = useMemo(() => (mode === 'climb' && shown ? climbFaces(shown.positions, shown.indices, climb) : null), [mode, shown, climb])
   const span = useMemo(() => (model ? spanOf(model.original) : 0), [model])
   const rimGrading = settings.graded?.rims ?? null
@@ -962,6 +968,12 @@ export default function App() {
                 style={{ ['--fill' as string]: `${(((settings.spiral ?? 0) - SPIRAL_RANGE[0]) / (SPIRAL_RANGE[1] - SPIRAL_RANGE[0])) * 100}%` }} onChange={e => setSettings(s => ({ ...s, spiral: +e.target.value }))} />
             </label>}
             {settings.aligned && !settings.graded && <p className="hint">{alignedNote(settings.stretch.ratio, scaffold, settings.spiral ?? 0)}</p>}
+            {twistShown && <label data-tip={`A look, not a printing aid. Turns each level slice of the model about the upright line through its middle before the remesh, by the same amount for each mm of height, so the cells lean round the model: rising to the right on the side facing you (counterclockwise seen from above), or, below 0, to the left. The number is the lean on the widest wall; narrower walls lean less, and a flat wall more toward its ends. The cells stay irregular, turned every way, and their lean makes one upper wall of each flatter, so many of their walls lie flatter than Self-supporting’s Least angle at any stretch, often more than with Stretched alone; Self-supporting and the Overhang view still show them. For spirals that print, on round models, use Aligned rows with Spiral. Below ${TWIST_STEADY}× the lean can wander, by up to about 11° at 1.5×. Not with Aligned rows or Graded.`}>
+              <span>Twist (look only)<b>{spiralText(settings.stretch.twist ?? 0)}</b></span>
+              <input type="range" min={TWIST_RANGE[0]} max={TWIST_RANGE[1]} step={1} value={settings.stretch.twist ?? 0} disabled={!model || !!busy || !radii} aria-valuetext={spiralText(settings.stretch.twist ?? 0)}
+                style={{ ['--fill' as string]: `${(((settings.stretch.twist ?? 0) - TWIST_RANGE[0]) / (TWIST_RANGE[1] - TWIST_RANGE[0])) * 100}%` }} onChange={e => setStretch({ twist: +e.target.value })} />
+            </label>}
+            {twistShown && model && (!radii || settings.stretch.twist) ? <p className="hint">{twistNote(settings.stretch.ratio, settings.stretch.twist ?? 0, radii)}</p> : null}
           </>}
           {estimate > 0 && <p className="hint">{sizeNote || (settings.graded
             ? `Between about ${fmt(roundTo3(estimate))} triangles (all at ${mm(settings.size)}) and ${fmt(roundTo3(gradedMost))} (all at ${mm(settings.graded.minSize)}, ${megabytes(stlBytes(gradedMost))} as STL); more where the surface bends${painted.finer ? ' or is painted finer' : ''}.${gradedMost > MOST_TRIANGLES_OFFERED ? ' If much of it bends, that is more than a browser holds well, and the remesh stops with a message; a larger Smallest size is safer.' : ''}`
@@ -1011,7 +1023,7 @@ export default function App() {
       </TabPanel>
       <TabPanel idBase="steps" id="scaffold" value={tab}>
         <ScaffoldPanel s={fitted} set={setScaffoldPatch} scale={scaffoldScale} sizeRange={[sizeMin, sizeMax]} remeshSize={result?.size ?? null} closed={!!model?.measure.closed} rims={!!model?.measure.rims} fits={scaffoldFits} remeshed={!!result && !showingModel} busy={!!busy || !model}
-          built={scaffoldBuilt} stale={scaffoldStale} solidFaces={model ? solidCount : 0} solidAll={allSolid} rows={result?.settings.aligned && settings.aligned ? { rule: result.settings.rule ?? null } : null} onBuild={() => void buildScaffold()} onFit={() => { const z = fitScaffold(); setStatus(`Fitted to the cells: struts ${fmt(2 * z.strut, 1)} mm thick, joints ${fmt(2 * z.node, 1)} mm.`) }} />
+          built={scaffoldBuilt} stale={scaffoldStale} solidFaces={model ? solidCount : 0} solidAll={allSolid} rows={result?.settings.aligned && settings.aligned ? { rule: result.settings.rule ?? null } : null} twisted={!!twistOf(result?.settings)} onBuild={() => void buildScaffold()} onFit={() => { const z = fitScaffold(); setStatus(`Fitted to the cells: struts ${fmt(2 * z.strut, 1)} mm thick, joints ${fmt(2 * z.node, 1)} mm.`) }} />
       </TabPanel>
       <TabPanel idBase="steps" id="send" value={tab}>
         <section>
@@ -1125,7 +1137,7 @@ export default function App() {
             <Row label="Triangles" a={fmt(before.triangles)} b={after && fmt(after.triangles)} />
             <Row label="Points" a={fmt(before.points)} b={after && fmt(after.points)} />
             <Row label="Edges" a={`${fmt(before.edgeMin, 1)}–${fmt(before.edgeMax, before.edgeMax < 10 ? 1 : 0)} mm`} b={after && `${fmt(after.edgeMin, 1)}–${fmt(after.edgeMax, 1)} mm`} />
-            <Row label={<span className="term" tabIndex={0} data-tip="Triangles whose smallest angle is under 20°. They shade and simulate poorly, make cells uneven, and grow poorly in Growth Studio, which splits edges by length, so a thin triangle stays thin. A stretched remesh is judged squeezed back, where its triangles are even.">{result?.shape === 'stretched' && !showingModel ? 'Thin, squeezed back' : 'Thin triangles'}</span>} a={pct(before.thinShare)} b={after && pct(after.thinShare)} />
+            <Row label={<span className="term" tabIndex={0} data-tip="Triangles whose smallest angle is under 20°. They shade and simulate poorly, make cells uneven, and grow poorly in Growth Studio, which splits edges by length, so a thin triangle stays thin. A stretched remesh is judged squeezed back, where its triangles are even, and a twisted one untwisted too.">{result?.shape === 'stretched' && !showingModel ? (twistOf(result.settings) ? 'Thin, untwisted' : 'Thin, squeezed back') : 'Thin triangles'}</span>} a={pct(before.thinShare)} b={after && pct(after.thinShare)} />
             <Row label="Sharp loops" a={fmt(before.sharpLoops)} b={after && fmt(after.sharpLoops)} />
             <Row label="Rims" a={before.rims ? mm(before.rimLength) : 'none'} b={after && (after.rims ? mm(after.rimLength) : 'none')} />
             {result && <Row label={<span className="term" tabIndex={0} data-tip="The farthest a new triangle sits from the original (at its centre, edge midpoints or corners, as the Gap view shows), and the farthest the original sits from the new mesh.">Farthest apart</span>} a="" b={`${fmt(result.check.maxGap, 2)} / ${fmt(result.check.back, 2)} mm`} />}
@@ -1248,13 +1260,35 @@ function withRule(s: RemeshSettings, sc: Parameters<typeof rowRuleOf>[0]): Remes
   if (rule) out.rule = rule
   // A spiral only lays Aligned rows; with none, or 0, the remesh and its recipe are as 1.10 made them.
   if (!s.aligned || !s.spiral) delete out.spiral
+  // Twist only where it applies (1.14); otherwise the remesh and its recipe are as 1.13 made them.
+  if (out.stretch && 'twist' in out.stretch && !twistOf(s)) { const st = { ...out.stretch }; delete st.twist; out.stretch = st }
   return out
+}
+// Twist's walls, found once a model (cheap, but the Remesh tab redraws often).
+const radiiChecks = new WeakMap<Mesh, TwistRadii | null>()
+const twistRadiiOf = (m: Mesh) => {
+  let r = radiiChecks.get(m)
+  if (r === undefined) { r = twistRadii(m); radiiChecks.set(m, r) }
+  return r
+}
+// What Twist's number gives on this model: the lean on its widest wall, and on its narrowest; that it is a look; and,
+// under TWIST_STEADY, that the lean wanders.
+function twistNote(k: number, lean: number, r: TwistRadii | null) {
+  if (!r) return 'Twist needs walls to lean the cells on, and this model has no face within 45° of upright.'
+  const narrow = Math.abs(twistLeanAt(k, lean, r.narrowest, r.widest).lean), side = lean > 0 ? 'right' : 'left'
+  // A flat wall turns out of its plane away from its nearest point to the line, so its cells lean more toward its ends.
+  const end = twistLeanAt(k, lean, r.widest, r.widest, r.ends), most = Math.abs(end.lean)
+  const shorter = +fmt(end.ratio, 1) < +fmt(k, 1) ? `, where they are ${fmt(end.ratio, 1)}× long, not ${fmt(k, 1)}×` : ''
+  const ends = most >= Math.abs(lean) + 0.5 ? `, up to ${fmt(most, 0)}° toward ${r.narrowest > 0.97 * r.widest ? 'their' : 'its'} ends${shorter}` : ''
+  const where = r.narrowest > 0.97 * r.widest ? `on every wall, all about ${mm(r.widest)} from the middle${ends}`
+    : `on the widest wall, ${mm(r.widest)} from the middle${ends}, and ${r.narrowest < 0.05 * r.widest ? 'next to none on walls near the middle' : `${fmt(narrow, 0)}° on the narrowest, ${mm(r.narrowest)} from it`}`
+  return `Look only: the cells lean ${Math.abs(lean)}° ${side} ${where}. They stay irregular and leaning, so many of their walls miss Self-supporting’s rule, and the Overhang view still shows them; for spirals that print, on round models, use Aligned rows with Spiral.${k < TWIST_STEADY ? ` At ${k}× the stretch is little more than the remesh’s own unevenness, so the lean can wander: on test cups and a box it came out up to 11° off at 1.5× and 4° at 2×, and within 4° at ${TWIST_STEADY}× and 3×.` : ''}`
 }
 const alongZ = (st: Stretch) => st.axis === 'z' && ((st.angle % 180) + 180) % 180 === 0
 
 function remeshLine(r: Remeshed) {
   const flagged = r.check.flagged
-  return `${r.retried ? 'It ran away on long CAD triangles, so they were split first and it ran again; Split long triangles first is now on for this model. ' : ''}Remeshed in ${fmt(r.ms / 1000, 1)} s: ${fmt(r.measure.triangles)} triangles${r.settings.aligned ? ` in level rows round Z${r.settings.spiral ? `, cells leaning ${spiralText(r.settings.spiral)}` : ''}` : ''}, edges ${fmt(r.measure.edgeMin, 1)}–${mm(r.measure.edgeMax)}, ${pct(r.measure.thinShare)} thin${shapeOf(r.settings) === 'stretched' ? ', judged before stretching (stretched triangles are long by design)' : ''}.${gradedNote(r)}`
+  return `${r.retried ? 'It ran away on long CAD triangles, so they were split first and it ran again; Split long triangles first is now on for this model. ' : ''}Remeshed in ${fmt(r.ms / 1000, 1)} s: ${fmt(r.measure.triangles)} triangles${r.settings.aligned ? ` in level rows round Z${r.settings.spiral ? `, cells leaning ${spiralText(r.settings.spiral)}` : ''}` : ''}${twistOf(r.settings) ? `, twisted so cells lean ${spiralText(twistOf(r.settings))} on the widest wall (a look)` : ''}, edges ${fmt(r.measure.edgeMin, 1)}–${mm(r.measure.edgeMax)}, ${pct(r.measure.thinShare)} thin${shapeOf(r.settings) === 'stretched' ? `, judged before ${twistOf(r.settings) ? 'twisting and ' : ''}stretching (stretched triangles are long by design)` : ''}.${gradedNote(r)}`
     + (flagged ? ` ${fmt(flagged)} flagged${r.check.crossings ? `, ${fmt(r.check.crossings)} of them crossing each other` : ''}: see Quality.` : ` ${keptLine(r.measure)}`)
 }
 

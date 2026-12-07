@@ -7,6 +7,7 @@ import type { CadShape } from './cad'
 import type { RemeshSettings } from './remesh'
 import { REACH_RANGE, type RimPick } from './rimfield'
 import { STRETCH_RANGE, type Stretch } from './stretch'
+import { TWIST_RANGE } from './twist'
 import { BRIDGE_RISE_RANGE, BRIDGE_SPAN_RANGE, LEAST_ANGLE_RANGE, SCAFFOLD_DEFAULTS, type ScaffoldKind, type ScaffoldSettings } from '../scaffold/build'
 import type { PipeSizes } from '../scaffold/tubes'
 import { SOLID_THICKNESS_RANGE } from '../scaffold/solid'
@@ -154,6 +155,14 @@ function readStep(x: unknown, n: number): Step {
         settings.spiral = t.spiral
       }
     }
+    // Twist (1.14, look only): only when set, so older recipes read as they did.
+    const tw = st && typeof st === 'object' ? st.twist : undefined
+    if (tw !== undefined && tw !== 0) {
+      if (!isNum(tw) || !(tw >= TWIST_RANGE[0] && tw <= TWIST_RANGE[1])) throw bad(`has a Twist outside ${TWIST_RANGE[0]}–${TWIST_RANGE[1]}°`)
+      const s2 = settings.stretch!
+      if (s2.ratio <= 1 || s2.axis !== 'z' || ((s2.angle % 180) + 180) % 180 !== 0 || settings.aligned || settings.graded) throw bad('has a Twist without a stretch along Z, not turned, or with Aligned rows or Graded, which it can’t be combined with')
+      settings.stretch = { ...s2, twist: tw }
+    }
     return { type: 'remesh', settings }
   }
   if (s.type === 'delete' || s.type === 'keep' || s.type === 'unkeep' || s.type === 'finer' || s.type === 'coarser' || s.type === 'resetSize' || s.type === 'solid' || s.type === 'unsolid') {
@@ -192,7 +201,8 @@ export function stepName(s: Step): string {
     const g = s.settings.graded, st = s.settings.stretch
     if (g) return `Remesh graded, ${mm(g.minSize)} to ${mm(s.settings.size)}${g.rims?.picks.length ? ', finer at rims' : ''}${st && st.ratio > 1 ? `, stretched ${st.ratio}× along ${st.axis.toUpperCase()}` : ''}`
     const sp = s.settings.spiral, rows = s.settings.aligned ? (sp ? `, spiral rows ${Math.abs(sp)}° ${sp > 0 ? 'right' : 'left'}` : ', aligned rows') : ''
-    if (st) return `Remesh stretched ${st.ratio}× along ${st.axis.toUpperCase()}${st.angle ? ` turned ${st.angle}°` : ''}, ${mm(s.settings.size)} across${rows}`
+    const tw = st?.twist && !s.settings.aligned ? `, twisted ${Math.abs(st.twist)}° ${st.twist > 0 ? 'right' : 'left'} (look only)` : ''
+    if (st) return `Remesh stretched ${st.ratio}× along ${st.axis.toUpperCase()}${st.angle ? ` turned ${st.angle}°` : ''}, ${mm(s.settings.size)} across${rows}${tw}`
     return `Remesh at ${mm(s.settings.size)}${rows}`
   }
   const what = s.type === 'delete' ? 'Delete' : s.type === 'keep' ? 'Keep as it is' : s.type === 'unkeep' ? 'Stop keeping' : s.type === 'finer' ? 'Finer' : s.type === 'coarser' ? 'Coarser' : s.type === 'resetSize' ? 'Reset size' : s.type === 'solid' ? 'Make solid' : 'Stop solid'

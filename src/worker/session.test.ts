@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { readStep } from '../mesh/stepFixtures'
 import { cadShape } from '../mesh/cad'
 import { meshHash } from '../mesh/hash'
-import { makeRecipe, parseRecipe } from '../mesh/recipe'
+import { makeRecipe, parseRecipe, stepName } from '../mesh/recipe'
 import { rimLoops } from '../mesh/clean'
 import type { Mesh } from '../mesh/types'
 import { Session } from './session'
@@ -124,6 +124,24 @@ describe('edits', () => {
     s.select('invert')
     expect(() => s.edit('delete')).toThrow(/every face/)
     expect(s.history.length).toBe(0)
+  })
+
+  it('remeshes Twist on a model with no wall as Stretched, and records it so; with Twist a runaway isn’t tried again, as Twist splits long slivers already (1.14)', async () => {
+    const st = { axis: 'z' as const, angle: 0, ratio: 2.5, twist: 20 }
+    const sheet = new Session()
+    sheet.open(openSquareSheet(40, 20), source('sheet'), 0.05)
+    const { settings } = await sheet.remesh({ ...SETTINGS, stretch: st })
+    expect(settings.stretch).toEqual({ axis: 'z', angle: 0, ratio: 2.5 })
+    expect(stepName(sheet.steps[sheet.steps.length - 1])).not.toMatch(/twist/)
+    let calls = 0
+    const runaway = (async () => { calls++; throw new Error('The remesh kept adding points and was stopped.') }) as unknown as ConstructorParameters<typeof Session>[0]
+    for (const [twist, tries] of [[20, 1], [0, 2]]) {
+      calls = 0
+      const cup = new Session(runaway)
+      cup.open(cadCup({ radius: 40, height: 100 }), { ...source('cup'), kind: 'stl' }, 0.05)
+      await expect(cup.remesh({ ...SETTINGS, size: 8, stretch: { ...st, twist } })).rejects.toThrow(/kept adding points/)
+      expect(calls).toBe(tries)
+    }
   })
 
   it('refuses a Triangle size too small for the browser before the engine runs out of memory', async () => {

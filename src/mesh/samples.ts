@@ -99,3 +99,13 @@ export function cadRevolve(profile: [number, number][], segments = 96): Mesh {
 export const STEPPED_POT: [number, number][] = [
   [17.5, 1.2], [40, 1.2], [42, 0], [57.5, 0], [57.5, 8.4], [56.3, 8.4], [56.3, 2.2], [52.5, 2.2], [52.5, 3.4], [50, 3.4], [55, 110],
   [53.8, 110], [48.8, 4.6], [17.5, 4.6]]
+
+// An open square box, w mm across and h tall, exported CAD-style: each flat face two triangles (so its walls are two
+// long triangles each), with CAD face numbers: the floor 0, the walls 1 to 4.
+export function cadBox(w = 80, h = 110): Mesh {
+  const a = w / 2
+  const P = [-a, -a, 0, a, -a, 0, a, a, 0, -a, a, 0, -a, -a, h, a, -a, h, a, a, h, -a, a, h]
+  const F = [0, 2, 1, 0, 3, 2]
+  for (let i = 0; i < 4; i++) { const j = (i + 1) % 4; F.push(i, j, j + 4, i, j + 4, i + 4) }
+  return { positions: Float64Array.from(P), indices: Uint32Array.from(F), cad: Int32Array.from([0, 0, 1, 1, 2, 2, 3, 3, 4, 4]) }
+}

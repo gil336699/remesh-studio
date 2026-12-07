@@ -10,7 +10,8 @@ import { sizeRange } from '../mesh/export'
 import { backDistance, FaceGrid, faceNormal, gapMap, measure, selfCrossings, wallCheck } from '../mesh/quality'
 import { UNITS, type Pick, type Recipe, type Source, type Step, type Unit } from '../mesh/recipe'
 import { stepName } from '../mesh/recipe'
-import { checkSize, remesh, type RemeshResult, type RemeshSettings, smallestSize, stretchOf } from '../mesh/remesh'
+import { checkSize, remesh, type RemeshResult, type RemeshSettings, smallestSize, stretchOf, twistOf } from '../mesh/remesh'
+import { twistRadii } from '../mesh/twist'
 import { edgeLines, findPick, rimFactors, spanOf, surfaceDistance } from '../mesh/rimfield'
 import { scaleAlong, stretchDirection } from '../mesh/stretch'
 import { extendFactors, pointFactors } from '../mesh/sizes'
@@ -325,10 +326,14 @@ export class Session {
       return { out: await this.remesher(prep.mesh, run, locked, (p, ps) => onProgress?.(p, ps, retried)), locked }
     }
     let settings = { ...asked }, retried = false, run
+    // Twist (1.14) on a model with no wall to lean the cells on is remeshed as Stretched, and recorded so: the recipe, the
+    // step's name and the export's header say what was made.
+    const twisted = !!twistOf(settings) && !!twistRadii(m)
+    if (twistOf(settings) && !twisted) { const st = { ...settings.stretch! }; delete st.twist; settings = { ...settings, stretch: st } }
     const started = performance.now()
     try { run = await attempt(settings) } catch (e) {
-      // A runaway on long CAD slivers: split them and try once more, and say so.
-      if (settings.splitLong || !(e instanceof Error) || !/kept adding points/.test(e.message)) throw e
+      // A runaway on long CAD slivers: split them and try once more, and say so. Twist splits them already, finer.
+      if (settings.splitLong || twisted || !(e instanceof Error) || !/kept adding points/.test(e.message)) throw e
       settings = { ...settings, splitLong: true }; retried = true
       onProgress?.(0, 10, true)
       run = await attempt(settings)

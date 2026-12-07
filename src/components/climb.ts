@@ -29,12 +29,24 @@
 // (spiralStretchFor, as the rows are laid). A face steeper than the angle can still be too flat for the lean: where
 // even walls running straight along it, at the lean from upright, climb less steeply than the angle, no stretch is
 // enough, and it shows red with the flat faces.
+//
+// With Twist (1.14, look only) the remesh is even on the model twisted and squeezed (mesh/twist.ts). Taken as
+// Stretched's is, its cells point up there, and come back in level rows, as long and leaning as the twist makes them on
+// each face (twistCell): the lean set on the widest wall, less on narrower ones, more toward a flat wall's ends, and on
+// a face leaning from upright, the squeeze and the shear up it both less. That is a spiral lattice, so a face's need is
+// spiralStretchFor's at its own lean, and what it has is its cells' length. Level rows aren't quite the best case once
+// cells lean (turned a few degrees, a lattice's flattest wall climbs a few degrees more), and the remesh's cells are
+// irregular, turned every way, so this is further from what it builds than Aligned rows' is.
 import { MOST_RULE, type RowRule, ruleAim, ruleNeed, spiralStretchFor, taller } from '../mesh/aligned'
 import { type Stretch, stretchDirection } from '../mesh/stretch'
+import { twistCell, twistFactors } from '../mesh/twist'
 
 // aligned: the remesh lays the model in Aligned rows (a stretch along Z, a round model); rule: the printable rule they
 // follow (mesh/aligned.ts rowRuleOf), or none; spiral: their lean from upright, degrees (1.11), or none.
-export type Climb = { angle: number; stretch: Stretch | null; aligned?: boolean; rule?: RowRule | null; spiral?: number }
+// twist: the Twist the remesh makes (1.14), its lean on the widest wall, degrees, and the line it turns about, with the
+// widest wall's distance from it (mesh/twist.ts twistRadii); only with a stretch along Z, not Aligned rows.
+export type ClimbTwist = { lean: number; cx: number; cy: number; widest: number }
+export type Climb = { angle: number; stretch: Stretch | null; aligned?: boolean; rule?: RowRule | null; spiral?: number; twist?: ClimbTwist | null }
 // The stretch is enough green; needs more from light amber (a little) to deep orange (twice or more what it has);
 // flatter than the angle dark red; on the bed clay. They differ in grayscale too.
 export const CLIMB_COLOURS = { covered: '#4caf72', little: '#f2c14e', lot: '#c25e00', flat: '#a3221a', bed: '#e4e0da' }
@@ -61,6 +73,8 @@ export function climbFaces(P: ArrayLike<number>, F: ArrayLike<number>, c: Climb)
   const closer = rule ? new Float32Array(nf).fill(1) : null
   // A spiral's searches, once for each lean of face to a hundredth of a degree: they cost a few hundred lattices each.
   const lean0 = c.aligned ? c.spiral ?? 0 : 0, spiralNeeds = new Map<number, number>(), ruleNeeds = new Map<number, ReturnType<typeof ruleNeed>>()
+  const twist = !c.aligned && c.twist?.lean && c.twist.widest > 0 && c.stretch && c.stretch.ratio > 1 && c.stretch.axis === 'z' && ((c.stretch.angle % 180) + 180) % 180 === 0 ? c.twist : null
+  const tf = twist ? twistFactors(c.stretch!.ratio, twist.lean) : null, twistNeeds = new Map<number, number>()
   const area: [number, number, number, number] = [0, 0, 0, 0]
   let z0 = Infinity
   for (let i = 2; i < P.length; i += 3) z0 = Math.min(z0, P[i])
@@ -80,6 +94,18 @@ export function climbFaces(P: ArrayLike<number>, F: ArrayLike<number>, c: Climb)
     if (Math.abs(nz) > 0.99 && Math.max(P[a + 2], P[b + 2], P[e + 2]) <= z0 + BED) { kind[f] = 0; area[0] += ar; continue }
     let r = needFor(c.angle, lean)
     if (!Number.isFinite(r)) { need[f] = r; kind[f] = 3; area[3] += ar; continue }
+    if (twist && tf) {
+      // The face's cells, at its centre; the searches once for each lean of face and of cell to a tenth of a degree.
+      const cell = twistCell(tf, twist.widest, (P[a] + P[b] + P[e]) / 3 - twist.cx, (P[a + 1] + P[b + 1] + P[e + 1]) / 3 - twist.cy, [nx, ny, nz])
+      const lk = Math.round(lean * 10), ck = Math.round(Math.abs(cell.lean) * 10), key = lk * 10_000 + ck
+      let w = twistNeeds.get(key)
+      if (w === undefined) { w = spiralStretchFor(Math.sin((lk / 10) * (Math.PI / 180)), ck / 10, c.angle, Infinity) ?? Infinity; twistNeeds.set(key, w) }
+      need[f] = w
+      if (!Number.isFinite(w)) { kind[f] = 3; area[3] += ar; continue }
+      have[f] = cell.ratio
+      if (cell.ratio >= w - 1e-9) { kind[f] = 1; area[1] += ar } else { kind[f] = 2; area[2] += ar; most = Math.max(most, w) }
+      continue
+    }
     if (lean0) {
       const key = Math.round(lean * 100)
       let w = spiralNeeds.get(key)

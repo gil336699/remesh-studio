@@ -1,9 +1,8 @@
 // The mesh worker owns the mesh: it reads and cleans files, edits them, runs the remesh engine, the checks and
 // recipes, and writes exports, so the page never waits on them. The state lives in a Session (session.ts). The page
 // keeps copies of what it needs, so when it stops a remesh by ending this worker, a new one is given them back.
-import { shapeNote, stretchOf } from '../mesh/remesh'
+import { remeshAngles, shapeNote, stretchOf } from '../mesh/remesh'
 import { engineMessage } from './engineMessage'
-import { scaleAlong, stretchDirection } from '../mesh/stretch'
 import { cellWalls, exportCellsObj, makeCells, type Cells } from '../mesh/cells'
 import { exportObj, exportStl } from '../mesh/export'
 import { fnv, meshHash } from '../mesh/hash'
@@ -128,15 +127,8 @@ function editedReply(id: number, message: string): [Edited, Transferable[]] {
 }
 
 function remeshedReply(id: number, r: RemeshOutcome, size: number): [Remeshed, Transferable[]] {
-  // Stretched triangles are long by design, so a triangle counts as thin only if it is thin both as it is and squeezed
-  // back, where the remesh made it even: its smallest angle is the larger of the two. Kept faces, split evenly as they
-  // are, would look thin squeezed back.
-  const st = stretchOf(r.settings)
-  const own = smallestAngles(r.out.mesh)
-  const angles = st ? (() => {
-    const sq = smallestAngles({ positions: scaleAlong(r.out.mesh.positions, stretchDirection(st), 1 / st.ratio), indices: r.out.mesh.indices })
-    return own.map((a, f) => Math.max(a, sq[f]))
-  })() : own
+  // Thin as the remesh made it (remeshAngles): stretched, and twisted, triangles are long by design.
+  const st = stretchOf(r.settings), angles = remeshAngles(r.out, r.settings)
   // Its sharp lines are the engine's: stretched back, long triangles on a round wall meet at angles that read as sharp.
   const v = { ...view(r.out.mesh, r.check.flagged, angles, st ? r.out.features : undefined), gaps: r.gaps.slice() }
   const m = measure(r.out.mesh, sharpAngle, st ? r.out.features : undefined)

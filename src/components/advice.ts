@@ -45,8 +45,9 @@ export function piecesLine(st: { pieces?: number[]; floating?: number; touching?
 /** What a Self-supporting build did (1.7): arches made and joints eased, and whether any strut is still flatter than
  * the least angle, and where. Struts along rims and sharp edges keep the model's own line, flat or not. */
 // o (1.10): whether the cells came from a remesh in Aligned rows, whether Arches and easing were on, and whether the
-// red lines are in the view (not while the build is out of date).
-export function steepLine(st: { steep?: { split: number; eased: number; left: number; kept: number; least: number; angle?: number; bridges?: number; checked?: boolean; rule?: { flat: number; flatEdge: number; lowest: number; unheld: number; long: number; climbs: number; longest: number } } }, asked: number, o: { aligned?: boolean; reshape?: boolean; shown?: boolean } = {}): string {
+// red lines are in the view (not while the build is out of date); twisted (1.14): whether they came from a remesh with
+// Twist, a look whose cells stay irregular.
+export function steepLine(st: { steep?: { split: number; eased: number; left: number; kept: number; least: number; angle?: number; bridges?: number; checked?: boolean; rule?: { flat: number; flatEdge: number; lowest: number; unheld: number; long: number; climbs: number; longest: number } } }, asked: number, o: { aligned?: boolean; reshape?: boolean; shown?: boolean; twisted?: boolean } = {}): string {
   const s = st.steep
   if (!s) return ''
   // Checked only, or with arches and easing: as asked, or as the build recorded it.
@@ -65,8 +66,12 @@ export function steepLine(st: { steep?: { split: number; eased: number; left: nu
       r.climbs ? `${fmt(r.climbs)} ${r.climbs === 1 ? 'climbs' : 'climb'} too much to bridge` : ''].filter(Boolean).join('; ')
     const rims = r.flatEdge ? ` ${fmt(r.flatEdge)} of them run along rims and sharp edges, which keep the model’s line.` : ''
     const help = !r.flat ? ''
-      : !reshape ? (o.aligned ? ' Where the surface is flatter than the angle, turns sharply into the bed, or turns too softly for its own row, no row climbs: Arches and easing can steepen these, but changes the cells.' : ' Aligned rows (Remesh tab) lay the triangles so the cells climb at the angle; or turn on Arches and easing, which changes the cells.')
-      : o.aligned ? ' Where the surface leans, cells need to run up it: more stretch (Remesh tab) can help; smaller cells only add struts there.' : ' Where the surface leans, cells need to run up it: Aligned rows or more stretch (Remesh tab) help; smaller cells only add struts there.'
+      : !reshape ? (o.aligned ? ' Where the surface is flatter than the angle, turns sharply into the bed, or turns too softly for its own row, no row climbs: Arches and easing can steepen these, but changes the cells.'
+        : o.twisted ? ' Twist (Remesh tab) is a look: its cells stay irregular and leaning, so many of their walls lie flat. Aligned rows with Spiral lay leaning cells that climb at the angle; or turn on Arches and easing, which changes the cells.'
+        : ' Aligned rows (Remesh tab) lay the triangles so the cells climb at the angle; or turn on Arches and easing, which changes the cells.')
+      : o.aligned ? ' Where the surface leans, cells need to run up it: more stretch (Remesh tab) can help; smaller cells only add struts there.'
+      : o.twisted ? ' Twist (Remesh tab) is a look: its cells stay irregular and leaning, so many of their walls lie flat. Aligned rows with Spiral lay leaning cells that climb; smaller cells only add struts there.'
+      : ' Where the surface leans, cells need to run up it: Aligned rows or more stretch (Remesh tab) help; smaller cells only add struts there.'
     return ` Self-supporting: ${did ? `${did}, but ` : ''}${fmt(bad)} ${bad === 1 ? 'segment stays' : 'segments stay'} too flat to print without supports${o.shown === false ? '' : ' (red in the view)'}, the lowest ${fmt(r.lowest, 1)} mm up${why ? `: ${why}` : ''}.${rims}${help}`
   }
   const rims = s.kept ? ` Rims and sharp edges keep the model’s line (${fmt(s.kept)} ${s.kept === 1 ? 'strut' : 'struts'} there lie flatter).` : ''

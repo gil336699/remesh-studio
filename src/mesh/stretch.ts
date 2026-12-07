@@ -12,7 +12,9 @@ import type { Mesh } from './types'
 export type Axis = 'x' | 'y' | 'z'
 // The direction is an axis, or an angle in degrees: from X toward Y about Z, from Y toward Z about X, from Z toward X
 // about Y, so each axis's angle turns it toward the next one.
-export type Stretch = { axis: Axis; angle: number; ratio: number }
+// twist (1.14, look only): along Z only, not turned, with Aligned rows and Graded off; the cells lean that many degrees
+// round Z on the model's widest wall, less on narrower ones (mesh/twist.ts). 0 or missing: none.
+export type Stretch = { axis: Axis; angle: number; ratio: number; twist?: number }
 
 export const STRETCH_RANGE: [number, number] = [1, 6]
 

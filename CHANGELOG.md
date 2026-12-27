@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.14.1 2026-12-27
+
+- **The remesh is 5 to 10 times faster on most models, and its result is the same to the last bit.** Before, most of its time went into finding the nearest place on the original for every point again and again. Now each search starts from the triangle the point was near last time, a quick test on a triangle's plane comes before the full distance, normals that nothing reads aren't worked out, and the collapse and flip sweeps come back only to edges where something changed. The speed-ups are those made for Vessel Studio 3D 1.23.6, ported by hand onto this app's own changes to the engine (the thin-wall guard, the flip guard, even rims).
+- Measured in the app (the production build, Google Chrome 159, M1 Max, 27 December 2026), three runs of each version, alternating; the middle one is given. The remesh is the time the app shows; the wait is from the click to the result. The file exported was the same in all six runs of every model:
+
+  | Model | Triangle size | Remesh, 1.14.0 | 1.14.1 | Wait, 1.14.0 | 1.14.1 |
+  | --- | --- | --- | --- | --- | --- |
+  | Sample vase | 4 mm | 0.2 s | 0.1 s | 0.8 s | 0.7 s |
+  | Test prism, top kept | 1.7 mm | 4.4 s | 0.5 s | 4.6 s | 0.8 s |
+  | Vase base | 4 mm | 1.2 s | 0.2 s | 1.9 s | 1.0 s |
+  | YogaMatHanger_v3 | 5.7 mm | 1.1 s | 0.1 s | 1.9 s | 0.9 s |
+  | PonyBeads_5x | 1.4 mm | 3.1 s | 0.4 s | 4.7 s | 2.0 s |
+  | Compost_box | 9.6 mm | 5.6 s | 1.0 s | 8.6 s | 3.9 s |
+  | Vpenholder_2 | 2 mm | 6.4 s | 0.6 s | 8.0 s | 2.2 s |
+  | Flower pot | 5.3 mm | 6.7 s | 0.8 s | 14.3 s | 8.6 s |
+  | Flower pot, run away and split | 3.5 mm | 24.2 s | 3.4 s | 41.3 s | 20.7 s |
+  | Sample vase, very fine | 0.5 mm | 44.6 s | 19.9 s | 75.4 s | 56.8 s |
+  | Woven vase scaffold | 1 mm | 14.1 s | 8.0 s | 112 s | 108 s |
+  | Jewelry tree | 1.5 mm | 63.1 s | 7.6 s | 102 s | 47.9 s |
+
+- **What is left of the wait is mostly the checks after the remesh** (wall gaps, distance from the original), which this version doesn't change. The gain in the remesh itself is smaller, about 2 times, where the result has hundreds of thousands of triangles.
+- **Memory**: large models need less (the woven vase 655 MB, before 818; the very fine vase 621 MB, before 718), small ones the same. The browser gives memory in jumps of a fifth, so a few models can still end 2 to 8 MB higher.
+- **How the result stays the same.** Where a point is as near to one triangle as to another, the one met first wins, so a search in another order can give another mesh: with the quick search alone, 4 of 92 test remeshes did, Vpenholder_2 at 2 mm among them. The quick search is trusted only where the old order is bound to end at the same triangle; otherwise the old search runs. Old and new engines were compared on 101 remeshes, from a tetrahedron to results of 386,000 triangles, over every remesh option, and on about 8,600 random shapes: all the same.
+- **A new test** holds 39 remeshes to fingerprints of every bit from 1.14.0's engine. Of 14 engines broken on purpose, it fails 13; the last leaves out a second safety rule, which made no difference on any shape tried.
+
 ## 1.14.0 2026-12-07
 
 - **Twist (look only)**, under Stretched along Z with Aligned rows off, leans the cells round the model on any shape, round or not: −45° to 45°, Off to start, positive rising to the right on the side facing you (counterclockwise seen from above), as with Spiral. Before, cells leaned only with Aligned rows' Spiral, on round models. It is a look, not a printing aid, and its name, tip, hint and the status say so: the cells stay irregular, turned every way, and their lean makes one upper wall of each flatter, so many of their walls lie flatter than Self-supporting's Least angle at any stretch, often more than with Stretched alone (see the table below). Self-supporting and the Overhang view check and flag them as before; for spirals that print, on round models, Aligned rows with Spiral is the one to use.

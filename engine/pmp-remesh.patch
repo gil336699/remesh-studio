@@ -1,5 +1,5 @@
 diff --git a/src/pmp/algorithms/remeshing.cpp b/src/pmp/algorithms/remeshing.cpp
-index 59040a56..a9b1127c 100644
+index 59040a56..5c97cc23 100644
 --- a/src/pmp/algorithms/remeshing.cpp
 +++ b/src/pmp/algorithms/remeshing.cpp
 @@ -9,6 +9,8 @@
@@ -11,7 +11,7 @@ index 59040a56..a9b1127c 100644
  
  #include "pmp/algorithms/curvature.h"
  #include "pmp/algorithms/normals.h"
-@@ -18,6 +20,23 @@
+@@ -18,233 +20,303 @@
  #include "pmp/bounding_box.h"
  
  namespace pmp {
@@ -34,80 +34,456 @@ index 59040a56..a9b1127c 100644
 +
  namespace {
  
++// Remesh Studio: pmp's tree of the model's triangles, laid out flat. It splits as pmp's does and searches in pmp's order,
++// so where faces are equally near (they share the nearest edge or corner) the same one wins. What is new only saves
++// work: a quick test on each face's plane, and a search that starts knowing a face near the point.
  class TriangleKdTree
-@@ -36,6 +55,8 @@ public:
+ {
+ public:
+-    TriangleKdTree(std::shared_ptr<const SurfaceMesh> mesh,
+-                   unsigned int max_faces = 10, unsigned int max_depth = 30);
+-
+-    ~TriangleKdTree() { delete root_; }
++    TriangleKdTree(const SurfaceMesh& mesh, unsigned int max_faces = 10, unsigned int max_depth = 30);
+ 
+     struct NearestNeighbor
+     {
+-        Scalar dist;
++        Scalar dist{std::numeric_limits<Scalar>::max()};
+         Face face;
+         Point nearest;
++        bool sure{false};  // whether pmp's order of search is bound to come out at this face, whatever else is near
      };
  
-     NearestNeighbor nearest(const Point& p) const;
-+    // Remesh Studio: the nearest face whose normal agrees with n (within 90°), for the thin-wall guard.
+-    NearestNeighbor nearest(const Point& p) const;
++    // The nearest face. hint: a face thought to be near, or -1; the answer is the same with any hint, or none.
++    NearestNeighbor nearest(const Point& p, int hint = -1) const;
++    // The nearest face whose normal agrees with n (within 90°), for the thin-wall guard.
 +    NearestNeighbor nearest_facing(const Point& p, const Point& n) const;
  
- private:
-     using Faces = std::vector<Face>;
-@@ -63,6 +84,8 @@ private:
+-private:
+-    using Faces = std::vector<Face>;
++    // A face's corners, as places and as points of the model, and its own normal, unnormalized.
++    const std::array<Point, 3>& places(Face f) const { return face_points_[f.idx()]; }
++    const std::array<Vertex, 3>& corners(Face f) const { return face_corners_[f.idx()]; }
++    Point facing(Face f) const
++    {
++        const auto& pos = face_points_[f.idx()];
++        return cross(pos[1] - pos[0], pos[2] - pos[0]);
++    }
  
-     void nearest_recurse(Node* node, const Point& point,
-                          NearestNeighbor& data) const;
-+    void nearest_facing_recurse(Node* node, const Point& point, const Point& n,
-+                                NearestNeighbor& data) const;
++private:
++    // A node's left side is the node after it.
+     struct Node
+     {
+-        Node() = default;
+-
+-        ~Node()
++        union
+         {
+-            delete faces;
+-            delete left_child;
+-            delete right_child;
+-        }
+-
+-        unsigned char axis;
+-        Scalar split;
+-        Faces* faces{nullptr};
+-        Node* left_child{nullptr};
+-        Node* right_child{nullptr};
++            Scalar split;
++            struct { int from, to; } faces;  // a leaf's, in leaf_faces_
++        };
++        int right;
++        int axis;  // 0 to 2, or -1 for a leaf
++    };
++    // Each face's plane: a face whose plane is farther than the nearest so far can't be nearer. A thin face (its height
++    // under a thousandth of its longest edge) has none, so it is always measured: its normal is too rounded to rely on,
++    // and so is pmp's distance to it, which can come out too small.
++    struct Plane
++    {
++        Point n;
++        Scalar d;
++    };
++    // The far sides of splits still to visit, each with its distance across the split. The tree is at most 30 deep.
++    struct Later
++    {
++        const Node* node;
++        Scalar dist;
+     };
  
-     Node* root_;
+-    void build_recurse(Node* node, unsigned int max_handles,
+-                       unsigned int depth);
++    void build(std::vector<int> faces, unsigned int max_faces, unsigned int depth);
++    template <bool Facing>
++    void search(const Point& p, const Point& n, NearestNeighbor& data) const;
++    void search_near(const Point& p, Scalar known, NearestNeighbor& data) const;
+ 
+-    void nearest_recurse(Node* node, const Point& point,
+-                         NearestNeighbor& data) const;
++    // A distance and a little more: far above rounding, far below anything that matters.
++    Scalar loosen(Scalar d) const { return d * (1 + 1e-8) + margin_; }
++    bool too_far(int f, const Point& p, Scalar reach) const { return fabs(dot(planes_[f].n, p) - planes_[f].d) > reach; }
+ 
+-    Node* root_;
++    std::vector<Node> nodes_;
++    std::vector<int> leaf_faces_;
      std::vector<std::array<Point, 3>> face_points_;
-@@ -207,6 +230,53 @@ TriangleKdTree::NearestNeighbor TriangleKdTree::nearest(const Point& p) const
-     return data;
++    std::vector<std::array<Vertex, 3>> face_corners_;
++    std::vector<Plane> planes_;
++    bool any_thin_{false};
++    Scalar margin_{0};
+ };
+ 
+-TriangleKdTree::TriangleKdTree(std::shared_ptr<const SurfaceMesh> mesh,
+-                               unsigned int max_faces, unsigned int max_depth)
++TriangleKdTree::TriangleKdTree(const SurfaceMesh& mesh, unsigned int max_faces, unsigned int max_depth)
+ {
+-    // init
+-    root_ = new Node();
+-    root_->faces = new Faces();
+-
+-    // collect faces and points
+-    root_->faces->reserve(mesh->n_faces());
+-    face_points_.reserve(mesh->n_faces());
+-    auto points = mesh->get_vertex_property<Point>("v:point");
+-
+-    for (const auto& f : mesh->faces())
++    auto points = mesh.get_vertex_property<Point>("v:point");
++    std::vector<int> faces;
++    faces.reserve(mesh.n_faces());
++    face_points_.reserve(mesh.n_faces());
++    face_corners_.reserve(mesh.n_faces());
++    planes_.reserve(mesh.n_faces());
++    for (auto f : mesh.faces())
+     {
+-        root_->faces->push_back(f);
+-
+-        auto v = mesh->vertices(f);
+-        const auto& p0 = points[*v];
+-        ++v;
+-        const auto& p1 = points[*v];
+-        ++v;
+-        const auto& p2 = points[*v];
++        faces.push_back((int)face_points_.size());
++        auto v = mesh.vertices(f);
++        const Vertex v0 = *v, v1 = *++v, v2 = *++v;
++        const Point p0 = points[v0], p1 = points[v1], p2 = points[v2], n = cross(p1 - p0, p2 - p0);
++        face_corners_.push_back({v0, v1, v2});
+         face_points_.push_back({p0, p1, p2});
++        const Scalar longest = std::max({sqrnorm(p1 - p0), sqrnorm(p2 - p1), sqrnorm(p0 - p2)});
++        const bool thin = !(sqrnorm(n) > 1e-6 * longest * longest);
++        any_thin_ = any_thin_ || thin;
++        const Point u = thin ? Point(0) : normalize(n);
++        planes_.push_back({u, dot(u, p0)});
++        for (const auto& q : {p0, p1, p2})
++            for (int a = 0; a < 3; ++a)
++                margin_ = std::max(margin_, 1e-8 * fabs(q[a]));
+     }
+-
+-    // call recursive helper
+-    build_recurse(root_, max_faces, max_depth);
++    build(std::move(faces), max_faces, max_depth);
  }
  
-+TriangleKdTree::NearestNeighbor TriangleKdTree::nearest_facing(const Point& p, const Point& n) const
+-void TriangleKdTree::build_recurse(Node* node, unsigned int max_faces,
+-                                   unsigned int depth)
++void TriangleKdTree::build(std::vector<int> faces, unsigned int max_faces, unsigned int depth)
+ {
+-    // should we stop at this level ?
+-    if ((depth == 0) || (node->faces->size() <= max_faces))
+-        return;
+-
+-    // compute bounding box
+-    BoundingBox bbox;
+-    for (const auto& f : *node->faces)
+-    {
+-        const auto idx = f.idx();
+-        bbox += face_points_[idx][0];
+-        bbox += face_points_[idx][1];
+-        bbox += face_points_[idx][2];
+-    }
++    const size_t at = nodes_.size();
++    nodes_.push_back({});
+ 
+-    // split longest side of bounding box
+-    Point bb = bbox.max() - bbox.min();
+-    Scalar length = bb[0];
++    std::vector<int> left, right;
+     int axis = 0;
+-    if (bb[1] > length)
+-        length = bb[(axis = 1)];
+-    if (bb[2] > length)
+-        length = bb[(axis = 2)];
+-
+-    // split in the middle
+-    const Scalar split = bbox.center()[axis];
+-
+-    // create children
+-    auto* left = new Node();
+-    left->faces = new Faces();
+-    left->faces->reserve(node->faces->size() / 2);
+-    auto* right = new Node();
+-    right->faces = new Faces;
+-    right->faces->reserve(node->faces->size() / 2);
+-
+-    // partition for left and right child
+-    for (const auto& f : *node->faces)
++    Scalar split = 0;
++    if (depth > 0 && faces.size() > max_faces)
+     {
+-        bool l = false, r = false;
+-
+-        const auto& pos = face_points_[f.idx()];
+-
+-        if (pos[0][axis] <= split)
+-            l = true;
+-        else
+-            r = true;
+-        if (pos[1][axis] <= split)
+-            l = true;
+-        else
+-            r = true;
+-        if (pos[2][axis] <= split)
+-            l = true;
+-        else
+-            r = true;
+-
+-        if (l)
++        // split the longest side of the faces' box in the middle
++        BoundingBox bbox;
++        for (int f : faces)
++            for (const auto& q : face_points_[f])
++                bbox += q;
++        const Point bb = bbox.max() - bbox.min();
++        Scalar length = bb[0];
++        if (bb[1] > length)
++            length = bb[(axis = 1)];
++        if (bb[2] > length)
++            length = bb[(axis = 2)];
++        split = bbox.center()[axis];
++        left.reserve(faces.size() / 2);
++        right.reserve(faces.size() / 2);
++        for (int f : faces)
+         {
+-            left->faces->push_back(f);
+-        }
+-
+-        if (r)
+-        {
+-            right->faces->push_back(f);
++            const auto& pos = face_points_[f];
++            const bool a = pos[0][axis] <= split, b = pos[1][axis] <= split, c = pos[2][axis] <= split;
++            if (a || b || c)
++                left.push_back(f);
++            if (!a || !b || !c)
++                right.push_back(f);
+         }
+     }
+ 
+-    // stop here?
+-    if (left->faces->size() == node->faces->size() ||
+-        right->faces->size() == node->faces->size())
++    // a leaf, if there is nothing to split or the split leaves every face on one side
++    if (left.empty() || right.empty() || left.size() == faces.size() || right.size() == faces.size())
+     {
+-        // compact my memory
+-        node->faces->shrink_to_fit();
+-
+-        // delete new nodes
+-        delete left;
+-        delete right;
+-
+-        // stop recursion
++        const int from = (int)leaf_faces_.size();
++        leaf_faces_.insert(leaf_faces_.end(), faces.begin(), faces.end());
++        nodes_[at].faces = {from, (int)leaf_faces_.size()};
++        nodes_[at].axis = -1;
+         return;
+     }
+ 
+-    // or recurse further?
+-    else
+-    {
+-        // free my memory
+-        delete node->faces;
+-        node->faces = nullptr;
+-
+-        // store internal data
+-        node->axis = axis;
+-        node->split = split;
+-        node->left_child = left;
+-        node->right_child = right;
+-
+-        // recurse to children
+-        build_recurse(node->left_child, max_faces, depth - 1);
+-        build_recurse(node->right_child, max_faces, depth - 1);
+-    }
++    std::vector<int>().swap(faces);
++    nodes_[at].split = split;
++    nodes_[at].axis = axis;
++    build(std::move(left), max_faces, depth - 1);
++    nodes_[at].right = (int)nodes_.size();
++    build(std::move(right), max_faces, depth - 1);
+ }
+ 
+-TriangleKdTree::NearestNeighbor TriangleKdTree::nearest(const Point& p) const
++// pmp's search, without the recursion: the near side of each split first, then the far side if it is near enough.
++template <bool Facing>
++void TriangleKdTree::search(const Point& p, const Point& qn, NearestNeighbor& data) const
+ {
+-    NearestNeighbor data;
+-    data.dist = std::numeric_limits<Scalar>::max();
+-    nearest_recurse(root_, p, data);
+-    return data;
++    Later later[64];
++    int waiting = 0;
++    const Node* node = &nodes_[0];
++    for (;;)
++    {
++        while (node->axis >= 0)
++        {
++            const Scalar dist = p[node->axis] - node->split;
++            const bool low = dist <= 0.0;
++            const Node *left = node + 1, *right = &nodes_[node->right];
++            later[waiting++] = {low ? right : left, fabs(dist)};
++            node = low ? left : right;
++        }
++        for (int i = node->faces.from; i < node->faces.to; ++i)
++        {
++            const int f = leaf_faces_[i];
++            if (too_far(f, p, loosen(data.dist)))
++                continue;
++            const auto& pos = face_points_[f];
++            if constexpr (Facing)
++                if (dot(cross(pos[1] - pos[0], pos[2] - pos[0]), qn) <= 0)
++                    continue;
++            Point n;
++            const Scalar d = dist_point_triangle(p, pos[0], pos[1], pos[2], n);
++            if (d < data.dist)
++                data.dist = d, data.face = Face(f), data.nearest = n;
++        }
++        do
++        {
++            if (!waiting)
++                return;
++            --waiting;
++        } while (!(later[waiting].dist < data.dist));
++        node = later[waiting].node;
++    }
+ }
+ 
+-void TriangleKdTree::nearest_recurse(Node* node, const Point& point,
+-                                     NearestNeighbor& data) const
++// The nearest face, knowing that one is at a distance of known: what is farther is left out from the start, so fewer faces
++// are measured than in pmp's own search. Sets data.sure where that one is bound to come out at the same face:
++// - It meets the point's own leaf first. If the nearest face is in that leaf, pmp has it from there on, and goes only
++//   where this search went too, which found nothing nearer. Faces as near elsewhere don't replace it.
++// - If it is in another leaf, pmp may meet a face as near before it, so no other may be about as near. Nor may the model
++//   have thin faces, as pmp may go where this search didn't and meet one that seems nearer than it is.
++void TriangleKdTree::search_near(const Point& p, Scalar known, NearestNeighbor& data) const
+ {
+-    // terminal node?
+-    if (!node->left_child)
++    Later later[64];
++    int waiting = 0;
++    bool own_leaf = true, found_in_own = false;
++    Scalar reach = loosen(known), second = std::numeric_limits<Scalar>::max();
++    const Node* node = &nodes_[0];
++    for (;;)
+     {
+-        for (const auto& f : *node->faces)
++        while (node->axis >= 0)
++        {
++            const Scalar dist = p[node->axis] - node->split;
++            const bool low = dist <= 0.0;
++            const Node *left = node + 1, *right = &nodes_[node->right];
++            if (fabs(dist) < reach)
++                later[waiting++] = {low ? right : left, fabs(dist)};
++            node = low ? left : right;
++        }
++        for (int i = node->faces.from; i < node->faces.to; ++i)
+         {
++            const int f = leaf_faces_[i];
++            if (too_far(f, p, reach))
++                continue;
++            const auto& pos = face_points_[f];
+             Point n;
+-            const auto& pos = face_points_[f.idx()];
+-            auto d = dist_point_triangle(point, pos[0], pos[1], pos[2], n);
++            const Scalar d = dist_point_triangle(p, pos[0], pos[1], pos[2], n);
+             if (d < data.dist)
+             {
+-                data.dist = d;
+-                data.face = f;
+-                data.nearest = n;
++                second = data.dist;
++                data.dist = d, data.face = Face(f), data.nearest = n;
++                found_in_own = own_leaf;
++                reach = std::min(reach, loosen(d));
+             }
++            else if (d < second && data.face != Face(f))
++                second = d;
+         }
++        own_leaf = false;
++        do
++        {
++            if (!waiting)
++            {
++                // A thin face's distance, if that is what was known, may be too small to have found anything by.
++                data.sure = data.dist <= known && (found_in_own || (!any_thin_ && second > loosen(data.dist)));
++                return;
++            }
++            --waiting;
++        } while (!(later[waiting].dist < reach));
++        node = later[waiting].node;
+     }
++}
+ 
+-    // non-terminal node
+-    else
++TriangleKdTree::NearestNeighbor TriangleKdTree::nearest(const Point& p, int hint) const
 +{
 +    NearestNeighbor data;
-+    data.dist = std::numeric_limits<Scalar>::max();
-+    nearest_facing_recurse(root_, p, n, data);
++    Scalar known = std::numeric_limits<Scalar>::max();
++    if (hint >= 0)
+     {
+-        const Scalar dist = point[node->axis] - node->split;
+-
+-        if (dist <= 0.0)
+-        {
+-            nearest_recurse(node->left_child, point, data);
+-            if (fabs(dist) < data.dist)
+-                nearest_recurse(node->right_child, point, data);
+-        }
+-        else
+-        {
+-            nearest_recurse(node->right_child, point, data);
+-            if (fabs(dist) < data.dist)
+-                nearest_recurse(node->left_child, point, data);
+-        }
++        const auto& pos = face_points_[hint];
++        Point n;
++        known = dist_point_triangle(p, pos[0], pos[1], pos[2], n);
+     }
++    search_near(p, known, data);
++    if (!data.sure)
++    {
++        data = NearestNeighbor();
++        search<false>(p, p, data);
++    }
 +    return data;
 +}
 +
-+void TriangleKdTree::nearest_facing_recurse(Node* node, const Point& point, const Point& qn,
-+                                            NearestNeighbor& data) const
++TriangleKdTree::NearestNeighbor TriangleKdTree::nearest_facing(const Point& p, const Point& n) const
 +{
-+    if (!node->left_child)
-+    {
-+        for (const auto& f : *node->faces)
-+        {
-+            const auto& pos = face_points_[f.idx()];
-+            const Point fn = cross(pos[1] - pos[0], pos[2] - pos[0]);
-+            if (dot(fn, qn) <= 0)
-+                continue;
-+            Point n;
-+            auto d = dist_point_triangle(point, pos[0], pos[1], pos[2], n);
-+            if (d < data.dist)
-+            {
-+                data.dist = d;
-+                data.face = f;
-+                data.nearest = n;
-+            }
-+        }
-+    }
-+    else
-+    {
-+        const Scalar dist = point[node->axis] - node->split;
-+        if (dist <= 0.0)
-+        {
-+            nearest_facing_recurse(node->left_child, point, qn, data);
-+            if (fabs(dist) < data.dist)
-+                nearest_facing_recurse(node->right_child, point, qn, data);
-+        }
-+        else
-+        {
-+            nearest_facing_recurse(node->right_child, point, qn, data);
-+            if (fabs(dist) < data.dist)
-+                nearest_facing_recurse(node->left_child, point, qn, data);
-+        }
-+    }
-+}
-+
- void TriangleKdTree::nearest_recurse(Node* node, const Point& point,
-                                      NearestNeighbor& data) const
- {
-@@ -266,6 +336,7 @@ private:
++    NearestNeighbor data;
++    search<true>(p, n, data);
++    return data;
+ }
+ 
+ class Remeshing
+@@ -266,13 +338,33 @@ private:
      void split_long_edges();
      void collapse_short_edges();
      void flip_edges();
@@ -115,10 +491,19 @@ index 59040a56..a9b1127c 100644
      void tangential_smoothing(unsigned int iterations);
      void remove_caps();
  
-@@ -274,6 +345,19 @@ private:
+-    Point minimize_squared_areas(Vertex v);
+     Point weighted_centroid(Vertex v);
  
-     void project_to_reference(Vertex v);
- 
+-    void project_to_reference(Vertex v);
++    void project_to_reference(Vertex v, bool with_normal);
++    bool faces_all_agree(Vertex v, const Point& n) const;
++    // Remesh Studio: the points round each point, in order, listed once for a smoothing's rounds (the mesh's edges don't
++    // change in them). Empty for points on a rim, which aren't smoothed this way.
++    void list_rings();
++    void update_normals();
++    bool minimize_squared_areas_ring(Vertex v, Point& x) const;
++    std::vector<int> ring_at_, ring_;
++
 +    // Remesh Studio: the model's rims as segments in a grid, so rim points can slide along them.
 +    void build_rims();
 +    int nearest_on_rim(const Point& p, int loop, Point& q) const;
@@ -131,11 +516,49 @@ index 59040a56..a9b1127c 100644
 +    std::vector<int> rim_loop_;
 +    std::unordered_map<long long, std::vector<int>> rim_grid_;
 +    Scalar rim_cell_{0};
-+
+ 
      bool is_too_long(Vertex v0, Vertex v1) const
      {
-         return distance(points_[v0], points_[v1]) >
-@@ -347,6 +431,17 @@ void Remeshing::uniform_remeshing(Scalar edge_length, unsigned int iterations,
+@@ -286,8 +378,6 @@ private:
+     }
+ 
+     SurfaceMesh& mesh_;
+-    std::shared_ptr<SurfaceMesh> refmesh_;
+-
+     bool use_projection_;
+     std::unique_ptr<TriangleKdTree> kd_tree_;
+ 
+@@ -307,13 +397,15 @@ private:
+     EdgeProperty<bool> elocked_;
+     VertexProperty<Scalar> vsizing_;
+ 
+-    VertexProperty<Point> refpoints_;
+-    VertexProperty<Point> refnormals_;
+-    VertexProperty<Scalar> refsizing_;
++    // Remesh Studio: the model's normals and sizes as it was before the remesh; its triangles are in the tree.
++    std::vector<Point> refnormals_;
++    std::vector<Scalar> refsizing_;
++    // Remesh Studio: the face of the model each point was last nearest to, where its next search starts; -1 for none yet.
++    VertexProperty<int> vnear_;
+ };
+ 
+ Remeshing::Remeshing(SurfaceMesh& mesh)
+-    : mesh_(mesh), refmesh_(nullptr), kd_tree_(nullptr)
++    : mesh_(mesh), kd_tree_(nullptr)
+ {
+     if (!mesh_.is_triangle_mesh())
+         throw InvalidInputException("Input is not a triangle mesh!");
+@@ -340,13 +432,26 @@ void Remeshing::uniform_remeshing(Scalar edge_length, unsigned int iterations,
+     {
+         split_long_edges();
+ 
+-        vertex_normals(mesh_);
++        // Remesh Studio: with projection, the smoothing starts by setting every normal it reads.
++        if (!use_projection_)
++            vertex_normals(mesh_);
+ 
+         collapse_short_edges();
+ 
          flip_edges();
  
          tangential_smoothing(5);
@@ -153,7 +576,17 @@ index 59040a56..a9b1127c 100644
      }
  
      remove_caps();
-@@ -377,6 +472,18 @@ void Remeshing::adaptive_remeshing(Scalar min_edge_length,
+@@ -370,13 +475,27 @@ void Remeshing::adaptive_remeshing(Scalar min_edge_length,
+     {
+         split_long_edges();
+ 
+-        vertex_normals(mesh_);
++        // Remesh Studio: with projection, the smoothing starts by setting every normal it reads.
++        if (!use_projection_)
++            vertex_normals(mesh_);
+ 
+         collapse_short_edges();
+ 
          flip_edges();
  
          tangential_smoothing(5);
@@ -172,7 +605,15 @@ index 59040a56..a9b1127c 100644
      }
  
      remove_caps();
-@@ -424,6 +531,9 @@ void Remeshing::preprocessing()
+@@ -392,6 +511,7 @@ void Remeshing::preprocessing()
+     vlocked_ = mesh_.add_vertex_property<bool>("v:locked", false);
+     elocked_ = mesh_.add_edge_property<bool>("e:locked", false);
+     vsizing_ = mesh_.add_vertex_property<Scalar>("v:sizing");
++    vnear_ = mesh_.add_vertex_property<int>("v:near", -1);
+ 
+     // lock unselected vertices if some vertices are selected
+     auto vselected = mesh_.get_vertex_property<bool>("v:selected");
+@@ -424,6 +544,9 @@ void Remeshing::preprocessing()
      }
  
      // lock feature corners
@@ -182,7 +623,7 @@ index 59040a56..a9b1127c 100644
      for (auto v : mesh_.vertices())
      {
          if (vfeature_[v])
-@@ -433,7 +543,7 @@ void Remeshing::preprocessing()
+@@ -433,7 +556,7 @@ void Remeshing::preprocessing()
                  if (efeature_[mesh_.edge(h)])
                      ++c;
  
@@ -191,7 +632,7 @@ index 59040a56..a9b1127c 100644
                  vlocked_[v] = true;
          }
      }
-@@ -548,6 +658,14 @@ void Remeshing::preprocessing()
+@@ -548,27 +671,117 @@ void Remeshing::preprocessing()
              // store target edge length
              vsizing_[v] = h;
          }
@@ -206,10 +647,27 @@ index 59040a56..a9b1127c 100644
      }
  
      if (use_projection_)
-@@ -569,6 +687,95 @@ void Remeshing::preprocessing()
-         // build kd-tree
-         kd_tree_ = std::make_unique<TriangleKdTree>(refmesh_, 0);
-     }
+     {
+-        // build reference mesh
+-        refmesh_ = std::make_shared<SurfaceMesh>();
+-        refmesh_->assign(mesh_);
+-        vertex_normals(*refmesh_);
+-        refpoints_ = refmesh_->vertex_property<Point>("v:point");
+-        refnormals_ = refmesh_->vertex_property<Point>("v:normal");
+-
+-        // copy sizing field from mesh_
+-        refsizing_ = refmesh_->add_vertex_property<Scalar>("v:sizing");
+-        for (auto v : refmesh_->vertices())
++        // Remesh Studio: the model as it is now is the reference. Its normals were worked out at the start, and its
++        // triangles go in the tree, so pmp's copy of the whole mesh isn't needed. The points' own normals are only
++        // read while smoothing, so they are kept only then: splitting, when the points are most, needs less memory.
++        refnormals_.swap(vnormal_.vector());
++        mesh_.remove_vertex_property(vnormal_);
++        refsizing_ = vsizing_.vector();
++
++        // build kd-tree
++        kd_tree_ = std::make_unique<TriangleKdTree>(mesh_, 0);
++    }
 +
 +    build_rims();
 +}
@@ -231,7 +689,8 @@ index 59040a56..a9b1127c 100644
 +        Halfedge h = h0;
 +        size_t n = 0;
 +        do
-+        {
+         {
+-            refsizing_[v] = vsizing_[v];
 +            seen[h] = true;
 +            rim_a_.push_back(points_[mesh_.from_vertex(h)]);
 +            rim_b_.push_back(points_[mesh_.to_vertex(h)]);
@@ -260,10 +719,12 @@ index 59040a56..a9b1127c 100644
 +            if (cell.empty() || cell.back() != (int)s)
 +                cell.push_back((int)s);
 +            last = key;
-+        }
+         }
 +    }
 +}
-+
+ 
+-        // build kd-tree
+-        kd_tree_ = std::make_unique<TriangleKdTree>(refmesh_, 0);
 +// Remesh Studio: the nearest point q on the model's rim to p, on the given loop (−1: any). Returns the loop, or −1 if
 +// there is no rim. Searches the cells round p first, and every segment of the loop if none is there.
 +int Remeshing::nearest_on_rim(const Point& p, int loop, Point& q) const
@@ -294,7 +755,7 @@ index 59040a56..a9b1127c 100644
 +                        for (int s : it->second)
 +                            try_segment(s);
 +                }
-+    }
+     }
 +    if (found < 0)
 +        for (size_t s = 0; s < rim_a_.size(); ++s)
 +            try_segment((int)s);
@@ -302,24 +763,143 @@ index 59040a56..a9b1127c 100644
  }
  
  void Remeshing::postprocessing()
-@@ -597,6 +804,16 @@ void Remeshing::project_to_reference(Vertex v)
+@@ -577,6 +790,7 @@ void Remeshing::postprocessing()
+     mesh_.remove_vertex_property(vlocked_);
+     mesh_.remove_edge_property(elocked_);
+     mesh_.remove_vertex_property(vsizing_);
++    mesh_.remove_vertex_property(vnear_);
+ 
+     if (!has_feature_vertices_)
+     {
+@@ -588,7 +802,48 @@ void Remeshing::postprocessing()
+     }
+ }
+ 
+-void Remeshing::project_to_reference(Vertex v)
++// Remesh Studio: whether every triangle round v clearly faces n's way. Then so does v's normal, a sum of theirs with
++// positive weights, whose angles and roots needn't be worked out.
++bool Remeshing::faces_all_agree(Vertex v, const Point& n) const
++{
++    const Scalar nn = sqrnorm(n);
++    const Point p0 = points_[v];
++    const auto agrees = [&](const Point& a, const Point& b) {
++        const Point c = cross(a, b);
++        const Scalar d = dot(c, n);
++        return d > 0 && d * d > 1e-12 * sqrnorm(c) * nn;
++    };
++    if (!ring_at_.empty())
++    {
++        const int from = ring_at_[v.idx()], to = ring_at_[v.idx() + 1];
++        if (from == to)
++            return false;
++        const Point* P = points_.data();
++        Point a = P[ring_[to - 1]] - p0;
++        for (int i = from; i < to; ++i)
++        {
++            const Point b = P[ring_[i]] - p0;
++            if (!agrees(a, b))
++                return false;
++            a = b;
++        }
++        return true;
++    }
++    const Halfedge start = mesh_.halfedge(v);
++    if (!start.is_valid())
++        return false;
++    Halfedge h = start;
++    do
++    {
++        if (mesh_.is_boundary(h) ||
++            !agrees(points_[mesh_.to_vertex(h)] - p0, points_[mesh_.to_vertex(mesh_.next_halfedge(h))] - p0))
++            return false;
++        h = mesh_.ccw_rotated_halfedge(h);
++    } while (h != start);
++    return true;
++}
++
++void Remeshing::project_to_reference(Vertex v, bool with_normal)
+ {
+     if (!use_projection_)
+     {
+@@ -596,44 +851,54 @@ void Remeshing::project_to_reference(Vertex v)
+     }
  
      // find closest triangle of reference mesh
-     auto nn = kd_tree_->nearest(points_[v]);
-+    if (pmp_remesh_facing_guard)
+-    auto nn = kd_tree_->nearest(points_[v]);
++    auto nn = kd_tree_->nearest(points_[v], vnear_[v]);
++    vnear_[v] = (int)nn.face.idx();
++    // Remesh Studio: where the nearest triangle, sure to be found first, faces the point's way already, it is the nearest
++    // facing one too.
++    if (pmp_remesh_facing_guard && !(nn.sure && faces_all_agree(v, kd_tree_->facing(nn.face))))
 +    {
 +        const Point qn = vertex_normal(mesh_, v);
-+        auto facing = kd_tree_->nearest_facing(points_[v], qn);
-+        // Take the facing triangle only when it is within half a target edge of the nearest one, so a
-+        // point never jumps across the model to a far face that happens to face the same way.
-+        if (facing.dist < std::numeric_limits<Scalar>::max() &&
-+            facing.dist - nn.dist < 0.5 * vsizing_[v])
-+            nn = facing;
++        if (!(nn.sure && dot(kd_tree_->facing(nn.face), qn) > 0))
++        {
++            auto facing = kd_tree_->nearest_facing(points_[v], qn);
++            // Take the facing triangle only when it is within half a target edge of the nearest one, so a
++            // point never jumps across the model to a far face that happens to face the same way.
++            if (facing.dist < std::numeric_limits<Scalar>::max() &&
++                facing.dist - nn.dist < 0.5 * vsizing_[v])
++                nn = facing;
++        }
 +    }
      const Point p = nn.nearest;
      const Face f = nn.face;
  
-@@ -643,6 +860,7 @@ void Remeshing::split_long_edges()
+     // get face data
+-    auto fv = refmesh_->vertices(f);
+-    const Point p0 = refpoints_[*fv];
+-    const Point n0 = refnormals_[*fv];
+-    const Scalar s0 = refsizing_[*fv];
+-    ++fv;
+-    const Point p1 = refpoints_[*fv];
+-    const Point n1 = refnormals_[*fv];
+-    const Scalar s1 = refsizing_[*fv];
+-    ++fv;
+-    const Point p2 = refpoints_[*fv];
+-    const Point n2 = refnormals_[*fv];
+-    const Scalar s2 = refsizing_[*fv];
++    const auto& [v0, v1, v2] = kd_tree_->corners(f);
++    const auto& [p0, p1, p2] = kd_tree_->places(f);
+ 
+     // get barycentric coordinates
+     Point b = barycentric_coordinates(p, p0, p1, p2);
+ 
+     // interpolate normal
+-    Point n;
+-    n = (n0 * b[0]);
+-    n += (n1 * b[1]);
+-    n += (n2 * b[2]);
+-    n.normalize();
+-    assert(!std::isnan(n[0]));
++    // Remesh Studio: only where it is read, by the smoothing's first round.
++    if (with_normal)
++    {
++        Point n;
++        n = (refnormals_[v0.idx()] * b[0]);
++        n += (refnormals_[v1.idx()] * b[1]);
++        n += (refnormals_[v2.idx()] * b[2]);
++        n.normalize();
++        assert(!std::isnan(n[0]));
++        vnormal_[v] = n;
++    }
+ 
+     // interpolate sizing field
+     Scalar s;
+-    s = (s0 * b[0]);
+-    s += (s1 * b[1]);
+-    s += (s2 * b[2]);
++    s = (refsizing_[v0.idx()] * b[0]);
++    s += (refsizing_[v1.idx()] * b[1]);
++    s += (refsizing_[v2.idx()] * b[2]);
+ 
+     // set result
+     points_[v] = p;
+-    vnormal_[v] = n;
+     vsizing_[v] = s;
+ }
+ 
+@@ -643,6 +908,7 @@ void Remeshing::split_long_edges()
      Edge enew;
      bool ok, is_feature, is_boundary;
      int i;
@@ -327,7 +907,7 @@ index 59040a56..a9b1127c 100644
  
      for (ok = false, i = 0; !ok && i < 10; ++i)
      {
-@@ -653,6 +871,12 @@ void Remeshing::split_long_edges()
+@@ -653,6 +919,12 @@ void Remeshing::split_long_edges()
              v0 = mesh_.vertex(e, 0);
              v1 = mesh_.vertex(e, 1);
  
@@ -340,7 +920,7 @@ index 59040a56..a9b1127c 100644
              if (!elocked_[e] && is_too_long(v0, v1))
              {
                  const Point& p0 = points_[v0];
-@@ -664,6 +888,15 @@ void Remeshing::split_long_edges()
+@@ -664,9 +936,20 @@ void Remeshing::split_long_edges()
                  vnew = mesh_.add_vertex((p0 + p1) * 0.5f);
                  mesh_.split(e, vnew);
  
@@ -354,9 +934,67 @@ index 59040a56..a9b1127c 100644
 +                            elocked_[mesh_.edge(h)] = true;
 +
                  // need normal or sizing for adaptive refinement
-                 vnormal_[vnew] = vertex_normal(mesh_, vnew);
+-                vnormal_[vnew] = vertex_normal(mesh_, vnew);
++                if (!use_projection_)
++                    vnormal_[vnew] = vertex_normal(mesh_, vnew);
                  vsizing_[vnew] = 0.5f * (vsizing_[v0] + vsizing_[v1]);
-@@ -826,6 +1059,24 @@ void Remeshing::collapse_short_edges()
++                vnear_[vnew] = vnear_[v0];
+ 
+                 if (is_feature)
+                 {
+@@ -677,7 +960,7 @@ void Remeshing::split_long_edges()
+                 }
+                 else
+                 {
+-                    project_to_reference(vnew);
++                    project_to_reference(vnew, false);
+                 }
+ 
+                 ok = false;
+@@ -694,6 +977,15 @@ void Remeshing::collapse_short_edges()
+     int i;
+     bool hcol01, hcol10;
+ 
++    // Remesh Studio: the last sweep that changed what is round each point. Whether an edge can collapse depends only on
++    // what is round its two ends, so an edge whose ends haven't changed since it was last looked at is left alone.
++    std::vector<int> changed(mesh_.vertices_size(), -1);
++    const auto collapse = [&](Halfedge h) {
++        for (auto vv : mesh_.vertices(mesh_.from_vertex(h)))
++            changed[vv.idx()] = i;
++        mesh_.collapse(h);
++    };
++
+     for (ok = false, i = 0; !ok && i < 10; ++i)
+     {
+         ok = true;
+@@ -706,6 +998,8 @@ void Remeshing::collapse_short_edges()
+                 h01 = mesh_.halfedge(e, 1);
+                 v0 = mesh_.to_vertex(h10);
+                 v1 = mesh_.to_vertex(h01);
++                if (changed[v0.idx()] < i - 1 && changed[v1.idx()] < i - 1)
++                    continue;
+ 
+                 if (is_too_short(v0, v1))
+                 {
+@@ -794,7 +1088,7 @@ void Remeshing::collapse_short_edges()
+ 
+                         if (hcol10)
+                         {
+-                            mesh_.collapse(h10);
++                            collapse(h10);
+                             ok = false;
+                         }
+                     }
+@@ -814,7 +1108,7 @@ void Remeshing::collapse_short_edges()
+ 
+                         if (hcol01)
+                         {
+-                            mesh_.collapse(h01);
++                            collapse(h01);
+                             ok = false;
+                         }
+                     }
+@@ -826,6 +1120,24 @@ void Remeshing::collapse_short_edges()
      mesh_.garbage_collection();
  }
  
@@ -381,7 +1019,29 @@ index 59040a56..a9b1127c 100644
  void Remeshing::flip_edges()
  {
      Vertex v0, v1, v2, v3;
-@@ -900,7 +1151,8 @@ void Remeshing::flip_edges()
+@@ -843,6 +1155,12 @@ void Remeshing::flip_edges()
+         valence[v] = mesh_.valence(v);
+     }
+ 
++    // Remesh Studio: the last sweep that changed an edge or a valence at each point or beside it. Whether an edge flips
++    // depends only on the four points of its two triangles, which don't move here, and the edges between them; each of
++    // the four is the edge's first end or beside it. So an edge with no change there since it was last looked at is left
++    // alone.
++    std::vector<int> changed(mesh_.vertices_size(), -1);
++
+     for (ok = false, i = 0; !ok && i < 10; ++i)
+     {
+         ok = true;
+@@ -853,6 +1171,8 @@ void Remeshing::flip_edges()
+             {
+                 h = mesh_.halfedge(e, 0);
+                 v0 = mesh_.to_vertex(h);
++                if (changed[v0.idx()] < i - 1)
++                    continue;
+                 v2 = mesh_.to_vertex(mesh_.next_halfedge(h));
+                 h = mesh_.halfedge(e, 1);
+                 v1 = mesh_.to_vertex(h);
+@@ -900,13 +1220,20 @@ void Remeshing::flip_edges()
  
                      ve_after = ve0 + ve1 + ve2 + ve3;
  
@@ -391,10 +1051,127 @@ index 59040a56..a9b1127c 100644
                      {
                          mesh_.flip(e);
                          --valence[v0];
-@@ -926,6 +1178,58 @@ void Remeshing::tangential_smoothing(unsigned int iterations)
+                         --valence[v1];
+                         ++valence[v2];
+                         ++valence[v3];
++                        for (auto v : {v0, v1, v2, v3})
++                        {
++                            changed[v.idx()] = i;
++                            for (auto vv : mesh_.vertices(v))
++                                changed[vv.idx()] = i;
++                        }
+                         ok = false;
+                     }
+                 }
+@@ -917,6 +1244,99 @@ void Remeshing::flip_edges()
+     mesh_.remove_vertex_property(valence);
+ }
+ 
++void Remeshing::list_rings()
++{
++    ring_at_.assign(mesh_.vertices_size() + 1, 0);
++    ring_.clear();
++    ring_.reserve(6 * mesh_.vertices_size() + 64);
++    for (size_t i = 0; i < mesh_.vertices_size(); ++i)
++    {
++        const Vertex v((IndexType)i);
++        ring_at_[i] = (int)ring_.size();
++        if (mesh_.is_deleted(v) || mesh_.is_boundary(v))
++            continue;
++        const Halfedge start = mesh_.halfedge(v);
++        Halfedge h = start;
++        do
++        {
++            ring_.push_back((int)mesh_.to_vertex(h).idx());
++            h = mesh_.ccw_rotated_halfedge(h);
++        } while (h != start);
++    }
++    ring_at_[mesh_.vertices_size()] = (int)ring_.size();
++}
++
++// Remesh Studio: pmp's vertex_normal for every point whose normal the smoothing reads, with the same arithmetic. Each
++// edge round a point is measured once, not once for each of its two triangles, and the mesh's points aren't looked up by
++// name each time.
++void Remeshing::update_normals()
++{
++    const Point* P = points_.data();
++    for (auto v : mesh_.vertices())
++    {
++        const int from = ring_at_[v.idx()], to = ring_at_[v.idx() + 1];
++        if (from == to || vlocked_[v] || vfeature_[v])
++            continue;
++        const Point p0 = P[v.idx()], first = P[ring_[from]] - p0;
++        const Scalar first2 = dot(first, first);
++        Point p1 = first, nn(0, 0, 0);
++        Scalar l1 = first2;
++        for (int i = from + 1; i <= to; ++i)
++        {
++            const Point p2 = i == to ? first : P[ring_[i]] - p0;
++            const Scalar l2 = i == to ? first2 : dot(p2, p2);
++            const Scalar denom = sqrt(l1 * l2);
++            if (denom > std::numeric_limits<Scalar>::min())
++            {
++                Scalar cosine = dot(p1, p2) / denom;
++                if (cosine < -1.0)
++                    cosine = -1.0;
++                else if (cosine > 1.0)
++                    cosine = 1.0;
++                const Scalar angle = acos(cosine);
++                Point n = normalize(cross(p1, p2));
++                n *= angle;
++                nn += n;
++            }
++            p1 = p2;
++            l1 = l2;
++        }
++        vnormal_[v] = normalize(nn);
++    }
++}
++
++// Remesh Studio: pmp's minimize_squared_areas from the listed ring, with the same arithmetic (the matrix is symmetric, so
++// six of its nine numbers are worked out). False where the matrix can't be inverted, instead of throwing, which costs far
++// more in WebAssembly than the work itself.
++bool Remeshing::minimize_squared_areas_ring(Vertex v, Point& x) const
++{
++    const Point* P = points_.data();
++    const int from = ring_at_[v.idx()], to = ring_at_[v.idx() + 1];
++    double a00 = 0, a11 = 0, a22 = 0, a01 = 0, a02 = 0, a12 = 0, b0 = 0, b1 = 0, b2 = 0;
++    for (int i = from; i < to; ++i)
++    {
++        const Point& p = P[ring_[i]];
++        const Point& q = P[ring_[i + 1 < to ? i + 1 : from]];
++        const double d0 = q[0] - p[0], d1 = q[1] - p[1], d2 = q[2] - p[2];
++        const double s0 = d0 * d0, s1 = d1 * d1, s2 = d2 * d2;
++        const double w = 1.0 / sqrt(s0 + s1 + s2);
++        const double w00 = (s1 + s2) * w, w11 = (s0 + s2) * w, w22 = (s0 + s1) * w;
++        const double w01 = (-d0 * d1) * w, w02 = (-d0 * d2) * w, w12 = (-d1 * d2) * w;
++        a00 += w00, a11 += w11, a22 += w22, a01 += w01, a02 += w02, a12 += w12;
++        b0 += w00 * p[0] + w01 * p[1] + w02 * p[2];
++        b1 += w01 * p[0] + w11 * p[1] + w12 * p[2];
++        b2 += w02 * p[0] + w12 * p[1] + w22 * p[2];
++    }
++    const double det = a00 * a11 * a22 - a00 * a12 * a12 + a01 * a02 * a12 - a01 * a01 * a22 + a02 * a01 * a12 - a02 * a02 * a11;
++    if (fabs(det) < 1.0e-10 || std::isnan(det))
++        return false;
++    const double i00 = (a11 * a22 - a12 * a12) / det, i01 = (a02 * a12 - a01 * a22) / det, i02 = (a01 * a12 - a02 * a11) / det;
++    const double i10 = (a12 * a02 - a01 * a22) / det, i11 = (a00 * a22 - a02 * a02) / det, i12 = (a02 * a01 - a00 * a12) / det;
++    const double i20 = (a01 * a12 - a11 * a02) / det, i21 = (a01 * a02 - a00 * a12) / det, i22 = (a00 * a11 - a01 * a01) / det;
++    x = Point(i00 * b0 + i01 * b1 + i02 * b2, i10 * b0 + i11 * b1 + i12 * b2, i20 * b0 + i21 * b1 + i22 * b2);
++    return true;
++}
++
+ void Remeshing::tangential_smoothing(unsigned int iterations)
+ {
+     Vertex vv;
+@@ -926,6 +1346,63 @@ void Remeshing::tangential_smoothing(unsigned int iterations)
      // add property
      auto update = mesh_.add_vertex_property<Point>("v:update");
  
++    if (use_projection_)
++        vnormal_ = mesh_.vertex_property<Point>("v:normal");
++
++    list_rings();
++
 +    // Remesh Studio: rim points that slide along the model's rim, each with its rim's loop number, and its two rim
 +    // neighbours. A rim point slides unless it is locked (a rim corner, a kept point, the end of a sharp line) or on a
 +    // sharp line, or the rim passes through it twice. Each current rim takes the model's rim most of its points lie on.
@@ -450,7 +1227,32 @@ index 59040a56..a9b1127c 100644
      // project at the beginning to get valid sizing values and normal vectors
      // for vertices introduced by splitting
      if (use_projection_)
-@@ -1008,6 +1312,26 @@ void Remeshing::tangential_smoothing(unsigned int iterations)
+@@ -934,7 +1411,7 @@ void Remeshing::tangential_smoothing(unsigned int iterations)
+         {
+             if (!mesh_.is_boundary(v) && !vlocked_[v])
+             {
+-                project_to_reference(v);
++                project_to_reference(v, true);
+             }
+         }
+     }
+@@ -992,14 +1469,8 @@ void Remeshing::tangential_smoothing(unsigned int iterations)
+                 else
+                 {
+                     Point p(0);
+-                    try
+-                    {
+-                        p = minimize_squared_areas(v);
+-                    }
+-                    catch (SolverException&)
+-                    {
++                    if (!minimize_squared_areas_ring(v, p))
+                         p = weighted_centroid(v);
+-                    }
+                     u = p - mesh_.position(v);
+ 
+                     n = vnormal_[v];
+@@ -1008,6 +1479,26 @@ void Remeshing::tangential_smoothing(unsigned int iterations)
                      update[v] = u;
                  }
              }
@@ -477,7 +1279,7 @@ index 59040a56..a9b1127c 100644
          }
  
          // update vertex positions
-@@ -1017,6 +1341,13 @@ void Remeshing::tangential_smoothing(unsigned int iterations)
+@@ -1017,10 +1508,19 @@ void Remeshing::tangential_smoothing(unsigned int iterations)
              {
                  points_[v] += update[v];
              }
@@ -491,9 +1293,29 @@ index 59040a56..a9b1127c 100644
          }
  
          // update normal vectors (if not done so through projection)
-@@ -1037,6 +1368,9 @@ void Remeshing::tangential_smoothing(unsigned int iterations)
+-        vertex_normals(mesh_);
++        // Remesh Studio: after the last round the projection moves the points, and the next smoothing sets the normals.
++        if (!use_projection_ || iters + 1 < iterations)
++            update_normals();
+     }
  
+     // project at the end
+@@ -1030,13 +1530,21 @@ void Remeshing::tangential_smoothing(unsigned int iterations)
+         {
+             if (!mesh_.is_boundary(v) && !vlocked_[v])
+             {
+-                project_to_reference(v);
++                project_to_reference(v, false);
+             }
+         }
+     }
+ 
++    std::vector<int>().swap(ring_at_);
++    std::vector<int>().swap(ring_);
++
      // remove property
++    if (use_projection_)
++        mesh_.remove_vertex_property(vnormal_);
      mesh_.remove_vertex_property(update);
 +    mesh_.remove_vertex_property(rim);
 +    mesh_.remove_vertex_property(rim_prev);
@@ -501,3 +1323,55 @@ index 59040a56..a9b1127c 100644
  }
  
  void Remeshing::remove_caps()
+@@ -1095,51 +1603,6 @@ void Remeshing::remove_caps()
+     }
+ }
+ 
+-Point Remeshing::minimize_squared_areas(Vertex v)
+-{
+-    dmat3 A(0);
+-    dvec3 b(0), x;
+-
+-    for (auto h : mesh_.halfedges(v))
+-    {
+-        assert(!mesh_.is_boundary(h));
+-
+-        // get edge opposite to vertex v
+-        auto v0 = mesh_.to_vertex(h);
+-        auto v1 = mesh_.to_vertex(mesh_.next_halfedge(h));
+-        auto p = (dvec3)points_[v0];
+-        auto q = (dvec3)points_[v1];
+-        auto d = q - p;
+-        auto w = 1.0 / norm(d);
+-
+-        // build squared cross-product-with-d matrix
+-        dmat3 D;
+-        D(0, 0) = d[1] * d[1] + d[2] * d[2];
+-        D(1, 1) = d[0] * d[0] + d[2] * d[2];
+-        D(2, 2) = d[0] * d[0] + d[1] * d[1];
+-        D(1, 0) = D(0, 1) = -d[0] * d[1];
+-        D(2, 0) = D(0, 2) = -d[0] * d[2];
+-        D(1, 2) = D(2, 1) = -d[1] * d[2];
+-        A += w * D;
+-
+-        // build right-hand side
+-        b += w * D * p;
+-    }
+-
+-    // compute minimizer
+-    try
+-    {
+-        x = inverse(A) * b;
+-    }
+-    catch (...)
+-    {
+-        auto what = std::string{__func__} + ": Matrix not invertible.";
+-        throw SolverException(what);
+-    }
+-
+-    return Point(x);
+-}
+-
+ Point Remeshing::weighted_centroid(Vertex v)
+ {
+     auto p = Point(0);

@@ -1,5 +1,5 @@
 diff --git a/src/pmp/algorithms/remeshing.cpp b/src/pmp/algorithms/remeshing.cpp
-index 59040a56..5c97cc23 100644
+index 59040a56..22b17891 100644
 --- a/src/pmp/algorithms/remeshing.cpp
 +++ b/src/pmp/algorithms/remeshing.cpp
 @@ -9,6 +9,8 @@
@@ -689,8 +689,7 @@ index 59040a56..5c97cc23 100644
 +        Halfedge h = h0;
 +        size_t n = 0;
 +        do
-         {
--            refsizing_[v] = vsizing_[v];
++        {
 +            seen[h] = true;
 +            rim_a_.push_back(points_[mesh_.from_vertex(h)]);
 +            rim_b_.push_back(points_[mesh_.to_vertex(h)]);
@@ -709,7 +708,8 @@ index 59040a56..5c97cc23 100644
 +        const int steps = 1 + (int)std::ceil(norm(d) / (0.5 * rim_cell_));
 +        long long last = -1;
 +        for (int k = 0; k <= steps; ++k)
-+        {
+         {
+-            refsizing_[v] = vsizing_[v];
 +            const Point p = a + d * ((Scalar)k / steps);
 +            const long long key = rim_key((long long)std::floor(p[0] / rim_cell_), (long long)std::floor(p[1] / rim_cell_),
 +                                          (long long)std::floor(p[2] / rim_cell_));
@@ -920,7 +920,19 @@ index 59040a56..5c97cc23 100644
              if (!elocked_[e] && is_too_long(v0, v1))
              {
                  const Point& p0 = points_[v0];
-@@ -664,9 +936,20 @@ void Remeshing::split_long_edges()
+@@ -661,12 +933,32 @@ void Remeshing::split_long_edges()
+                 is_feature = efeature_[e];
+                 is_boundary = mesh_.is_boundary(e);
+ 
++                // Remesh Studio: two triangles back to back on the same three points, which enclose nothing, are left
++                // whole. A split would join the new point to their third point by two edges; a collapse then leaves a
++                // point with no triangles, and the flips hang on it or read outside the memory. Collapses and flips
++                // never make two edges between the same two points, so with this no step does.
++                if (!is_boundary &&
++                    mesh_.to_vertex(mesh_.next_halfedge(mesh_.halfedge(e, 0))) ==
++                        mesh_.to_vertex(mesh_.next_halfedge(mesh_.halfedge(e, 1))))
++                    continue;
++
                  vnew = mesh_.add_vertex((p0 + p1) * 0.5f);
                  mesh_.split(e, vnew);
  
@@ -942,7 +954,7 @@ index 59040a56..5c97cc23 100644
  
                  if (is_feature)
                  {
-@@ -677,7 +960,7 @@ void Remeshing::split_long_edges()
+@@ -677,7 +969,7 @@ void Remeshing::split_long_edges()
                  }
                  else
                  {
@@ -951,7 +963,7 @@ index 59040a56..5c97cc23 100644
                  }
  
                  ok = false;
-@@ -694,6 +977,15 @@ void Remeshing::collapse_short_edges()
+@@ -694,6 +986,15 @@ void Remeshing::collapse_short_edges()
      int i;
      bool hcol01, hcol10;
  
@@ -967,7 +979,7 @@ index 59040a56..5c97cc23 100644
      for (ok = false, i = 0; !ok && i < 10; ++i)
      {
          ok = true;
-@@ -706,6 +998,8 @@ void Remeshing::collapse_short_edges()
+@@ -706,6 +1007,8 @@ void Remeshing::collapse_short_edges()
                  h01 = mesh_.halfedge(e, 1);
                  v0 = mesh_.to_vertex(h10);
                  v1 = mesh_.to_vertex(h01);
@@ -976,7 +988,7 @@ index 59040a56..5c97cc23 100644
  
                  if (is_too_short(v0, v1))
                  {
-@@ -794,7 +1088,7 @@ void Remeshing::collapse_short_edges()
+@@ -794,7 +1097,7 @@ void Remeshing::collapse_short_edges()
  
                          if (hcol10)
                          {
@@ -985,7 +997,7 @@ index 59040a56..5c97cc23 100644
                              ok = false;
                          }
                      }
-@@ -814,7 +1108,7 @@ void Remeshing::collapse_short_edges()
+@@ -814,7 +1117,7 @@ void Remeshing::collapse_short_edges()
  
                          if (hcol01)
                          {
@@ -994,7 +1006,7 @@ index 59040a56..5c97cc23 100644
                              ok = false;
                          }
                      }
-@@ -826,6 +1120,24 @@ void Remeshing::collapse_short_edges()
+@@ -826,6 +1129,24 @@ void Remeshing::collapse_short_edges()
      mesh_.garbage_collection();
  }
  
@@ -1019,7 +1031,7 @@ index 59040a56..5c97cc23 100644
  void Remeshing::flip_edges()
  {
      Vertex v0, v1, v2, v3;
-@@ -843,6 +1155,12 @@ void Remeshing::flip_edges()
+@@ -843,6 +1164,12 @@ void Remeshing::flip_edges()
          valence[v] = mesh_.valence(v);
      }
  
@@ -1032,7 +1044,7 @@ index 59040a56..5c97cc23 100644
      for (ok = false, i = 0; !ok && i < 10; ++i)
      {
          ok = true;
-@@ -853,6 +1171,8 @@ void Remeshing::flip_edges()
+@@ -853,6 +1180,8 @@ void Remeshing::flip_edges()
              {
                  h = mesh_.halfedge(e, 0);
                  v0 = mesh_.to_vertex(h);
@@ -1041,7 +1053,7 @@ index 59040a56..5c97cc23 100644
                  v2 = mesh_.to_vertex(mesh_.next_halfedge(h));
                  h = mesh_.halfedge(e, 1);
                  v1 = mesh_.to_vertex(h);
-@@ -900,13 +1220,20 @@ void Remeshing::flip_edges()
+@@ -900,13 +1229,20 @@ void Remeshing::flip_edges()
  
                      ve_after = ve0 + ve1 + ve2 + ve3;
  
@@ -1063,7 +1075,7 @@ index 59040a56..5c97cc23 100644
                          ok = false;
                      }
                  }
-@@ -917,6 +1244,99 @@ void Remeshing::flip_edges()
+@@ -917,6 +1253,99 @@ void Remeshing::flip_edges()
      mesh_.remove_vertex_property(valence);
  }
  
@@ -1163,7 +1175,7 @@ index 59040a56..5c97cc23 100644
  void Remeshing::tangential_smoothing(unsigned int iterations)
  {
      Vertex vv;
-@@ -926,6 +1346,63 @@ void Remeshing::tangential_smoothing(unsigned int iterations)
+@@ -926,6 +1355,63 @@ void Remeshing::tangential_smoothing(unsigned int iterations)
      // add property
      auto update = mesh_.add_vertex_property<Point>("v:update");
  
@@ -1227,7 +1239,7 @@ index 59040a56..5c97cc23 100644
      // project at the beginning to get valid sizing values and normal vectors
      // for vertices introduced by splitting
      if (use_projection_)
-@@ -934,7 +1411,7 @@ void Remeshing::tangential_smoothing(unsigned int iterations)
+@@ -934,7 +1420,7 @@ void Remeshing::tangential_smoothing(unsigned int iterations)
          {
              if (!mesh_.is_boundary(v) && !vlocked_[v])
              {
@@ -1236,7 +1248,7 @@ index 59040a56..5c97cc23 100644
              }
          }
      }
-@@ -992,14 +1469,8 @@ void Remeshing::tangential_smoothing(unsigned int iterations)
+@@ -992,14 +1478,8 @@ void Remeshing::tangential_smoothing(unsigned int iterations)
                  else
                  {
                      Point p(0);
@@ -1252,7 +1264,7 @@ index 59040a56..5c97cc23 100644
                      u = p - mesh_.position(v);
  
                      n = vnormal_[v];
-@@ -1008,6 +1479,26 @@ void Remeshing::tangential_smoothing(unsigned int iterations)
+@@ -1008,6 +1488,26 @@ void Remeshing::tangential_smoothing(unsigned int iterations)
                      update[v] = u;
                  }
              }
@@ -1279,7 +1291,7 @@ index 59040a56..5c97cc23 100644
          }
  
          // update vertex positions
-@@ -1017,10 +1508,19 @@ void Remeshing::tangential_smoothing(unsigned int iterations)
+@@ -1017,10 +1517,19 @@ void Remeshing::tangential_smoothing(unsigned int iterations)
              {
                  points_[v] += update[v];
              }
@@ -1300,7 +1312,7 @@ index 59040a56..5c97cc23 100644
      }
  
      // project at the end
-@@ -1030,13 +1530,21 @@ void Remeshing::tangential_smoothing(unsigned int iterations)
+@@ -1030,13 +1539,21 @@ void Remeshing::tangential_smoothing(unsigned int iterations)
          {
              if (!mesh_.is_boundary(v) && !vlocked_[v])
              {
@@ -1323,7 +1335,7 @@ index 59040a56..5c97cc23 100644
  }
  
  void Remeshing::remove_caps()
-@@ -1095,51 +1603,6 @@ void Remeshing::remove_caps()
+@@ -1095,51 +1612,6 @@ void Remeshing::remove_caps()
      }
  }
  

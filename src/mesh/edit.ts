@@ -128,6 +128,14 @@ export function openEdgeCount(m: Mesh) {
   return open
 }
 
+// Whether the two faces on edge a–b lie back to back on the same three points, a flat pair that encloses nothing. Split
+// there, the new point would join their third point by two edges, which the engine refuses, so such edges stay whole
+// here as in the engine (1.14.3).
+function backToBack(F: number[], list: number[], a: number, b: number) {
+  const third = (f: number) => F[3 * f] + F[3 * f + 1] + F[3 * f + 2] - a - b
+  return list.length === 2 && third(list[0]) === third(list[1])
+}
+
 // Keep as it is, on CAD faces with long edges: before the remesh, every edge longer than the size that touches a kept
 // face's point is split at its midpoint, the model's longest edges first (not a strict longest-edge bisection of each
 // triangle), and so are the faces on both sides of it, until none is longer. (The engine locks every edge with a kept
@@ -165,6 +173,7 @@ export function splitKeptEdges(m: Mesh, keep: Uint8Array, size: number, maxSplit
       if (!kept[x] && !kept[y]) continue
       // A CAD needle split along its length only makes more needles, so a needle's edges stay as they are, kept or not.
       if (list.some(f => smallestAngle(f) < NEEDLE_DEG)) continue
+      if (backToBack(F, list, x, y)) continue
       const l = length(x, y)
       if (l > size) long.push([l, x, y])
     }
@@ -241,6 +250,7 @@ export function splitLongEdges(m: Mesh, keep: Uint8Array, size: number, k = LONG
       if (!list || list.length > 2 || splits >= maxSplits) continue
       const mx = (P[3 * a] + P[3 * b]) / 2, my = (P[3 * a + 1] + P[3 * b + 1]) / 2, mz = (P[3 * a + 2] + P[3 * b + 2]) / 2
       const far = list.map(f => [0, 1, 2].map(q => F[3 * f + q]).find(v => v !== a && v !== b)!)
+      if (backToBack(F, list, a, b)) continue
       if (far.some(v => dist(v, mx, my, mz) < 0.2 * size)) continue
       // Nor through a face with almost no height across this edge (a CAD face of zero area): each split would only
       // add more of them.

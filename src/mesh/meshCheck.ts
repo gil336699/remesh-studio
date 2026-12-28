@@ -1,6 +1,8 @@
 // From Growth Studio 0.18.1 (src/lib/meshCheck.ts, MIT, the same author), unchanged except that positions come back
-// as Float64Array, since Remesh Studio keeps millimetres in double precision.
+// as Float64Array, since Remesh Studio keeps millimetres in double precision, and that edgeUse holds its edges in flat
+// arrays (edges.ts).
 // Checks and fixes for closed meshes, used when a closed STL is uploaded (lib/upload) and by the tests.
+import { EdgeFaces } from './edges'
 
 // Edges that aren't used exactly once in each direction: 0 for a closed, consistently turned mesh.
 export function edgeProblems(indices: ArrayLike<number>) {
@@ -32,15 +34,8 @@ export function signedVolume(P: ArrayLike<number>, I: ArrayLike<number>) {
 
 // How a mesh's edges are shared: open edges have one face, and edges with more than two are where pieces meet along a line.
 export function edgeUse(indices: ArrayLike<number>, vertices: number) {
-  const faces = new Map<number, number[]>()
-  for (let f = 0; f < indices.length / 3; f++) for (let k = 0; k < 3; k++) {
-    const a = indices[f * 3 + k], b = indices[f * 3 + (k + 1) % 3], key = a < b ? a * vertices + b : b * vertices + a
-    const list = faces.get(key)
-    if (list) list.push(f); else faces.set(key, [f])
-  }
-  let open = 0, crowded = 0
-  for (const list of faces.values()) { if (list.length === 1) open++; else if (list.length > 2) crowded++ }
-  return { faces, open, crowded }
+  const faces = new EdgeFaces(indices, vertices)
+  return { faces, open: faces.open, crowded: faces.crowded }
 }
 
 // Splits a closed mesh where bodies exported together touch along an edge, so that more than two faces share it: the

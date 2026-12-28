@@ -78,16 +78,11 @@ export function openLength(mesh: Mesh) {
 
 // Open edges, each once, in the direction its face runs them.
 export function openEdges(mesh: Mesh): [number, number][] {
-  const n = mesh.positions.length / 3, F = mesh.indices
-  const count = new Map<number, number>()
-  for (let f = 0; f < F.length; f += 3) for (let k = 0; k < 3; k++) {
-    const key = edgeKey(F[f + k], F[f + (k + 1) % 3], n)
-    count.set(key, (count.get(key) ?? 0) + 1)
-  }
+  const F = mesh.indices, { faces, open } = edgeUse(F, mesh.positions.length / 3)
   const out: [number, number][] = []
-  for (let f = 0; f < F.length; f += 3) for (let k = 0; k < 3; k++) {
+  if (open) for (let f = 0; f < F.length; f += 3) for (let k = 0; k < 3; k++) {
     const a = F[f + k], b = F[f + (k + 1) % 3]
-    if (count.get(edgeKey(a, b, n)) === 1) out.push([a, b])
+    if (faces.isOpen(a, b)) out.push([a, b])
   }
   return out
 }

@@ -7,7 +7,7 @@ import type { CleanReport } from '../mesh/clean'
 import { brush, centroid, deleteFaces, faceNeighbours, flatArea, grow, invert, keptPoints, selectionArea, shrink, splitKeptEdges, splitLongEdges, topFlatArea } from '../mesh/edit'
 import { meshHash } from '../mesh/hash'
 import { sizeRange } from '../mesh/export'
-import { backDistance, FaceGrid, faceNormal, gapMap, measure, selfCrossings, wallCheck } from '../mesh/quality'
+import { backDistance, checkSurface, FaceGrid, faceNormal, measure, selfCrossings, type WallCheck } from '../mesh/quality'
 import { UNITS, type Pick, type Recipe, type Source, type Step, type Unit } from '../mesh/recipe'
 import { stepName } from '../mesh/recipe'
 import { checkSize, remesh, type RemeshResult, type RemeshSettings, smallestSize, stretchOf, twistOf } from '../mesh/remesh'
@@ -25,7 +25,7 @@ export type EditOp = 'delete' | 'keep' | 'unkeep' | 'openTop' | 'finer' | 'coars
 // Painted sizes: each face's level, each step halving (finer, below 0) or doubling (coarser) its size in a Graded remesh.
 export const SIZE_LEVELS = 2
 // retried: the remesh ran away on long CAD triangles, so it split them first and ran again.
-export type RemeshOutcome = { out: RemeshResult; check: ReturnType<typeof wallCheck>; back: number; crossings: number; retried: boolean; settings: RemeshSettings; gaps: Float32Array }
+export type RemeshOutcome = { out: RemeshResult; check: WallCheck; back: number; crossings: number; retried: boolean; settings: RemeshSettings; gaps: Float32Array }
 export type RunReport = { ran: number; total: number; stoppedAt: number | null; reason: string | null; message: string; remeshed: RemeshOutcome | null }
 
 const fmtN = (n: number) => n.toLocaleString('en-US')
@@ -254,11 +254,10 @@ export class Session {
     const I = out.mesh.indices, src = out.sources
     const keptCorner = (v: number) => !!locked && src[v] >= 0 && locked[src[v]] === 1
     const keptFace = locked ? (f: number) => keptCorner(I[3 * f]) && keptCorner(I[3 * f + 1]) && keptCorner(I[3 * f + 2]) : undefined
-    const check = wallCheck(m, out.mesh, settings.size, keptFace)
-    const gaps = gapMap(m, out.mesh, keptFace)
-    const back = backDistance(m, out.mesh)
+    const { check, gaps } = checkSurface(m, out.mesh, settings.size, keptFace), made = new FaceGrid(out.mesh)
+    const back = backDistance(m, out.mesh, made)
     // Triangles that pass through each other are flagged too: Growth Studio won't grow a surface that crosses itself.
-    const crossing = selfCrossings(out.mesh)
+    const crossing = selfCrossings(out.mesh, made)
     const flagged = [...new Set([...check.flagged, ...crossing])].sort((a, b) => a - b)
     check.flagged = flagged
     this.result = out.mesh

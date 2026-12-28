@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.14.4 2026-12-28
+
+- **The checks after a remesh are 10 to 60 times faster on most models, and their answers are the same to the last bit.** (On a model as small as the test prism, about 4 times.) They took most of the wait: on the flower pot at 5.3 mm, 7.4 of the 8.3 s from the click to the result. Now they take 0.14 s of 1.1 s. The checks are the triangles flagged as far from the original or facing away from it, the Gap view, the farthest distance back from the original, and the triangles that cross. The remesh itself is unchanged.
+- Measured in the app (the production build, Google Chrome 159, M1 Max, 28 December 2026), three runs of each version, alternating; the middle one is given. The wait is from the click to the result. The file exported and every number in the panel were the same in all six runs of every model:
+
+  | Model | Triangle size | Checks, 1.14.3 | 1.14.4 | Wait, 1.14.3 | 1.14.4 |
+  | --- | --- | --- | --- | --- | --- |
+  | Sample vase | 4 mm | 0.50 s | 0.03 s | 0.7 s | 0.2 s |
+  | Test prism | 1.7 mm | 0.16 s | 0.04 s | 0.3 s | 0.2 s |
+  | Test prism, top kept | 1.7 mm | 0.14 s | 0.04 s | 0.7 s | 0.6 s |
+  | Vase base | 4 mm | 0.68 s | 0.04 s | 0.9 s | 0.3 s |
+  | YogaMatHanger_v3 | 5.7 mm | 0.68 s | 0.03 s | 0.9 s | 0.2 s |
+  | PonyBeads_5x | 1.4 mm | 1.4 s | 0.10 s | 1.9 s | 0.5 s |
+  | Compost_box | 9.6 mm | 2.7 s | 0.10 s | 3.7 s | 1.1 s |
+  | Vpenholder_2 | 2 mm | 1.5 s | 0.11 s | 2.2 s | 0.8 s |
+  | Flower pot | 5.3 mm | 7.4 s | 0.14 s | 8.3 s | 1.1 s |
+  | Flower pot, run away and split | 3.5 mm | 16.6 s | 0.28 s | 20.3 s | 3.9 s |
+  | Flower pot, split first | 3.5 mm | 16.8 s | 0.30 s | 18.7 s | 2.1 s |
+  | Sample vase, very fine | 0.5 mm | 33.9 s | 1.1 s | 54.2 s | 20.5 s |
+  | Woven vase scaffold | 1 mm | 93.5 s | 3.8 s | 104 s | 12.7 s |
+  | Jewelry tree | 1.5 mm | 37.0 s | 1.7 s | 45.9 s | 9.4 s |
+
+- **How.** Every check asks for the nearest triangle to many points. The triangles are now in a tree of boxes, and each search starts from the triangle the last one found and leaves out every box farther than that. Before, they were in a grid of cells looked up by a text key, 27 cells or more for every point. The flags and the Gap view come from one pass, and a point that can't be farther than the farthest so far is given up early. On a random shape that a large Triangle size brings down to two triangles, the old checks could take over a minute; now they take milliseconds.
+- **Opening a file is faster too**, on most models: the flower pot 0.1 s (before 0.6), PonyBeads_5x 0.6 s (1.3), the woven vase 11 s (36) and the jewelry tree 14 s (36). The faces on each edge are kept in flat arrays instead of a small list for every edge.
+- **Memory**: the most the tab holds during a remesh is the same or lower on all 14 (the flower pot 257 MB, before 318; the woven vase 1,681 MB, before 1,992; the jewelry tree 1,412 MB, before 1,420). Between opening a model of 1.5 million triangles and pressing Remesh, the tab can hold 40 to 90 MB more than before, as the browser has less to clear away and does it later.
+- **How the answers stay the same.** Where a point is as near to one triangle as to another, the old grid gave the one it met first, and the check for triangles facing away depends on which. That order is now a written rule the tree follows. Old and new were compared on the 101 remeshes 1.14.1 was checked on (every check's answer, 4.7 million searches and 29.8 million edges), and on 24,000 random shapes made to be awkward (4.4 million searches) and 20,000 random lists of triangles: all the same. So are picks, Twist, Aligned rows and the scaffold, which use the same search.
+- **New tests** hold the checks of 39 remeshes to fingerprints of every bit from before, and compare each search and each edge with a copy of the old code. The search and the checks were broken on purpose in 29 ways and the edges in 9: a test fails for each.
+- **What is left of the wait** is mostly the remesh itself.
+
 ## 1.14.3 2026-12-27
 
 - **Fixed: on some models the remesh hung, failed with "memory access out of bounds", or gave a mesh with edges shared by four triangles.** The cause was one thing: two triangles back to back on the same three points, a flat pair that encloses nothing. Clean leaves such a pair where it closes the gap between two faces less than 0.05 mm apart. Where a pair's edge was longer than the Triangle size, the engine split it, which joined the new point to the pair's third point by two edges. A later collapse then left a point with no triangles, and the flips hung on it or read outside the engine's memory. The engine now leaves a pair's edges whole, so a pair comes through as a pair, and the rest of the model is remeshed as usual.

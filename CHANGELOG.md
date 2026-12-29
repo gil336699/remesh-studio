@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.14.5 2026-12-28
+
+- The app opens in browsers that block its storage, for example with “block all cookies” on. Before, the page stayed blank. Opening, remeshing and exporting work as usual there. The quick start shows on each visit, since the app can’t remember that you closed it, and Send to Growth Studio, which hands the mesh over through that storage, says to use Export OBJ instead.
+
 ## 1.14.4 2026-12-28
 
 - **The checks after a remesh are 10 to 60 times faster on most models, and their answers are the same to the last bit.** (On a model as small as the test prism, about 4 times.) They took most of the wait: on the flower pot at 5.3 mm, 7.4 of the 8.3 s from the click to the result. Now they take 0.14 s of 1.1 s. The checks are the triangles flagged as far from the original or facing away from it, the Gap view, the farthest distance back from the original, and the triangles that cross. The remesh itself is unchanged.

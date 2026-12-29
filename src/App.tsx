@@ -35,6 +35,7 @@ import type { CellsView, Scaffolded, Edited, Opened, Ran, Remeshed, Reply, Reque
 import { version } from '../package.json'
 import { deleteRecord, putRecord } from './lib/handoff'
 import { GROWTH_URL, makeRecord, watchGrowth } from './lib/send'
+import { storage } from './lib/storage'
 
 // The Compare divider stays between the side panels, so it can always be grabbed again.
 const SPLIT_MIN = 25, SPLIT_MAX = 75
@@ -192,7 +193,7 @@ export default function App() {
   const [frameKey, setFrameKey] = useState(0)
   const [help, setHelp] = useState(false)
   const [confirm, setConfirm] = useState<Ask>(null)
-  const [quickStart, setQuickStart] = useState(() => localStorage.getItem(QUICK_START_KEY) !== '1')
+  const [quickStart, setQuickStart] = useState(() => storage.get(QUICK_START_KEY) !== '1')
   const fileInput = useRef<HTMLInputElement>(null)
   const recipeInput = useRef<HTMLInputElement>(null)
   const growth = useRef<ReturnType<typeof watchGrowth> | null>(null)
@@ -1085,7 +1086,7 @@ export default function App() {
       {quickStart && <section className="quick-start glass" aria-labelledby="quick-start-title">
         <h2 id="quick-start-title">Quick start</h2>
         <ol><li><b>Open</b> an STL, OBJ or STEP, or use the sample.</li><li><b>Remesh</b> at a Triangle size in mm. Sharp edges and rims stay.</li><li><b>Scaffold</b>, if you like: pipes round the cells, a weave, or a lattice inside a closed model.</li><li><b>Export</b> STL, OBJ, cells or the scaffold, or send it to Growth Studio.</li></ol>
-        <button type="button" className="primary" data-tip="Hide the quick start. It comes back from ? in the top left." onClick={() => { localStorage.setItem(QUICK_START_KEY, '1'); setQuickStart(false) }}>Got it</button>
+        <button type="button" className="primary" data-tip="Hide the quick start. It comes back from ? in the top left." onClick={() => { storage.set(QUICK_START_KEY, '1'); setQuickStart(false) }}>Got it</button>
       </section>}
       {section.on && section.cut && <SectionInset original={section.cut.original} result={showingModel ? null : section.cut.result}
         label={`Cut at ${fmt(section.at - cx, 1)} mm from the middle.${model?.wall ? ` Thinnest wall ${fmt(model.wall.thickness, 2)} mm.` : ''}`} />}
@@ -1184,7 +1185,7 @@ export default function App() {
       <p className="hint"><b>Cells</b> puts a pipe along every wall of the remesh’s cells, as the Cells view shows them: a honeycomb-like lattice over the surface. <b>Woven</b> weaves two nets over and under each other: the triangles’ edges (pale) and the cells’ walls (green). <b>Inside</b> fills a closed model with a 3D foam of cells, like spongy bone, its struts stopping the Edge clearance inside the skin. Cells and Woven can take cells of their own shape, even or stretched, while the remesh you export stays as it is. The pipes are built with hippo-pipe’s MultiPipe (the engine Vessel Studio 3D uses too), which builds them the way Rhino’s MultiPipe does: smooth, round pipes, joined softly where they meet.</p>
       <p className="hint">Remesh Studio {version}. Everything runs in your browser; files stay on your computer. The remesh engine is pmp-library (MIT), with Eigen (MPL-2.0); the view uses three.js (MIT). STEP files are read by occt-import-js and Open CASCADE (LGPL-2.1), loaded separately and only for STEP; their source is on each <a href="https://github.com/gil336699/remesh-studio/releases" data-tip="The releases on GitHub, with the STEP reader’s source attached.">release</a>. See the <a href="THIRD-PARTY-NOTICES.txt" target="_blank" rel="noreferrer" data-tip="Every licence the app includes, in a new tab.">third-party notices</a>.</p>
       <div className="confirm-actions">
-        <button type="button" onClick={() => { localStorage.removeItem(QUICK_START_KEY); setQuickStart(true); setHelp(false) }}>Show the quick start</button>
+        <button type="button" onClick={() => { storage.remove(QUICK_START_KEY); setQuickStart(true); setHelp(false) }}>Show the quick start</button>
         <button type="button" className="primary" data-autofocus data-tip="Close this dialog." data-key="Esc" onClick={() => setHelp(false)}>Done</button>
       </div>
     </Modal>}

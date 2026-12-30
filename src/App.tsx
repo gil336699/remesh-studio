@@ -205,6 +205,8 @@ export default function App() {
   const eye = useRef<EyeRef['current']>(null)
   const lookButton = useRef<HTMLButtonElement>(null)
   const lookByKeys = useRef(false)
+  const working = useRef(false)
+  useEffect(() => { working.current = !!busy }, [busy])
   // The even size the last look was made from, with the largest size it gave: worked back only if that was changed since.
   const lookedFrom = useRef<{ even: number; largest: number } | null>(null)
   const evenBefore = (m: Mesh, spots: Spot[], largest: number) => (lookedFrom.current?.largest === largest ? lookedFrom.current.even : evenSizeOf(m, spots, largest))
@@ -370,9 +372,23 @@ export default function App() {
     try { const m = await import('./look/LookView')
       // The 3D view may still be starting.
       for (let i = 0; i < 100 && !eye.current; i++) await new Promise(r => setTimeout(r, 50))
-      if (!eye.current) throw new Error()
+      if (!eye.current || working.current) { setStatus('The view is busy. Try again in a moment.'); return }
       setExportMenu(false); setTool('orbit'); lookByKeys.current = byKeys; setLook({ screen: m.default, keys: byKeys }) }
     catch { setStatus('Couldn’t load this part of the app. Check the connection, then try again.') }
+  }
+  // The sizes of a remesh by looking that makes as many triangles as an even one.
+  const lookSizes = (m: Mesh, spots: Spot[], even: number) => {
+    const size = Math.min(sizeMax, Math.max(sizeMin, roundSize(sameBudget(m, spots, even))))
+    lookedFrom.current = { even, largest: size }
+    return { size, minSize: Math.min(size, Math.max(sizeMin, roundSize(size / LOOK_RANGE))) }
+  }
+  // Smaller where you looked, off and on: off, the size is the even one again, so switching never makes it creep.
+  const switchLook = (on: boolean) => {
+    const g = settings.graded
+    if (!model || !g || !looked) return
+    const { size, minSize } = on ? lookSizes(model.original, looked, settings.size)
+      : { size: Math.min(sizeMax, Math.max(sizeMin, roundSize(evenBefore(model.original, looked, settings.size)))), minSize: g.minSize }
+    setSettings(s => ({ ...s, size, graded: { ...g, minSize: Math.min(size, minSize), looked: on ? looked : null, curves: on ? false : undefined } }))
   }
   // As many triangles as an even remesh at the size set, moved to where the look stayed.
   const doneLooking = (spots: Spot[]) => {
@@ -380,9 +396,8 @@ export default function App() {
     if (!model) return
     // After an earlier look the size shown is its largest: the even size it came from is worked back.
     const was = settings.graded?.looked, even = was?.length ? evenBefore(model.original, was, settings.size) : settings.size
-    const size = Math.min(sizeMax, Math.max(sizeMin, roundSize(sameBudget(model.original, spots, even))))
-    lookedFrom.current = { even, largest: size }
-    void runRemesh({ spots, settings: { ...settings, stretch: null, aligned: false, spiral: 0, size, graded: { ...gradedDraft, minSize: Math.min(size, Math.max(sizeMin, roundSize(size / LOOK_RANGE))), curves: false, rims: null, looked: spots } } })
+    const { size, minSize } = lookSizes(model.original, spots, even)
+    void runRemesh({ spots, settings: { ...settings, stretch: null, aligned: false, spiral: 0, size, graded: { ...gradedDraft, minSize, curves: false, rims: null, looked: spots } } })
   }
 
   // Stop ends only the engine's worker: the model, its edits and its undo history stay. If the mesh worker itself
@@ -469,7 +484,7 @@ export default function App() {
     if (side) { setResult(r.resultKept ? side.result : null); setSettings(side.settings); if (!side.result) setCompare(false) }
     else if (!keepResult) { setResult(null); setCompare(false) }
     setUnsaved(true)
-    setStatus(side ? (r.look!.side === 'before' ? 'Undone: the remesh and its settings are as they were before you looked.' : r.resultKept ? 'Redone: the remesh by looking is back.' : 'Redone: the settings from looking are back. Remesh to make it again.') : r.message)
+    setStatus(side ? (r.look!.side === 'before' ? 'Undone: the remesh and its settings are as they were before you looked.' : side.result?.settings.graded?.looked && r.resultKept ? 'Redone: the remesh by looking is back.' : 'Redone.') : r.message)
     if (section.on) void refreshSection(section.at)
   }
 
@@ -1034,7 +1049,7 @@ export default function App() {
             </>}
             {looked && <label className="switch-row" data-tip="The Smallest size where you looked longest, growing to the Largest where you didn’t look. From Finer where you look, at the bottom of this tab.">
               <span>Smaller where you looked</span>
-              <input type="checkbox" checked={!!settings.graded.looked} disabled={!model || !!busy} onChange={e => setSettings(s => (s.graded ? { ...s, graded: { ...s.graded, looked: e.target.checked ? looked : null, curves: e.target.checked ? false : undefined } } : s))} />
+              <input type="checkbox" checked={!!settings.graded.looked} disabled={!model || !!busy} onChange={e => switchLook(e.target.checked)} />
             </label>}
             <label className="switch-row" data-tip="Longer triangles along one direction as well, as Stretched makes them: graded on the model squeezed along it, then stretched back. Sizes are then across the direction.">
               <span>Stretched too</span>

@@ -7,7 +7,7 @@ import type { Mesh } from '../mesh/types'
 export type Spot = { x: number; y: number; z: number; r: number; s: number }
 export const MOST_SPOTS = 240
 // Where nobody looked, triangles are this many times as large as where the look stayed longest.
-export const LOOK_RANGE = 4
+export const LOOK_RANGE = 3
 
 /** Where a ray meets the mesh first: the point and how far along the ray (its direction at length 1), or null. */
 export function castRay(m: { positions: ArrayLike<number>; indices: ArrayLike<number> }, o: number[], d: number[]): { point: [number, number, number]; t: number } | null {
@@ -65,6 +65,9 @@ export const lookDistance = (m: Mesh, spots: Spot[]): number[] => Array.from({ l
   for (const p of spots) d = Math.min(d, Math.hypot(m.positions[3 * i] - p.x, m.positions[3 * i + 1] - p.y, m.positions[3 * i + 2] - p.z) - 2 * p.r)
   return Math.max(0, d)
 })
+
+/** The even size a remesh by looking came from, worked back from its largest size. */
+export const evenSizeOf = (m: Mesh, spots: Spot[], largest: number) => largest / sameBudget(m, spots, 1)
 
 /** The largest size that spends as many triangles as an even remesh at size: a patch of surface takes 1/size² of them, so
  * the largest is size × √(mean of 1/factor²), the mean over the surface, from points spread evenly over it. */

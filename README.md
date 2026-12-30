@@ -55,7 +55,19 @@ On tablets the 3D view sits on top with the panels below; on phones everything i
 
 Sending needs both apps at the same address, the same origin (https://gil336699.github.io): the mesh waits in the browser's storage (IndexedDB) until Growth Studio reads it and deletes it, and records older than a day are removed. If the browser blocks the new tab, the status says so; export OBJ instead.
 
-The app asks before opening another model would discard a remesh you haven't exported.
+The app asks before opening another model, reloading or closing the page would discard a remesh you haven't exported. A file dropped while a remesh runs isn't opened; the status says so. The browser's Back button closes what is open (Help, a menu, a question, Finer where you look) before it leaves.
+
+## Finer where you look (an experiment, 1.15)
+
+At the bottom of the Remesh tab, under **Experiment**, **Finer where you look** sizes the triangles by where you look. The panels step back and the model stands alone. Turn it, zoom, stay on the parts that matter; **Done looking** (after at least 3 seconds) remeshes it Graded, with the smallest triangles where you looked longest. **Cancel**, Esc or Back leaves everything as it was, and one Undo takes the remesh back, settings included.
+
+- **The app can't see your eyes, and uses no camera.** A ring stands for them: at the mouse, or in the middle of the view for touch and keys. What it rests on counts as looked at, from your first move on the model, so reading the panel doesn't. Tap a place to bring it to the middle; with keys, the arrows turn, Shift and the arrows move, and + and − zoom. After 5 seconds without any movement the count waits.
+- **How it sizes.** Eight times a second (less often on a big model) a ray from the ring finds the point of the model under it, and the ring's width there, so coming closer marks a smaller place. Each place fades out with distance and rises quickly with time. Sizes run from the largest, where you never looked, to a third of it, where you looked longest.
+- **About as many triangles as before.** A patch takes 1/size² triangles for its area, so the largest size is set to the even size times √(mean of 1/factor²) over the surface. On 24 test remeshes (the sample vase, a box, a sphere and a cup, at 3, 4 and 6 mm, with one place and with four) the count came within 8 % under and 14 % over the even remesh’s. One of them, the cup at 6 mm, had 19 flagged triangles across its thin wall where the even remesh had none: look at Quality afterwards.
+- **After it**, Graded shows a **Smaller where you looked** switch, and the sizes can be changed as usual; choosing Even brings your own size back. The recipe keeps the places, in mm, so they suit the same model or one of the same shape. A Cells or Woven scaffold follows them, with pipes fitted to the middle of the range; where the small cells would still nearly close, the Scaffold tab says so.
+- **Limits.** The ring is a stand-in for your eyes. Both sides of a thin wall get the same sizes. The cells still need Self-supporting's check before printing.
+
+Who did something close: [Luebke and others](https://www.researchgate.net/publication/2814424_Perceptually_Driven_Simplification_Using_Gaze-Directed_Rendering) (2000) simplified meshes as they were drawn by where the viewer looked, and took the middle of the screen for the eyes, as they had no eye tracker; [Cheney and others](https://arxiv.org/abs/1304.4889) (2013) evolved printable shapes by how long people looked at them.
 
 ## Scaffold
 

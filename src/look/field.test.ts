@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { sampleVase } from '../mesh/samples'
 import { parseRecipe, makeRecipe, stepName, type Step } from '../mesh/recipe'
 import { Session } from '../worker/session'
+import { crossLook, type Sides, withoutLook } from './sides'
 import { addLook, castRay, LOOK_RANGE, lookFactors, MOST_SPOTS, sameBudget, type Spot } from './field'
 
 const vase = () => { const s = new Session(); s.open(sampleVase(), { name: 'v', kind: 'sample', bytes: 0, hash: 'x', units: 'mm' }, 0.05); return s }
@@ -81,5 +82,37 @@ describe('Undo and the recipe', () => {
     expect(() => parseRecipe(recipe({ minSize: 1, error: 0.05, looked: [{ x: 0, y: 'a', z: 0, r: 1, s: 1 }] }))).toThrow(/places looked at/)
     const step = parseRecipe(recipe({ minSize: 1, error: 0.05 })).steps[0] as Extract<Step, { type: 'remesh' }>
     expect('looked' in step.settings.graded!).toBe(false)
+  })
+})
+
+// The page and the worker, kept side by side as App.tsx does: what the page shows must be what the worker exports.
+describe('the page shows the mesh the worker holds', () => {
+  type Now = { result: unknown; size: number }
+  const both = async () => {
+    const s = vase(), sides: Sides<Now> = new Map()
+    let page: Now = { result: null, size: 4 }
+    const now = () => ({ result: s.result, size: s.resultSize })
+    const remesh = async (settings: Parameters<Session['remesh']>[0], id?: number) => {
+      const before = page
+      await s.remesh(settings, undefined, id); page = now()
+      if (id !== undefined) sides.set(id, { before, after: page })
+    }
+    const step = (redo: boolean) => { s.undo(redo); const side = crossLook(sides, s.lookBack!, redo ? 'after' : 'before', page); page = side! }
+    const same = () => { expect(page.result).toBe(s.result); expect(page.size).toBe(s.resultSize) }
+    return { s, remesh, step, same }
+  }
+  it('with an ordinary remesh after the look, then Undo and Redo', async () => {
+    const t = await both(); await t.remesh(even); await t.remesh(looked(t.s, [placeOn(t.s)]), 1); await t.remesh({ ...even, size: 5 })
+    t.step(false); t.same(); t.step(true); t.same()
+    expect(t.s.resultSize).toBe(5)
+  })
+  it('with an ordinary remesh between Undo and Redo', async () => {
+    const t = await both(); await t.remesh(even); await t.remesh(looked(t.s, [placeOn(t.s)]), 1)
+    t.step(false); await t.remesh({ ...even, size: 6 }); t.step(true); t.same(); t.step(false); t.same()
+    expect(t.s.resultSize).toBe(6)
+  })
+  it('leaves nothing of the look behind: Follow curves is on again', () => {
+    expect(withoutLook({ curves: false, looked: [1] })).toEqual({ curves: undefined, looked: null })
+    expect(withoutLook({ curves: false, looked: null })).toEqual({ curves: false, looked: null })
   })
 })

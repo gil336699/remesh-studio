@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.15.0 2026-12-29
+
+An experiment to try:
+
+- **Finer where you look** (Remesh tab, at the bottom, under Experiment). Give no command: turn the model, come closer and stay on the parts that matter. A ring marks where the app takes you to be looking, at the mouse, or in the middle of the view with touch and keys; no camera is used. Choose Done looking, and the triangles are smallest where you looked longest, about three times smaller than where you never looked. In all there are about as many as an even remesh at your size makes. A scaffold's cells follow them. One Undo takes it back, and a recipe keeps it. The app is as before if you never open it.
+
+Fixed:
+
+- Dropping a file on the window while a remesh ran mixed the two models: the running remesh landed on the new file, and Export saved it under the new file's name. Now the file isn't opened: the status says so, and to drop it again.
+- Reloading or closing the page asks first while there are changes you haven't exported. Before, they were lost without a word.
+- The browser's Back button closes Help, the Export menu or a question. Before, it left the app, and the work with it.
+- After Stop in a remesh's last moments, faces painted with Make solid were forgotten: they still showed in slate, but the scaffold gave them cells. They now stay solid.
+- On phones, the slider that moves the Section cut was cut off, with neither its handle nor its number in sight. It fits now.
+- On phones and small windows, the Section drawing no longer covers the handle that moves Compare's split.
+- A status too long for its lines ends in "…" and now has **More** to read the rest, such as a scaffold's advice on what doesn't print.
+- By touch, Export, Send to Growth Studio, Units and the Triangle size are 44 points high; they were 28 or 32.
+- Words that were wrong: the thinnest "wall" could be a gap, and says so; the Scaffold tab said it used the model while it used the remesh (with Original on); rim points slide along the rim; Growth Studio's steps slow down over 30,000 triangles, but don't take seconds; "Faces turned outward" for an inside-out solid; a size typed under 1 mm is shown in full; and a few hints about cells, edges and flagged faces.
+
 ## 1.14.5 2026-12-28
 
 - The app opens in browsers that block its storage, for example with “block all cookies” on. Before, the page stayed blank. Opening, remeshing and exporting work as usual there. The quick start shows on each visit, since the app can’t remember that you closed it, and Send to Growth Studio, which hands the mesh over through that storage, says to use Export OBJ instead.

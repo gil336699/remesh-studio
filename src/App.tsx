@@ -39,7 +39,8 @@ import { GROWTH_URL, makeRecord, watchGrowth } from './lib/send'
 import { storage } from './lib/storage'
 import { BackSteps } from './lib/back'
 import type LookScreen from './look/LookView'
-import { LOOK_RANGE, sameBudget, type Spot } from './look/field'
+import { evenSizeOf, LOOK_RANGE, sameBudget, type Spot } from './look/field'
+import { crossLook, type Sides, withoutLook } from './look/sides'
 
 // The Compare divider stays between the side panels, so it can always be grabbed again.
 const SPLIT_MIN = 25, SPLIT_MAX = 75
@@ -199,11 +200,15 @@ export default function App() {
   const [unsaved, setUnsaved] = useState(false)
   // Looking (1.15, an experiment): its screen, loaded when it is first opened; the places last looked at, so its switch
   // can go off and on; and, for Undo, the remesh and settings on each side of every remesh made by looking.
-  const [Look, setLook] = useState<{ screen: typeof LookScreen } | null>(null)
+  const [Look, setLook] = useState<{ screen: typeof LookScreen; keys: boolean } | null>(null)
   const [looked, setLooked] = useState<Spot[] | null>(null)
   const eye = useRef<EyeRef['current']>(null)
   const lookButton = useRef<HTMLButtonElement>(null)
-  const lookSides = useRef(new Map<number, Record<'before' | 'after', { result: Result | null; settings: Settings }>>())
+  const lookByKeys = useRef(false)
+  // The even size the last look was made from, with the largest size it gave: worked back only if that was changed since.
+  const lookedFrom = useRef<{ even: number; largest: number } | null>(null)
+  const evenBefore = (m: Mesh, spots: Spot[], largest: number) => (lookedFrom.current?.largest === largest ? lookedFrom.current.even : evenSizeOf(m, spots, largest))
+  const lookSides = useRef<Sides<{ result: Result | null; settings: Settings }>>(new Map())
   const [frameKey, setFrameKey] = useState(0)
   const [help, setHelp] = useState(false)
   const [confirm, setConfirm] = useState<Ask>(null)
@@ -240,6 +245,12 @@ export default function App() {
     return () => { steps.stop(); window.removeEventListener('popstate', moved) }
   }, [])
   useEffect(() => { back.current?.now([exportMenu && 'menu', help && 'help', confirm && 'confirm', Look && 'look'].filter(x => typeof x === 'string')) }, [exportMenu, help, confirm, Look])
+  // However looking ends, focus goes back to where it began, for someone who opened it with keys.
+  useEffect(() => {
+    if (Look || !lookByKeys.current) return
+    lookByKeys.current = false
+    lookButton.current?.focus({ preventScroll: true })
+  }, [Look])
   const brushing = useRef(false)
   const stage = useRef<HTMLDivElement>(null)
 
@@ -260,7 +271,7 @@ export default function App() {
     setSizes(new Int8Array(r.measure.triangles))
     setSolid(new Uint8Array(r.measure.triangles))
     // Finer at rims' picks belong to the model they were picked on.
-    setGradedDraft(g => ({ ...g, minSize: 0, rims: null, looked: null })); setRimDraft(null); setLooked(null); lookSides.current.clear(); setHoverLine(null); setAllLines(false)
+    setGradedDraft(g => ({ ...withoutLook(g), minSize: 0, rims: null })); setRimDraft(null); setLooked(null); lookSides.current.clear(); setHoverLine(null); setAllLines(false)
     setSelection({ faces: new Uint8Array(r.measure.triangles), count: 0, area: 0 })
     setHistory({ undo: false, redo: false })
     setUnsaved(false)
@@ -269,7 +280,7 @@ export default function App() {
     // The cut starts through the middle of the new model.
     setSection({ on: false, at: frameOf(r.view).center[0], cut: null })
     // A new model starts at its own size, with long-triangle splitting off again (it is per model) and no old note.
-    setSettings(s => ({ ...s, size: startSize(r.measure.radius), splitLong: false, graded: s.graded ? { ...s.graded, minSize: Math.round(startSize(r.measure.radius) / 3 * 10) / 10, rims: null, looked: null } : s.graded }))
+    setSettings(s => ({ ...s, size: startSize(r.measure.radius), splitLong: false, graded: s.graded ? { ...withoutLook(s.graded), minSize: Math.round(startSize(r.measure.radius) / 3 * 10) / 10, rims: null } : s.graded }))
     setSizeNote('')
     setFrameKey(k => k + 1)
     setProblem(r.report.problem ?? null)
@@ -328,7 +339,9 @@ export default function App() {
         setHistory({ undo: true, redo: false }); setMode('triangles')
         lookSides.current.set(id!, { before: { result, settings }, after: { result: made, settings: { ...sent, splitLong: r.settings.splitLong } } })
         const from = r.settings.graded!.minSize, flagged = r.check.flagged
-        setStatus(`Remeshed by looking: ${fmt(r.measure.triangles)} triangles, from ${mm(from)} where you looked longest to ${mm(r.settings.size)} where you didn’t.${flagged ? ` ${fmt(flagged)} flagged: see Quality.` : ''} A scaffold’s cells follow them. Undo takes it back.`)
+        setStatus(`Remeshed by looking: ${fmt(r.measure.triangles)} triangles, aiming at ${mm(from)} where you looked longest and ${mm(r.settings.size)} where you didn’t look.${flagged ? ` ${fmt(flagged)} flagged: see Quality.` : ''} Undo takes it back.`)
+        // A phone held sideways can't show all of the view: show the end with the message and Undo.
+        if (window.matchMedia('(max-width: 899px)').matches) stage.current?.scrollIntoView({ block: window.innerHeight < 500 ? 'end' : 'center', behavior: 'instant' })
         return
       }
       if (tab === 'edit') { setTab('remesh'); setTool('orbit') }
@@ -353,17 +366,22 @@ export default function App() {
 
   const openLook = async () => {
     if (!model || busy) return
-    try { const m = await import('./look/LookView'); setExportMenu(false); setTool('orbit'); setLook({ screen: m.default }) }
+    const byKeys = !!lookButton.current?.matches(':focus-visible')
+    try { const m = await import('./look/LookView')
+      // The 3D view may still be starting.
+      for (let i = 0; i < 100 && !eye.current; i++) await new Promise(r => setTimeout(r, 50))
+      if (!eye.current) throw new Error()
+      setExportMenu(false); setTool('orbit'); lookByKeys.current = byKeys; setLook({ screen: m.default, keys: byKeys }) }
     catch { setStatus('Couldn’t load this part of the app. Check the connection, then try again.') }
   }
-  const cancelLook = () => { setLook(null); requestAnimationFrame(() => lookButton.current?.focus()) }
   // As many triangles as an even remesh at the size set, moved to where the look stayed.
   const doneLooking = (spots: Spot[]) => {
     setLook(null)
     if (!model) return
     // After an earlier look the size shown is its largest: the even size it came from is worked back.
-    const was = settings.graded?.looked, even = was?.length ? settings.size / sameBudget(model.original, was, 1) : settings.size
+    const was = settings.graded?.looked, even = was?.length ? evenBefore(model.original, was, settings.size) : settings.size
     const size = Math.min(sizeMax, Math.max(sizeMin, roundSize(sameBudget(model.original, spots, even))))
+    lookedFrom.current = { even, largest: size }
     void runRemesh({ spots, settings: { ...settings, stretch: null, aligned: false, spiral: 0, size, graded: { ...gradedDraft, minSize: Math.min(size, Math.max(sizeMin, roundSize(size / LOOK_RANGE))), curves: false, rims: null, looked: spots } } })
   }
 
@@ -440,18 +458,18 @@ export default function App() {
     setSettings(s => (s.size < lo - 1e-9 || s.size > hi + 1e-9 ? { ...s, size: startSize(r.measure.radius) } : s))
     setSizeNote('')
     // Places looked at are in mm, so another unit leaves them behind.
-    if (model && r.unit !== model.unit) { setLooked(null); setSettings(s => (s.graded?.looked ? { ...s, graded: { ...s.graded, looked: null } } : s)) }
+    if (model && r.unit !== model.unit) { setLooked(null); setSettings(s => (s.graded ? { ...s, graded: withoutLook(s.graded) } : s)) }
     setSteps(r.steps)
     setKeep(r.keep)
     setSizes(r.sizes)
     setSolid(r.solid)
     setSelection({ faces: r.selection, count: r.selection.reduce((a, b) => a + b, 0), area: 0 })
     setHistory({ undo: r.canUndo, redo: r.canRedo })
-    const side = r.look && lookSides.current.get(r.look.id)?.[r.look.side]
+    const side = r.look && crossLook(lookSides.current, r.look.id, r.look.side, { result, settings })
     if (side) { setResult(r.resultKept ? side.result : null); setSettings(side.settings); if (!side.result) setCompare(false) }
     else if (!keepResult) { setResult(null); setCompare(false) }
     setUnsaved(true)
-    setStatus(side ? (r.look!.side === 'before' ? 'Undone: the remesh and its settings are as they were before you looked.' : 'Redone: the remesh by looking is back.') : r.message)
+    setStatus(side ? (r.look!.side === 'before' ? 'Undone: the remesh and its settings are as they were before you looked.' : r.resultKept ? 'Redone: the remesh by looking is back.' : 'Redone: the settings from looking are back. Remesh to make it again.') : r.message)
     if (section.on) void refreshSection(section.at)
   }
 
@@ -766,6 +784,9 @@ export default function App() {
   const painted = useMemo(() => { let finer = 0, coarser = 0; for (const l of sizes) { if (l < 0) finer++; else if (l > 0) coarser++ } return { finer, coarser } }, [sizes])
   const setShape = (to: 'even' | 'graded' | 'stretched') => {
     setSizeNote('')
+    // Leaving a look for Even or Stretched: the size goes back to the one it was made from.
+    const was = settings.graded?.looked
+    if (to !== 'graded' && was?.length && model) { const size = Math.min(sizeMax, Math.max(sizeMin, roundSize(evenBefore(model.original, was, settings.size)))); setSettings(s => ({ ...s, size })) }
     if (to === 'graded') { if (sizeBy === 'count') setSizeBy('size'); setSettings(s => ({ ...s, stretch: null, aligned: false, graded: { ...gradedDraft, minSize: gradedDraft.minSize > 0 && gradedDraft.minSize < s.size ? gradedDraft.minSize : Math.max(0.1, Math.round(s.size / 3 * 10) / 10) } })) }
     else if (to === 'stretched') setSettings(s => ({ ...s, graded: null, stretch: stretchDraft, aligned: alignedDraft && alongZ(stretchDraft) }))
     else setSettings(s => ({ ...s, graded: null, stretch: null, aligned: false }))
@@ -773,7 +794,7 @@ export default function App() {
   const setGraded = (g: Partial<Graded>) => {
     if (!settings.graded) return
     const next = { ...settings.graded, ...g }
-    setGradedDraft(next); setSettings(s => ({ ...s, graded: next }))
+    setGradedDraft(withoutLook(next)); setSettings(s => ({ ...s, graded: next }))
   }
   const setStretch = (t: Partial<Stretch>) => {
     if (!settings.stretch) return
@@ -1011,9 +1032,9 @@ export default function App() {
               </label>
               {settings.graded.curves !== false && <p className="hint">Follow curves is on too, so where the surface bends the triangles stay small past the Reach. Turn it off to grade from the rims alone.</p>}
             </>}
-            {looked && <label className="switch-row" data-tip="The Smallest size where you looked longest, growing to the Largest where you didn’t look. From Look it over, at the bottom of this tab.">
+            {looked && <label className="switch-row" data-tip="The Smallest size where you looked longest, growing to the Largest where you didn’t look. From Finer where you look, at the bottom of this tab.">
               <span>Smaller where you looked</span>
-              <input type="checkbox" checked={!!settings.graded.looked} disabled={!model || !!busy} onChange={e => setSettings(s => (s.graded ? { ...s, graded: { ...s.graded, looked: e.target.checked ? looked : null } } : s))} />
+              <input type="checkbox" checked={!!settings.graded.looked} disabled={!model || !!busy} onChange={e => setSettings(s => (s.graded ? { ...s, graded: { ...s.graded, looked: e.target.checked ? looked : null, curves: e.target.checked ? false : undefined } } : s))} />
             </label>}
             <label className="switch-row" data-tip="Longer triangles along one direction as well, as Stretched makes them: graded on the model squeezed along it, then stretched back. Sizes are then across the direction.">
               <span>Stretched too</span>
@@ -1102,12 +1123,12 @@ export default function App() {
         </section>
         <section>
           <h2>Experiment</h2>
-          <p className="hint">Look the model over, and the triangles gather where you looked longest: about as many as an even remesh at this size makes.</p>
-          <button type="button" className="wide" ref={lookButton} aria-disabled={!model || !!busy} data-tip={model ? 'You turn the model and look; a ring stands for your eyes, and no camera is used. Then it remeshes, Graded. Undo takes it back.' : 'Open a model first.'} onClick={() => void openLook()}>Look it over</button>
+          <p className="hint">Look at the model for a while. The remesh then puts its smallest triangles where you looked longest, and makes about as many as an even remesh at this size.</p>
+          <button type="button" className="wide" ref={lookButton} aria-disabled={!model || !!busy} data-tip={model ? 'A ring marks where the app takes you to be looking. When you are done it remeshes, Graded. Undo takes it back.' : 'Open a model first.'} onClick={() => void openLook()}>Finer where you look</button>
         </section>
       </TabPanel>
       <TabPanel idBase="steps" id="scaffold" value={tab}>
-        <ScaffoldPanel s={fitted} set={setScaffoldPatch} scale={scaffoldScale} sizeRange={[sizeMin, sizeMax]} remeshSize={result?.size ?? null} closed={!!model?.measure.closed} rims={!!model?.measure.rims} fits={scaffoldFits} remeshed={!!result} busy={!!busy || !model}
+        <ScaffoldPanel s={fitted} set={setScaffoldPatch} scale={scaffoldScale} sizeRange={[sizeMin, sizeMax]} remeshSize={result?.size ?? null} smallest={result?.settings.graded?.looked ? result.settings.graded.minSize : null} closed={!!model?.measure.closed} rims={!!model?.measure.rims} fits={scaffoldFits} remeshed={!!result} busy={!!busy || !model}
           built={scaffoldBuilt} stale={scaffoldStale} solidFaces={model ? solidCount : 0} solidAll={allSolid} rows={result?.settings.aligned && settings.aligned ? { rule: result.settings.rule ?? null } : null} twisted={!!twistOf(result?.settings)} onBuild={() => void buildScaffold()} onFit={() => { const z = fitScaffold(); setStatus(`Fitted to the cells: struts ${fmt(2 * z.strut, 1)} mm thick, joints ${fmt(2 * z.node, 1)} mm.`) }} />
       </TabPanel>
       <TabPanel idBase="steps" id="send" value={tab}>
@@ -1141,7 +1162,7 @@ export default function App() {
     </aside>
 
     <section className="center" aria-label="3D view">
-      {Look && model && frame ? <Look.screen eye={eye} mesh={model.original} frame={frame} onDone={doneLooking} onCancel={cancelLook} /> : <>
+      {Look && model && frame ? <Look.screen eye={eye} mesh={model.original} frame={frame} keys={Look.keys} onDone={doneLooking} onCancel={() => setLook(null)} /> : <>
       <div className="viewport-bars"><div className="viewport-bar-row">
         <div className="floating-bar glass" role="group" aria-label="View">
           {(['shaded', 'triangles', 'quality', 'cells', 'gap', 'climb'] as ViewMode[]).map(m => <button key={m} type="button" aria-pressed={mode === m && !pipesShown} aria-disabled={pipesShown} data-key="V"
@@ -1292,7 +1313,8 @@ export default function App() {
 // median edge is about 0.7 of its size, at the largest or smallest alike.
 function gradedNote(r: Remeshed) {
   const g = r.settings.graded
-  if (!g) return ''
+  // With Follow curves off, the curves had no say in the sizes.
+  if (!g || g.curves === false) return ''
   const median = r.measure.edgeMedian
   if (median >= 0.65 * r.settings.size) return ` Most triangles stayed near the largest size: the curves are gentle enough for ${fmt(g.error, 2)} mm. Lower Follow curves within, or paint Finer, for more.`
   if (median <= 0.8 * Math.min(g.minSize, r.settings.size)) return ` Most triangles are at the smallest size: the surface bends more than ${fmt(g.error, 2)} mm allows nearly everywhere. Raise Follow curves within or the Smallest size for fewer.`

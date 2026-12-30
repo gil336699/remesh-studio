@@ -25,10 +25,10 @@ function Slider({ label, value, min, max, step, digits, unit = '', tip, disabled
   </label>
 }
 
-export function ScaffoldPanel({ s, set, scale, sizeRange, remeshSize, closed, rims, remeshed, busy, built, stale, fits, rows, twisted = false, solidFaces = 0, solidAll = false, onBuild, onFit }: {
+export function ScaffoldPanel({ s, set, scale, sizeRange, remeshSize, smallest, closed, rims, remeshed, busy, built, stale, fits, rows, twisted = false, solidFaces = 0, solidAll = false, onBuild, onFit }: {
   s: ScaffoldSettings; set: (patch: Partial<ScaffoldSettings>) => void
   // The Triangle sizes the model allows, and the remesh's own size, if there is one.
-  sizeRange: [number, number] | number[]; remeshSize: number | null
+  sizeRange: [number, number] | number[]; remeshSize: number | null; smallest: number | null
   // mm: the cells' size, which the sliders' ranges follow.
   // rims: whether the model has rims, for Woven's rim rings; fits: the cells' size the last refusal named, if any.
   scale: number; closed: boolean; rims: boolean; remeshed: boolean; busy: boolean; fits?: number | null
@@ -147,6 +147,8 @@ export function ScaffoldPanel({ s, set, scale, sizeRange, remeshSize, closed, ri
         tip="How thick the pipes are along the struts between joints. It eases from the joint’s thickness near each end." onChange={v => setThick('strut', v)} />
       <Slider label="End thickness" value={2 * s.sizes.end} min={0.1} max={top} step={0.1} digits={1} unit="mm" disabled={busy}
         tip="How thick the pipes are at open ends, where a curve stops." onChange={v => setThick('end', v)} />
+      {/* From looking (1.15): the smallest cells are about 0.7 of the smallest size across. */}
+      {smallest !== null && s.kind === 'cells' && s.cellsFrom !== 'own' && 2 * s.sizes.strut > 0.45 * smallest && <p className="hint">Where you looked longest the cells are only about {fmt(0.7 * smallest, 1)} mm across, so struts this thick nearly close them. Look again with a larger Triangle size, or make the struts thinner.</p>}
       {thinnest < 0.8 && <p className="hint">Thinner than 0.8 mm in places: too fine for a 0.4 mm nozzle, which needs about two lines. Fine for resin printers.</p>}
       {fits && s.kind !== 'inside' && <div className="button-row">
         <button type="button" aria-disabled={busy} data-tip={`Cells of their own at ${fmt(fits, 1)} mm, small enough a scaffold for the browser; the remesh you export stays as it is.`}

@@ -10,6 +10,7 @@ import { ClimbLegend } from './components/ClimbLegend'
 import { type Climb, climbFaces } from './components/climb'
 import { setHoverFace } from './components/hover'
 import { TabPanel, Tabs } from './components/Tabs'
+import { StatusLine } from './components/StatusLine'
 import { TooltipLayer } from './components/Tooltip'
 import { frameOf } from './components/frame'
 import { CompareLayer, type Pick, Viewport, type ViewMode } from './components/Viewport'
@@ -36,6 +37,7 @@ import { version } from '../package.json'
 import { deleteRecord, putRecord } from './lib/handoff'
 import { GROWTH_URL, makeRecord, watchGrowth } from './lib/send'
 import { storage } from './lib/storage'
+import { BackSteps } from './lib/back'
 
 // The Compare divider stays between the side panels, so it can always be grabbed again.
 const SPLIT_MIN = 25, SPLIT_MAX = 75
@@ -189,6 +191,9 @@ export default function App() {
   const [scaffoldFits, setScaffoldFits] = useState<number | null>(null)
   const [status, setStatus] = useState('Opening the sample vase…')
   const [problem, setProblem] = useState<string | null>(null)
+  // A file dropped while the app was busy, named beside the progress until it is done.
+  const [turnedAway, setTurnedAway] = useState<string | null>(null)
+  if (turnedAway && !busy) setTurnedAway(null)
   const [unsaved, setUnsaved] = useState(false)
   const [frameKey, setFrameKey] = useState(0)
   const [help, setHelp] = useState(false)
@@ -201,6 +206,30 @@ export default function App() {
     growth.current = watchGrowth(m => setStatus(`Growth Studio opened ${m.name}: ${fmt(m.triangles)} triangles.`))
     return () => growth.current?.close()
   }, [])
+  // Leaving or reloading the page asks first while there are changes not exported, as opening another model does.
+  useEffect(() => {
+    if (!unsaved) return
+    const askFirst = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = '' }
+    window.addEventListener('beforeunload', askFirst)
+    return () => window.removeEventListener('beforeunload', askFirst)
+  }, [unsaved])
+  // Back closes the menu or dialog that is open, and only then leaves.
+  const closeLayers = useRef<(left: readonly string[]) => void>(() => {})
+  const back = useRef<BackSteps | null>(null)
+  useEffect(() => {
+    closeLayers.current = left => {
+      if (!left.includes('confirm')) setConfirm(null)
+      if (!left.includes('help')) setHelp(false)
+      if (!left.includes('menu')) setExportMenu(false)
+    }
+  })
+  useEffect(() => {
+    const steps = new BackSteps(window.history, left => closeLayers.current(left)), moved = (e: PopStateEvent) => steps.moved(e.state)
+    back.current = steps
+    window.addEventListener('popstate', moved)
+    return () => { steps.stop(); window.removeEventListener('popstate', moved) }
+  }, [])
+  useEffect(() => { back.current?.now([exportMenu && 'menu', help && 'help', confirm && 'confirm'].filter(x => typeof x === 'string')) }, [exportMenu, help, confirm])
   const brushing = useRef(false)
   const stage = useRef<HTMLDivElement>(null)
 
@@ -361,7 +390,7 @@ export default function App() {
     try {
       const r = await ask<Selection>({ type: 'select', op, ...extra })
       setSelection({ faces: r.selection, count: r.count, area: r.area })
-      if (op === 'flagged') { setTab('edit'); setStatus(`Selected ${fmt(r.count)} faces under the flagged triangles. Choose Keep as it is, then Remesh again.`) }
+      if (op === 'flagged') { setTab('edit'); setStatus(`Selected ${fmt(r.count)} faces under and around the flagged triangles. Choose Keep as it is, then Remesh again.`) }
     } catch (e) { setStatus((e as Error).message) }
   }
 
@@ -709,7 +738,7 @@ export default function App() {
   }
   const setAligned = (on: boolean) => { setAlignedDraft(on); setSettings(s => ({ ...s, aligned: on && !s.graded && !!s.stretch && alongZ(s.stretch) })) }
   const stretchWallNote = model?.wall && settings.stretch && model.wall.thickness / settings.stretch.ratio < settings.size
-    ? `Squeezed ${settings.stretch.ratio}×, the thinnest wall, ${fmt(model.wall.thickness, 2)} mm, is ${fmt(model.wall.thickness / settings.stretch.ratio, 2)} mm across the triangles if it lies across the direction: the remesh may cross it there. Check Quality afterwards, or use a smaller stretch.` : ''
+    ? `Squeezed ${settings.stretch.ratio}×, the thinnest wall or gap, ${fmt(model.wall.thickness, 2)} mm, is ${fmt(model.wall.thickness / settings.stretch.ratio, 2)} mm across the triangles if it lies across the direction: the remesh may cross it there. Check Quality afterwards, or use a smaller stretch.` : ''
   // The size field shows the size, or the estimated count in Count mode; it is set while you aren't typing in it.
   const fieldShown = sizeBy === 'size' ? settings.size.toFixed(settings.size < 1 ? 2 : 1) : fmt(roundTo3(estimate))
   useEffect(() => { if (!fieldFocused.current) setFieldText(fieldShown) }, [fieldShown])
@@ -725,7 +754,7 @@ export default function App() {
     setSettings(s => ({ ...s, size }))
     const clipped = Math.abs(size - wanted) > 0.05
     setSizeNote(!clipped ? '' : sizeBy === 'size'
-      ? `${fmt(value, 1)} mm is outside this model’s range, so it is ${mm(size)}.`
+      ? `${fmt(value, value < 1 ? 2 : 1)} mm is outside this model’s range, so it is ${mm(size)}.`
       : `${fmt(value)} triangles needs about ${mm(wanted)}; the ${wanted < size ? 'smallest' : 'largest'} size here is ${mm(size)}, about ${fmt(roundTo3(estimateTriangles(areaFor, lineLength, size, settings.keepSharp) + keptTriangles))} triangles.`)
     setFieldText(sizeBy === 'size' ? size.toFixed(size < 1 ? 2 : 1) : fmt(roundTo3(estimateTriangles(areaFor, lineLength, size, settings.keepSharp) + keptTriangles)))
     // A Graded remesh's smallest size stays under its largest.
@@ -749,7 +778,9 @@ export default function App() {
   return <main className="studio" data-busy={busyName} onClickCapture={blockUnavailable} onDragOver={e => e.preventDefault()} onDrop={e => {
     e.preventDefault()
     const file = e.dataTransfer.files[0]
-    if (file) guard(() => void openFile(file))
+    // Not while a remesh, a build or a run is on its way: its answer would land on the new model, under the new name.
+    if (file && busy) setTurnedAway(file.name)
+    else if (file) guard(() => void openFile(file))
   }}>
     <TooltipLayer />
     <div className="stage" ref={stage}>
@@ -757,7 +788,7 @@ export default function App() {
         arrow={tab === 'remesh' && settings.stretch ? stretchDirection(settings.stretch) : tab === 'scaffold' && ownCells && scaffold.own.stretch ? stretchDirection(scaffold.own.stretch) : null} />
       {compare && result && !showingModel && model && frame && <>
         <CompareLayer view={model.view} frame={frame} mode={mode} split={split} clipX={clipX} />
-        <div className="compare-divider" style={{ left: `${split}%` }} role="slider" aria-label="Compare split" aria-valuemin={SPLIT_MIN} aria-valuemax={SPLIT_MAX} aria-valuenow={Math.round(split)} aria-valuetext={`${Math.round(split)} % as opened, the rest remeshed`}
+        <div className="compare-divider" data-section={section.on || undefined} style={{ left: `${split}%` }} role="slider" aria-label="Compare split" aria-valuemin={SPLIT_MIN} aria-valuemax={SPLIT_MAX} aria-valuenow={Math.round(split)} aria-valuetext={`${Math.round(split)} % as opened, the rest remeshed`}
           tabIndex={0} data-tip="Drag to move the split: as opened on the left, remeshed on the right."
           onKeyDown={e => { if (e.key === 'ArrowLeft') setSplit(s => Math.max(SPLIT_MIN, s - 5)); if (e.key === 'ArrowRight') setSplit(s => Math.min(SPLIT_MAX, s + 5)); if (e.key === 'Home') setSplit(SPLIT_MIN); if (e.key === 'End') setSplit(SPLIT_MAX) }}
           onPointerDown={e => {
@@ -884,7 +915,7 @@ export default function App() {
             <button type="button" aria-pressed={sizeBy === 'size'} data-tip="Set the Triangle size in mm, with the slider or by typing it." onClick={() => { setSizeBy('size'); setSizeNote('') }}>Size</button>
             <button type="button" aria-pressed={sizeBy === 'count'} aria-disabled={shape === 'graded'} data-tip={shape === 'graded' ? 'A Graded remesh’s count depends on how the surface bends, so set its sizes instead.' : 'Type how many triangles you want; the Triangle size is worked out from the estimate.'} onClick={() => { setSizeBy('count'); setSizeNote('') }}>Count</button>
           </div>
-          <div className="size-row" data-tip={sizeBy === 'size' ? (shape === 'graded' ? 'The largest triangles, where the surface is flat or bends gently. Drag, or type a size and press Enter.' : shape === 'stretched' ? 'The triangles’ size across the direction; along it they are Stretch times longer. Drag, or type a size and press Enter.' : 'The longest edge you want; most edges come out a little shorter. Drag, or type a size and press Enter.') : 'Type a number of triangles and press Enter: the Triangle size is set to make about that many.'}>
+          <div className="size-row" data-tip={sizeBy === 'size' ? (shape === 'graded' ? 'The largest triangles, where the surface is flat or bends gently. Drag, or type a size and press Enter.' : shape === 'stretched' ? 'The triangles’ size across the direction; along it they are Stretch times longer. Drag, or type a size and press Enter.' : 'The longest edge you want; most edges come out about a quarter shorter. Drag, or type a size and press Enter.') : 'Type a number of triangles and press Enter: the Triangle size is set to make about that many.'}>
             <label htmlFor="size-range">{shape === 'graded' ? (settings.stretch ? 'Largest size across' : 'Largest size') : shape === 'stretched' ? 'Size across' : 'Triangle size'}</label>
             <span className="unit-field">
               <input type="text" inputMode="decimal" aria-label={sizeBy === 'count' ? 'Number of triangles' : shape === 'graded' ? 'Largest size in mm' : shape === 'stretched' ? 'Size across in mm' : 'Triangle size in mm'} aria-disabled={!model || !!busy}
@@ -977,7 +1008,7 @@ export default function App() {
             {twistShown && model && (!radii || settings.stretch.twist) ? <p className="hint">{twistNote(settings.stretch.ratio, settings.stretch.twist ?? 0, radii)}</p> : null}
           </>}
           {estimate > 0 && <p className="hint">{sizeNote || (settings.graded
-            ? `Between about ${fmt(roundTo3(estimate))} triangles (all at ${mm(settings.size)}) and ${fmt(roundTo3(gradedMost))} (all at ${mm(settings.graded.minSize)}, ${megabytes(stlBytes(gradedMost))} as STL); more where the surface bends${painted.finer ? ' or is painted finer' : ''}.${gradedMost > MOST_TRIANGLES_OFFERED ? ' If much of it bends, that is more than a browser holds well, and the remesh stops with a message; a larger Smallest size is safer.' : ''}`
+            ? `Between about ${fmt(roundTo3(estimate))} triangles (all at ${mm(settings.size)}) and ${fmt(roundTo3(gradedMost))} (all at ${mm(settings.graded.minSize)}, ${megabytes(stlBytes(gradedMost))} as STL); more where the surface bends${painted.finer ? ' or is painted finer' : ''}.${gradedMost > MOST_TRIANGLES_OFFERED ? ' If much of it bends, that is a very large mesh, and can take a minute or stop with a message; a larger Smallest size is safer.' : ''}`
             : `About ${fmt(roundTo3(estimate))} triangles at ${mm(settings.size)}${settings.stretch ? ` across, ${mm(settings.size * settings.stretch.ratio)} along ${settings.stretch.axis.toUpperCase()}${settings.stretch.angle ? ` turned ${settings.stretch.angle}°` : ''}` : ''}${settings.keepSharp ? '' : ' (rougher with Sharp edges off)'}, about ${megabytes(stlBytes(estimate))} as STL.`)}</p>}
           {stretchWallNote && <p className="hint">{stretchWallNote}</p>}
           {range && !model?.measure.closed && !inRange && <p className="hint">{`Outside the ${fmt(range.min, 1)}–${mm(range.max)} Growth Studio splits at on this model; sent there, it uses the nearest. Other uses aren’t limited.`}</p>}
@@ -995,7 +1026,7 @@ export default function App() {
               onChange={e => setSettings(s => ({ ...s, sharpAngle: +e.target.value }))} />
           </label>
           {before && <p className="hint">{before.sharpLoops ? `${before.sharpLoops} sharp ${before.sharpLoops === 1 ? 'loop' : 'loops'} on this model, counted at ${before.sharpAngle}°.` : `No sharp edges on this model at ${before.sharpAngle}°.`}</p>}
-          <label className="switch-row" data-tip={before && !before.rims ? 'Closed: this model has no rims.' : 'Rim points always stay on the rim, where points are only added or removed. With this on, the rim’s corners stay fixed too, so the remesh can’t cut them off.'}>
+          <label className="switch-row" data-tip={before && !before.rims ? 'Closed: this model has no rims.' : 'Rim points always stay on the rim, sliding along it to even spacing. With this on, the rim’s corners stay fixed too, so the remesh can’t cut them off.'}>
             <span>Rim corners</span>
             <input type="checkbox" checked={settings.keepRims} disabled={!!busy || (!!before && !before.rims)} onChange={e => setSettings(s => ({ ...s, keepRims: e.target.checked }))} />
           </label>
@@ -1013,17 +1044,17 @@ export default function App() {
         <section>
           <h2>Check</h2>
           {model && <p className="hint">{model.wall
-            ? `Thinnest wall ${fmt(model.wall.thickness, 2)} mm${model.wall.thickness < settings.size ? ', thinner than the triangles: the engine keeps points on their own side, and the check below shows anything left.' : '.'}`
-            : model.measure.closed ? 'No wall thinner than 10 mm.' : 'No two faces closer than 10 mm, as on a single sheet: no wall to cross.'}</p>}
+            ? `Thinnest wall or gap ${fmt(model.wall.thickness, 2)} mm${model.wall.thickness < settings.size ? ', thinner than the triangles: the engine keeps points on their own side, and the check below shows anything left.' : '.'}`
+            : model.measure.closed ? 'No wall or gap thinner than 10 mm.' : 'No two faces closer than 10 mm, as on a single sheet: no wall to cross.'}</p>}
           <p className="hint">{result ? (flaggedCount
             ? `${fmt(flaggedCount)} ${flaggedCount === 1 ? 'triangle' : 'triangles'} flagged, dark red in Quality: they reach across a thin wall, are bigger than a fine detail under them, or cross another triangle.${result.check.crossings ? ` ${fmt(result.check.crossings)} cross each other, where details are finer than the triangles, such as a saucer’s steps. A surface that crosses itself can break slicers’ and simulations’ inside tests, and Growth Studio grows it only with Grow anyway; keeping those faces as they are reduces the crossings but doesn’t always clear them.` : ''}`
             : `Nothing flagged: no triangle reaches across a wall, and every centre is within ${mm(result.check.limit)} of the original.`)
             : 'After each remesh, triangles that reach across a thin wall or miss a fine detail are flagged.'}</p>
-          {flaggedCount > 0 && <button type="button" className="wide" aria-disabled={!!busy} data-tip="Select the model’s faces under the flagged triangles, to keep them as they are." onClick={() => void select('flagged')}>Select flagged</button>}
+          {flaggedCount > 0 && <button type="button" className="wide" aria-disabled={!!busy} data-tip="Select the model’s faces under and around the flagged triangles, to keep them as they are." onClick={() => void select('flagged')}>Select flagged</button>}
         </section>
       </TabPanel>
       <TabPanel idBase="steps" id="scaffold" value={tab}>
-        <ScaffoldPanel s={fitted} set={setScaffoldPatch} scale={scaffoldScale} sizeRange={[sizeMin, sizeMax]} remeshSize={result?.size ?? null} closed={!!model?.measure.closed} rims={!!model?.measure.rims} fits={scaffoldFits} remeshed={!!result && !showingModel} busy={!!busy || !model}
+        <ScaffoldPanel s={fitted} set={setScaffoldPatch} scale={scaffoldScale} sizeRange={[sizeMin, sizeMax]} remeshSize={result?.size ?? null} closed={!!model?.measure.closed} rims={!!model?.measure.rims} fits={scaffoldFits} remeshed={!!result} busy={!!busy || !model}
           built={scaffoldBuilt} stale={scaffoldStale} solidFaces={model ? solidCount : 0} solidAll={allSolid} rows={result?.settings.aligned && settings.aligned ? { rule: result.settings.rule ?? null } : null} twisted={!!twistOf(result?.settings)} onBuild={() => void buildScaffold()} onFit={() => { const z = fitScaffold(); setStatus(`Fitted to the cells: struts ${fmt(2 * z.strut, 1)} mm thick, joints ${fmt(2 * z.node, 1)} mm.`) }} />
       </TabPanel>
       <TabPanel idBase="steps" id="send" value={tab}>
@@ -1032,7 +1063,7 @@ export default function App() {
           <p className="hint">{result ? 'The remeshed mesh, at real size in millimetres.' : 'The model as opened and edited; remesh it first to export even triangles.'}</p>
           <div className="button-row">
             <button type="button" aria-disabled={!model || !!busy} data-tip="Binary STL, at real size in mm: opens in slicers, CAD and most 3D apps." onClick={() => void exportAs('stl')}>Export STL</button>
-            <button type="button" aria-disabled={!model || !!busy} data-tip="OBJ, at real size in mm, for 3D apps that read OBJ. Its first line names the Triangle size, which Growth Studio 0.19.0 and later read to keep its triangles." onClick={() => void exportAs('obj')}>Export OBJ</button>
+            <button type="button" aria-disabled={!model || !!busy} data-tip="OBJ, at real size in mm, for 3D apps that read OBJ. After a remesh its first line names the Triangle size, which Growth Studio 0.19.0 and later read to keep its triangles." onClick={() => void exportAs('obj')}>Export OBJ</button>
           </div>
           <button type="button" className="wide" aria-disabled={!model || !!busy} data-tip={result && !showingModel ? 'The cells of the remesh as an OBJ, one polygon per cell, in millimetres, as the Cells view shows them: a pattern for later tools. Rims and sharp edges are kept.' : 'The cells of the model as it is now, edits included. Remesh it first for even cells.'} onClick={() => void exportAs('cells')}>Export cells (OBJ)</button>
         </section>
@@ -1089,7 +1120,7 @@ export default function App() {
         <button type="button" className="primary" data-tip="Hide the quick start. It comes back from ? in the top left." onClick={() => { storage.set(QUICK_START_KEY, '1'); setQuickStart(false) }}>Got it</button>
       </section>}
       {section.on && section.cut && <SectionInset original={section.cut.original} result={showingModel ? null : section.cut.result}
-        label={`Cut at ${fmt(section.at - cx, 1)} mm from the middle.${model?.wall ? ` Thinnest wall ${fmt(model.wall.thickness, 2)} mm.` : ''}`} />}
+        label={`Cut at ${fmt(section.at - cx, 1)} mm from the middle.${model?.wall ? ` Thinnest wall or gap ${fmt(model.wall.thickness, 2)} mm.` : ''}`} />}
       <div className="dock">
         <section className="timeline glass" aria-label="Remesh">
           <div className="timeline-head">
@@ -1102,7 +1133,8 @@ export default function App() {
                 : <button type="button" className="primary" data-key="Space" aria-disabled={!model || !!busy || rimsGone}
                   data-tip={model ? rimsGone ? RIMS_GONE : (shape === 'graded' ? 'Rebuild the triangles, smaller where the surface bends.' : shape === 'stretched' ? 'Rebuild the triangles, stretched along the direction.' : 'Rebuild the triangles evenly at the Triangle size.') : 'Open a model first.'} onClick={() => void runRemesh()}>Remesh</button>}
             </div>
-            <div className="timeline-status" role="status" data-error={!busy && isError(status)}>{busy?.kind === 'scaffold' ? (busy.passes && (busy.pass ?? 0) < busy.passes ? `Making the cells’ own remesh: pass ${busy.pass ?? 0} of ${busy.passes}…` : busy.fusing ? 'Joining the pipes and the plate into one shell…' : 'Building the pipes…') : tab === 'scaffold' && scaffoldBuilt && scaffoldStale && !busy && !isError(status) ? 'Settings changed: the faded pipes are the last build. Build again to update them.' : busy?.kind === 'remesh' && busy.passes ? (busy.retrying ? `It ran away on long CAD triangles; splitting them and running again${busy.pass ? `: pass ${busy.pass} of ${busy.passes}` : ''}…` : busy.pass ? `Remeshing: pass ${busy.pass} of ${busy.passes}…` : kept ? 'Preparing: splitting the long edges of kept faces, then the first pass…' : 'Remeshing: first pass…') : busy?.kind === 'run' ? `Running the recipe: step ${busy.step} of ${busy.steps}${busy.passes ? `, remesh pass ${busy.pass} of ${busy.passes}` : ''}…` : status}</div>
+            <StatusLine error={!busy && isError(status)} text={(busy?.kind === 'scaffold' ? (busy.passes && (busy.pass ?? 0) < busy.passes ? `Making the cells’ own remesh: pass ${busy.pass ?? 0} of ${busy.passes}…` : busy.fusing ? 'Joining the pipes and the plate into one shell…' : 'Building the pipes…') : tab === 'scaffold' && scaffoldBuilt && scaffoldStale && !busy && !isError(status) ? 'Settings changed: the faded pipes are the last build. Build again to update them.' : busy?.kind === 'remesh' && busy.passes ? (busy.retrying ? `It ran away on long CAD triangles; splitting them and running again${busy.pass ? `: pass ${busy.pass} of ${busy.passes}` : ''}…` : busy.pass ? `Remeshing: pass ${busy.pass} of ${busy.passes}…` : kept ? 'Preparing: splitting the long edges of kept faces, then the first pass…' : 'Remeshing: first pass…') : busy?.kind === 'run' ? `Running the recipe: step ${busy.step} of ${busy.steps}${busy.passes ? `, remesh pass ${busy.pass} of ${busy.passes}` : ''}…` : status)
+              + (busy && turnedAway ? ` ${turnedAway} wasn’t opened: ${busy.kind === 'remesh' || busy.kind === 'run' ? 'stop first, or ' : ''}drop it again when this is done.` : '')} />
             {tab === 'scaffold' && scaffoldBuilt && !scaffoldStale && !busy && <div className="next-step" role="group" aria-label="Next step">
               <span className="menu-anchor" ref={menuRef} onBlur={e => { if (!menuRef.current?.contains(e.relatedTarget as Node)) setExportMenu(false) }}>
                 <button type="button" ref={exportButton} aria-haspopup="menu" aria-expanded={exportMenu} data-tip="Save the scaffold’s pipes as STL or OBJ to print, or STEP for CAD." onClick={() => setExportMenu(o => !o)}>Export scaffold ▾</button>
@@ -1112,9 +1144,9 @@ export default function App() {
               </span>
             </div>}
             {result && !busy && tab !== 'scaffold' && <div className="next-step" role="group" aria-label="Next step">
-              {flaggedCount > 0 && <button type="button" data-tip="Select the model’s faces under the flagged triangles, to keep them as they are." onClick={() => void select('flagged')}>Select {fmt(flaggedCount)} flagged</button>}
+              {flaggedCount > 0 && <button type="button" data-tip="Select the model’s faces under and around the flagged triangles, to keep them as they are." onClick={() => void select('flagged')}>Select {fmt(flaggedCount)} flagged</button>}
               <span className="menu-anchor" ref={menuRef} onBlur={e => { if (!menuRef.current?.contains(e.relatedTarget as Node)) setExportMenu(false) }}>
-                <button type="button" ref={exportButton} aria-haspopup="menu" aria-expanded={exportMenu} data-tip="Save the remesh as STL or OBJ, or its cells as OBJ." onClick={() => setExportMenu(o => !o)}>Export ▾</button>
+                <button type="button" ref={exportButton} aria-haspopup="menu" aria-expanded={exportMenu} data-tip={showingModel ? 'Save the remesh as STL or OBJ, or, while Original is on, the cells of the model as OBJ.' : 'Save the remesh as STL or OBJ, or its cells as OBJ.'} onClick={() => setExportMenu(o => !o)}>Export ▾</button>
                 {exportMenu && <span className="menu glass" role="menu" onKeyDown={menuKeys}>
                   {(['stl', 'obj', 'cells'] as const).map(f => <button key={f} type="button" role="menuitem" autoFocus={f === 'stl'} onClick={() => { setExportMenu(false); exportButton.current?.focus(); void exportAs(f) }}>{f === 'stl' ? 'STL' : f === 'obj' ? 'OBJ' : 'Cells (OBJ)'}</button>)}
                 </span>}
@@ -1158,7 +1190,7 @@ export default function App() {
             <Row label="Growth Studio allows" a="" b={`${fmt(range.min, 1)}–${mm(range.max)}`} />
             <Row label="Triangles" a="" b={fmt((after ?? before).triangles)} />
           </dl>
-          <p className="hint">{(after ?? before).triangles > GROWTH_SLOW ? `Over ${fmt(GROWTH_SLOW)} triangles, Growth Studio steps take seconds. A larger Triangle size helps.` : `Under the ${fmt(GROWTH_SLOW)} triangles where Growth Studio slows down.`}
+          <p className="hint">{(after ?? before).triangles > GROWTH_SLOW ? `Over ${fmt(GROWTH_SLOW)} triangles, Growth Studio slows down: each step takes about a tenth of a second or more. A larger Triangle size helps.` : `Under the ${fmt(GROWTH_SLOW)} triangles where Growth Studio slows down.`}
             {before.closed && ' A closed shape grows with Fold size, which sets its own split length.'}</p>
         </section>}
       </TabPanel>
@@ -1290,14 +1322,15 @@ const alongZ = (st: Stretch) => st.axis === 'z' && ((st.angle % 180) + 180) % 18
 function remeshLine(r: Remeshed) {
   const flagged = r.check.flagged
   return `${r.retried ? 'It ran away on long CAD triangles, so they were split first and it ran again; Split long triangles first is now on for this model. ' : ''}Remeshed in ${fmt(r.ms / 1000, 1)} s: ${fmt(r.measure.triangles)} triangles${r.settings.aligned ? ` in level rows round Z${r.settings.spiral ? `, cells leaning ${spiralText(r.settings.spiral)}` : ''}` : ''}${twistOf(r.settings) ? `, twisted so cells lean ${spiralText(twistOf(r.settings))} on the widest wall (a look)` : ''}, edges ${fmt(r.measure.edgeMin, 1)}–${mm(r.measure.edgeMax)}, ${pct(r.measure.thinShare)} thin${shapeOf(r.settings) === 'stretched' ? `, judged before ${twistOf(r.settings) ? 'twisting and ' : ''}stretching (stretched triangles are long by design)` : ''}.${gradedNote(r)}`
-    + (flagged ? ` ${fmt(flagged)} flagged${r.check.crossings ? `, ${fmt(r.check.crossings)} of them crossing each other` : ''}: see Quality.` : ` ${keptLine(r.measure)}`)
+    + (flagged ? ` ${fmt(flagged)} flagged${r.check.crossings ? `, ${fmt(r.check.crossings)} of them crossing each other` : ''}: see Quality.` : ` ${keptLine(r.measure, r.settings.keepSharp)}`)
 }
 
 // Messages that say something failed, shown as errors in the status line.
 const isError = (s: string) => /^(Couldn’t|The remesh didn’t|The recipe didn’t|The browser blocked|The Growth Studio tab didn’t)|^\d+ of \d+ steps? ran\. Step \d+/.test(s)
 
-function keptLine(m: Measure) {
-  const loops = m.sharpLoops ? `${m.sharpLoops} sharp ${m.sharpLoops === 1 ? 'loop' : 'loops'}` : ''
+// Sharp loops are named only when they were kept: with Sharp edges off, the ones counted are the remesh's own bends.
+function keptLine(m: Measure, sharp: boolean) {
+  const loops = sharp && m.sharpLoops ? `${m.sharpLoops} sharp ${m.sharpLoops === 1 ? 'loop' : 'loops'}` : ''
   const rims = m.rims ? `${m.rims === 1 ? 'the rim' : `${m.rims} rims`}` : ''
   return loops || rims ? `Kept ${[loops, rims].filter(Boolean).join(' and ')}.` : m.thinShare ? '' : 'Nothing thin left.'
 }
@@ -1308,7 +1341,7 @@ function Row({ label, a, b }: { label: ReactNode; a: string; b?: string | null }
 
 // The model card's short form of what Clean found: a few words each; the full sentence is their tooltip.
 function badges(m: Measure, r: CleanReport) {
-  const out = [m.closed ? 'Closed' : m.rims === 1 ? 'Open, 1 rim' : `Open, ${m.rims} rims`, `${fmt(r.points)} points`, r.turned ? 'Faces turned to agree' : 'Faces agree']
+  const out = [m.closed ? 'Closed' : m.rims === 1 ? 'Open, 1 rim' : `Open, ${m.rims} rims`, `${fmt(r.points)} points`, facesBadge(m, r)].filter(Boolean)
   if (r.gapsClosed) out.push(`${fmt(r.gapsClosed)} gap ${r.gapsClosed === 1 ? 'point' : 'points'} joined`)
   if (r.bodiesSplit) out.push(`${r.bodiesSplit} ${r.bodiesSplit === 1 ? 'body' : 'bodies'} separated`)
   if (r.pointsSplit) out.push(`${r.pointsSplit} pinched ${r.pointsSplit === 1 ? 'point' : 'points'} split`)
@@ -1316,12 +1349,14 @@ function badges(m: Measure, r: CleanReport) {
   return out
 }
 
+const facesBadge = (m: Measure, r: CleanReport) => (!r.oriented ? '' : r.turned ? (m.closed ? 'Faces turned outward' : 'Faces turned to agree') : 'Faces agree')
+
 function cleanLine(r: CleanReport) {
   const parts = [`Cleaned when opened: ${fmt(r.points)} points`]
   if (r.gapsClosed) parts.push(`${fmt(r.gapsClosed)} hairline gap ${r.gapsClosed === 1 ? 'point' : 'points'} joined (${mm(r.openBefore - r.openAfter)} of open edges closed)`)
   if (r.bodiesSplit) parts.push(`${r.bodiesSplit} touching ${r.bodiesSplit === 1 ? 'body' : 'bodies'} separated`)
   if (r.pointsSplit) parts.push(`${r.pointsSplit} pinched ${r.pointsSplit === 1 ? 'point' : 'points'} split`)
   if (r.capsUnfolded) parts.push(`${r.capsUnfolded} folded sliver ${r.capsUnfolded === 1 ? 'triangle' : 'triangles'} unfolded, so the remesh doesn't take ${r.capsUnfolded === 1 ? 'its folds' : 'their folds'} for sharp edges`)
-  parts.push(r.turned ? 'some faces turned to agree' : 'all faces turned the same way')
+  parts.push(!r.oriented ? 'its faces can’t all face outward' : r.turned ? (r.closed ? 'faces turned to agree and face outward' : 'some faces turned to agree') : 'all faces turned the same way')
   return parts.join(', ') + '.'
 }

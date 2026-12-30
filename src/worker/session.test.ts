@@ -234,12 +234,23 @@ describe('units after a restart', () => {
     s.open(openSquareSheet(4, 4), { ...source('sheet'), kind: 'stl' }, 0.05)
     s.setUnits('cm')
     const again = new Session()
-    again.restore({ unit: s.unit, opened: s.opened!, model: s.model!, result: null, flagged: [], keep: s.keep, steps: s.steps, size: 4, source: s.source, gap: s.gap })
+    again.restore({ unit: s.unit, opened: s.opened!, model: s.model!, result: null, flagged: [], keep: s.keep, sizes: s.sizes, solid: s.solid, steps: s.steps, size: 4, source: s.source, gap: s.gap })
     expect(again.unit).toBe('cm')
     again.setUnits('inch')
     let lo = Infinity, hi = -Infinity
     for (let i = 0; i < again.model!.positions.length; i += 3) { lo = Math.min(lo, again.model!.positions[i]); hi = Math.max(hi, again.model!.positions[i]) }
     expect(hi - lo).toBeCloseTo(4 * 25.4, 6)
+  })
+
+  it('keeps every mark on the faces: kept, sizes and solid', () => {
+    const s = new Session()
+    s.open(openSquareSheet(4, 4), { ...source('sheet'), kind: 'stl' }, 0.05)
+    s.select('brush', { point: [0, 0, 0], radius: 0.1, face: 0 }); s.edit('solid'); s.edit('finer')
+    const again = new Session()
+    again.restore({ unit: s.unit, opened: s.opened!, model: s.model!, result: null, flagged: [], keep: s.keep, sizes: s.sizes, solid: s.solid, steps: s.steps, size: 4, source: s.source, gap: s.gap })
+    expect(again.solid[0]).toBe(1)
+    expect([...again.solid]).toEqual([...s.solid])
+    expect([...again.sizes]).toEqual([...s.sizes])
   })
 
   it('refuses a unit for a STEP file, which carries its own', async () => {

@@ -84,7 +84,8 @@ export class Session {
   }
 
   // After Stop: the page gives back what it holds. The undo history starts again.
-  restore(s: { unit: Unit; opened: Mesh; model: Mesh; result: Mesh | null; flagged: number[]; keep: Uint8Array; sizes?: Int8Array; solid?: Uint8Array; steps: Step[]; size: number; source: Source | null; gap: number; resultSettings?: RemeshSettings | null }) {
+  // Every mark is required, so a caller that forgets one doesn't compile (1.14 lost the solid faces here).
+  restore(s: { unit: Unit; opened: Mesh; model: Mesh; result: Mesh | null; flagged: number[]; keep: Uint8Array; sizes: Int8Array; solid: Uint8Array; steps: Step[]; size: number; source: Source | null; gap: number; resultSettings?: RemeshSettings | null }) {
     this.setModel(s.model, s.keep, s.sizes, s.solid)
     this.opened = s.opened; this.result = s.result; this.resultFlagged = new Set(s.flagged); this.resultSize = s.size; this.steps = s.steps; this.source = s.source; this.gap = s.gap; this.unit = s.unit
     this.resultSettings = s.result ? s.resultSettings ?? null : null

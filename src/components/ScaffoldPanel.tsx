@@ -186,7 +186,7 @@ function CellShape({ s, set, sizeRange, remeshSize, busy }: { s: ScaffoldSetting
         <button type="button" aria-pressed={!st} aria-disabled={busy} data-tip="Even cells, one size everywhere." onClick={() => { if (!busy) setOwn({ stretch: null }) }}>Even</button>
         <button type="button" aria-pressed={!!st} aria-disabled={busy} data-tip="Cells longer along one direction, shown by the blue arrow." onClick={() => { if (!busy) setStretch({}) }}>Stretched</button>
       </div>
-      <label data-tip={st ? 'The cells’ size across the direction; along it they are Stretch times longer.' : 'The cells’ size: the length of the triangles they are made from.'}>
+      <label data-tip={st ? 'The cells’ size across the direction; along it they are Stretch times longer.' : 'The Triangle size of the cells’ own remesh: the longest edge of the triangles they are made from. The cells come out smaller, about 0.7 of it across.'}>
         <span>{st ? 'Size across' : 'Cell size'}<b>{fmt(own.size, own.size < 1 ? 2 : 1)}{'\u00a0'}mm</b></span>
         <input type="range" min={0} max={STEPS} step={1} value={toT(own.size)} disabled={busy} aria-valuetext={`${fmt(own.size, 1)} mm`}
           style={{ ['--fill' as string]: `${(toT(own.size) / STEPS) * 100}%` }} onChange={e => setOwn({ size: fromT(+e.target.value) })} />

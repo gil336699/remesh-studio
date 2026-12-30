@@ -24,6 +24,7 @@ export type CleanReport = {
   closed: boolean
   bodiesSplit: number         // bodies separated where they touched
   turned: boolean             // whether any face was turned over
+  oriented: boolean           // false when a closed surface's faces can't all face outward (one-sided)
   pointsSplit: number         // non-manifold points given their own copies
   capsUnfolded?: number       // folded sliver triangles unfolded
   problem?: string            // what could not be fixed, in plain words
@@ -45,12 +46,12 @@ export function clean(input: Mesh, gap = GAP_DEFAULT): { mesh: Mesh; report: Cle
   }
   ;({ open } = edgeUse(mesh.indices, mesh.positions.length / 3))
   const before = mesh.indices
-  let turnedIndices: Uint32Array
+  let turnedIndices: Uint32Array, oriented = true
   if (open) turnedIndices = orientOpen(mesh.positions, mesh.indices)
   else {
     const turned = orientClosed(mesh.positions, mesh.indices)
     if (turned) turnedIndices = turned
-    else { turnedIndices = mesh.indices; problem ??= 'It is closed, but its faces can’t all face outward, as on a one-sided surface.' }
+    else { turnedIndices = mesh.indices; oriented = false; problem ??= 'It is closed, but its faces can’t all face outward, as on a one-sided surface.' }
   }
   const turned = turnedIndices.some((v, i) => v !== before[i])
   mesh = { positions: mesh.positions, indices: turnedIndices }
@@ -63,7 +64,7 @@ export function clean(input: Mesh, gap = GAP_DEFAULT): { mesh: Mesh; report: Cle
     mesh,
     report: {
       points: mesh.positions.length / 3, triangles: mesh.indices.length / 3, gapsClosed, openBefore,
-      openAfter: openLength(mesh), rims: rimLoops(mesh).length, closed: after.open === 0, bodiesSplit, turned,
+      openAfter: openLength(mesh), rims: rimLoops(mesh).length, closed: after.open === 0, bodiesSplit, turned, oriented,
       pointsSplit: split.count, capsUnfolded: caps.count, problem,
     },
   }

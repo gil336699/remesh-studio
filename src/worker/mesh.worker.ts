@@ -161,7 +161,7 @@ self.onmessage = async (event: MessageEvent<Request>) => {
       opened(req.id, 'Sample vase.stl', mesh, { name: 'Sample vase.stl', kind: 'sample', bytes: 0, hash: meshHash(mesh), units: 'mm' }, req.gap, { cadFaces: 0, bodies: 0, readMs: null })
     } else if (req.type === 'restore') {
       sharpAngle = req.sharpAngle
-      session.restore({ unit: req.unit, opened: req.opened, model: req.original, result: req.result, flagged: req.flagged, keep: req.keep, sizes: req.sizes, resultSettings: req.resultSettings, steps: req.steps, size: req.size, source: req.source, gap: req.gap })
+      session.restore({ unit: req.unit, opened: req.opened, model: req.original, result: req.result, flagged: req.flagged, keep: req.keep, sizes: req.sizes, solid: req.solid, resultSettings: req.resultSettings, steps: req.steps, size: req.size, source: req.source, gap: req.gap })
       post({ type: 'done', id: req.id })
     } else if (req.type === 'select') {
       const s = session.select(req.op, req)

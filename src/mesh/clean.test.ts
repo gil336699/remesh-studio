@@ -138,3 +138,17 @@ describe('Folded caps (1.6.6)', () => {
     for (const mesh of [cadCup({ radius: 30, height: 60, wall: 3 }), crackedBox()]) expect(clean(mesh).report.capsUnfolded).toBe(0)
   })
 })
+
+describe('what Clean says about the faces’ sides', () => {
+  const tet = (order: number[][]) => ({ positions: Float64Array.from([0, 0, 0, 10, 0, 0, 0, 10, 0, 0, 0, 10]), indices: Uint32Array.from(order.flat()) })
+  it('turns an inside-out solid outward, and says it could', () => {
+    const { report } = clean(tet([[0, 1, 2], [0, 3, 1], [0, 2, 3], [1, 3, 2]]))
+    expect([report.closed, report.turned, report.oriented]).toEqual([true, true, true])
+  })
+  it('says when a closed surface has no outside (the six-point projective plane)', () => {
+    const faces = [[0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 5], [0, 5, 1], [1, 2, 4], [2, 3, 5], [3, 4, 1], [4, 5, 2], [5, 1, 3]]
+    const positions = Float64Array.from([0, 0, 5, 10, 0, 0, 3, 9, 1, -8, 6, 2, -8, -6, 3, 3, -9, 4])
+    const { report } = clean({ positions, indices: Uint32Array.from(faces.flat()) })
+    expect([report.closed, report.oriented]).toEqual([true, false])
+  })
+})

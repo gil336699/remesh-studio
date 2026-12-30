@@ -438,7 +438,6 @@ kbd { display: inline-block; padding: 1px 7px; border-radius: 6px; background: v
   .studio { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto max-content auto auto; grid-template-areas: "brand" "center" "sidebar" "inspector"; }
   .center { min-height: 76dvh; }
   .viewport-bars:has(.brush-bar) .view-bar { display: none; }
-  .bar-slider { width: 96px; }
   /* Each bar keeps to one line and scrolls sideways if it must, instead of wrapping over the model. */
   .viewport-bar-row { flex-direction: column; flex-wrap: nowrap; min-width: 0; }
   .floating-bar { flex-wrap: nowrap; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
@@ -452,7 +451,7 @@ kbd { display: inline-block; padding: 1px 7px; border-radius: 6px; background: v
   .floating-bar.edges-bar > span { flex: 1 1 0; min-width: 0; }
   /* The status and the scrubber each get a full line. */
   .timeline-head, .timeline-controls { flex-wrap: wrap; }
-  .timeline-status { order: 5; flex-basis: 100%; padding: 4px 4px 0; }
+  .status-box { order: 5; flex-basis: 100%; padding-top: 4px; }
   .timeline-controls input[type='range'] { flex: 1 1 100%; }
   .timeline-readout { flex: 1; text-align: left; }
 }
@@ -468,6 +467,7 @@ kbd { display: inline-block; padding: 1px 7px; border-radius: 6px; background: v
   label > span:has(> input[type='checkbox']), label.switch-row { min-height: 44px; }
   .unit-field input, .unit-select select, .next-step button, .menu button { min-height: 44px; }
   .quick-start button { min-height: 44px; }
+  .bar-slider input[type='range'] { height: 40px; }
 }
 
 /* On the narrowest phones the gesture hint would take two lines over the model; the field key stays. */
@@ -507,6 +507,9 @@ label.switch-row > span { display: block; }
 .compare-divider span { position: absolute; top: 50%; left: 50%; display: grid; place-items: center; width: 36px; height: 36px; margin: -18px 0 0 -18px;
   border-radius: 50%; background: #fff; box-shadow: 0 2px 8px rgba(0, 0, 0, .25); color: #5f6066; font: 600 14px var(--font-text); }
 .compare-divider:focus-visible span { outline: 2px solid var(--tint); outline-offset: 2px; }
+/* With Section on, its drawing floats over the middle of a narrow view: the handle moves up, out from under it. */
+@media (max-width: 1199px) { .compare-divider[data-section] span { top: 28%; } }
+@media (max-width: 599px) { .compare-divider[data-section] span { top: 34%; } }
 /* Section: the cut drawn in mm, floating at the lower right of the view. */
 .section-inset { align-self: flex-end; margin: 0; padding: 10px 12px; border-radius: var(--r-panel); pointer-events: auto; }
 .section-inset figcaption { max-width: 260px; margin-top: 4px; color: var(--label); }
@@ -519,6 +522,13 @@ label.switch-row > span { display: block; }
 .timeline-status[data-error='true'] { color: var(--danger-text); font-weight: 600; }
 /* Below 1200 px the status line wraps more, so it gets four lines (a recipe's report is long). */
 @media (max-width: 1199px) { .timeline-status { -webkit-line-clamp: 4; line-clamp: 4; } }
+/* A status cut off by its lines gets a More button under it. */
+.status-box { flex: 1; min-width: 0; }
+@media (max-width: 599px) { .status-box { flex-basis: 100%; } }
+.timeline-status[data-open] { display: block; -webkit-line-clamp: none; line-clamp: none; }
+.status-more { margin: 2px 4px 0; font-size: 12px; }
+.status-more:hover { background: none; }
+@media (pointer: coarse) { .status-more { min-height: 44px; padding: 0 8px; margin: 0; } }
 /* The histogram's legend swatches keep their colours in forced-colours mode, so the key still reads. */
 @media (forced-colors: active) { .histogram .swatch { forced-color-adjust: none; } }
 /* The busy progress bar keeps its place, so the dock doesn't jump when a remesh starts. */
@@ -537,12 +547,13 @@ label.switch-row > span { display: block; }
 /* The Triangle size row: its label and a typed field with its unit. */
 .size-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; font-size: 13px; }
 .unit-field { display: inline-flex; align-items: center; gap: 6px; color: var(--label-2); }
-.unit-field input { width: 76px; min-height: 28px; padding: 2px 8px; border: 1px solid var(--glass-line); border-radius: 8px; background: var(--well); color: var(--label); font: 600 13px var(--font-text, inherit); text-align: right; }
+.unit-field input { width: 76px; padding: 2px 8px; border: 1px solid var(--glass-line); border-radius: 8px; background: var(--well); color: var(--label); font: 600 13px var(--font-text, inherit); text-align: right; }
 
 /* The model card's size and units, and Clean's findings as badges. */
 .units-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 2px 0 6px; font-size: 12.5px; color: var(--label); }
 .unit-select { display: inline-flex; align-items: center; gap: 6px; color: var(--label-2); font-size: 12px; }
-.unit-select select { min-height: 28px; padding: 2px 6px; border: 1px solid var(--glass-line); border-radius: 8px; background: var(--well); color: var(--label); font: inherit; }
+@media (pointer: fine) { .unit-select select, .unit-field input { min-height: 28px; } }
+.unit-select select { padding: 2px 6px; border: 1px solid var(--glass-line); border-radius: 8px; background: var(--well); color: var(--label); font: inherit; }
 .badges { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 10px; }
 .badge { padding: 2px 8px; border-radius: 999px; background: var(--well); color: var(--label-2); font-size: 11.5px; line-height: 18px; }
 .link-button { min-height: 0; padding: 0; background: none; color: var(--tint); font: inherit; font-weight: 600; text-decoration: underline; }
@@ -551,14 +562,19 @@ label.switch-row > span { display: block; }
    the status, so the status keeps its width. */
 .timeline-head:has(.next-step) { flex-wrap: wrap; }
 .next-step { display: flex; flex-basis: 100%; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
-.next-step button { min-height: 32px; padding: 0 12px; white-space: nowrap; }
+.next-step button { padding: 0 12px; white-space: nowrap; }
+@media (pointer: fine) { .next-step button { min-height: 32px; } }
 .menu-anchor { position: relative; }
 .menu { position: absolute; right: 0; bottom: calc(100% + 8px); display: grid; gap: 2px; min-width: 200px; padding: 6px; border-radius: 16px; z-index: 50; }
 .menu button { justify-content: flex-start; text-align: left; background: transparent; }
 
 /* The Units select looks like a menu. On phones the status stays above the next-step buttons. */
 .unit-select select { appearance: auto; padding-right: 4px; }
-@media (max-width: 599px) { .timeline-status { order: 5; } .next-step { order: 6; } }
+/* Safari draws that menu at its own height, whatever it is asked, so by touch it is drawn here, with its own arrow. */
+@media (pointer: coarse) {
+  .unit-select select { appearance: none; padding-right: 24px; background: var(--well) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' fill='none' stroke='%238e8e93' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 1l4 4 4-4'/%3E%3C/svg%3E") no-repeat right 9px center; }
+}
+@media (max-width: 599px) { .status-box { order: 5; } .next-step { order: 6; } }
 
 /* The Gap view's legend: a slim bar under the view buttons, like the Section row, so it stays clear of the model. */
 .gap-legend { display: flex; align-items: center; gap: 12px; margin: 0; padding: 6px 12px; border-radius: var(--r-panel); pointer-events: auto; max-width: min(720px, 100%); font-size: 12px; }

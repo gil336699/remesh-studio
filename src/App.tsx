@@ -13,7 +13,7 @@ import { TabPanel, Tabs } from './components/Tabs'
 import { StatusLine } from './components/StatusLine'
 import { TooltipLayer } from './components/Tooltip'
 import { frameOf } from './components/frame'
-import { CompareLayer, type Pick, Viewport, type ViewMode } from './components/Viewport'
+import { CompareLayer, type EyeRef, type Pick, Viewport, type ViewMode } from './components/Viewport'
 import { ALL_SOLID, piecesLine, solidLine, steepLine, wovenAdvice } from './components/advice'
 import { ScaffoldPanel } from './components/ScaffoldPanel'
 import { fitSizes, SCAFFOLD_DEFAULTS, type ScaffoldSettings } from './scaffold/build'
@@ -38,6 +38,8 @@ import { deleteRecord, putRecord } from './lib/handoff'
 import { GROWTH_URL, makeRecord, watchGrowth } from './lib/send'
 import { storage } from './lib/storage'
 import { BackSteps } from './lib/back'
+import type LookScreen from './look/LookView'
+import { LOOK_RANGE, sameBudget, type Spot } from './look/field'
 
 // The Compare divider stays between the side panels, so it can always be grabbed again.
 const SPLIT_MIN = 25, SPLIT_MAX = 75
@@ -195,6 +197,13 @@ export default function App() {
   const [turnedAway, setTurnedAway] = useState<string | null>(null)
   if (turnedAway && !busy) setTurnedAway(null)
   const [unsaved, setUnsaved] = useState(false)
+  // Looking (1.15, an experiment): its screen, loaded when it is first opened; the places last looked at, so its switch
+  // can go off and on; and, for Undo, the remesh and settings on each side of every remesh made by looking.
+  const [Look, setLook] = useState<{ screen: typeof LookScreen } | null>(null)
+  const [looked, setLooked] = useState<Spot[] | null>(null)
+  const eye = useRef<EyeRef['current']>(null)
+  const lookButton = useRef<HTMLButtonElement>(null)
+  const lookSides = useRef(new Map<number, Record<'before' | 'after', { result: Result | null; settings: Settings }>>())
   const [frameKey, setFrameKey] = useState(0)
   const [help, setHelp] = useState(false)
   const [confirm, setConfirm] = useState<Ask>(null)
@@ -221,6 +230,7 @@ export default function App() {
       if (!left.includes('confirm')) setConfirm(null)
       if (!left.includes('help')) setHelp(false)
       if (!left.includes('menu')) setExportMenu(false)
+      if (!left.includes('look')) setLook(null)
     }
   })
   useEffect(() => {
@@ -229,7 +239,7 @@ export default function App() {
     window.addEventListener('popstate', moved)
     return () => { steps.stop(); window.removeEventListener('popstate', moved) }
   }, [])
-  useEffect(() => { back.current?.now([exportMenu && 'menu', help && 'help', confirm && 'confirm'].filter(x => typeof x === 'string')) }, [exportMenu, help, confirm])
+  useEffect(() => { back.current?.now([exportMenu && 'menu', help && 'help', confirm && 'confirm', Look && 'look'].filter(x => typeof x === 'string')) }, [exportMenu, help, confirm, Look])
   const brushing = useRef(false)
   const stage = useRef<HTMLDivElement>(null)
 
@@ -250,7 +260,7 @@ export default function App() {
     setSizes(new Int8Array(r.measure.triangles))
     setSolid(new Uint8Array(r.measure.triangles))
     // Finer at rims' picks belong to the model they were picked on.
-    setGradedDraft(g => ({ ...g, minSize: 0, rims: null })); setRimDraft(null); setHoverLine(null); setAllLines(false)
+    setGradedDraft(g => ({ ...g, minSize: 0, rims: null, looked: null })); setRimDraft(null); setLooked(null); lookSides.current.clear(); setHoverLine(null); setAllLines(false)
     setSelection({ faces: new Uint8Array(r.measure.triangles), count: 0, area: 0 })
     setHistory({ undo: false, redo: false })
     setUnsaved(false)
@@ -259,7 +269,7 @@ export default function App() {
     // The cut starts through the middle of the new model.
     setSection({ on: false, at: frameOf(r.view).center[0], cut: null })
     // A new model starts at its own size, with long-triangle splitting off again (it is per model) and no old note.
-    setSettings(s => ({ ...s, size: startSize(r.measure.radius), splitLong: false, graded: s.graded ? { ...s.graded, minSize: Math.round(startSize(r.measure.radius) / 3 * 10) / 10, rims: null } : s.graded }))
+    setSettings(s => ({ ...s, size: startSize(r.measure.radius), splitLong: false, graded: s.graded ? { ...s.graded, minSize: Math.round(startSize(r.measure.radius) / 3 * 10) / 10, rims: null, looked: null } : s.graded }))
     setSizeNote('')
     setFrameKey(k => k + 1)
     setProblem(r.report.problem ?? null)
@@ -304,13 +314,23 @@ export default function App() {
     try { const cut = await ask<Section>({ type: 'section', offset: at }); if (n === sectionAsk.current) setSection(s => ({ ...s, cut })) } catch { /* no model yet */ }
   }, [ask])
 
-  const runRemesh = async () => {
+  // by: a remesh made by looking, with its own settings, which the controls take once it is done.
+  const runRemesh = async (by?: { settings: Settings; spots: Spot[] }) => {
     if (!model || busy) return
+    const id = by ? lookSides.current.size + 1 : undefined, sent = by?.settings ?? settings
     setBusy({ kind: 'remesh', pass: 0, passes: 10 })
     setStatus('Remeshing…')
     try {
-      const r = await ask<Remeshed>({ type: 'remesh', settings: withRule(settings, scaffold) }, [], p => p.type === 'progress' && setBusy({ kind: 'remesh', pass: p.pass, passes: p.passes, retrying: p.retrying }))
-      onRemeshed(r)
+      const r = await ask<Remeshed>({ type: 'remesh', settings: withRule(sent, scaffold), look: id }, [], p => p.type === 'progress' && setBusy({ kind: 'remesh', pass: p.pass, passes: p.passes, retrying: p.retrying }))
+      const made = onRemeshed(r)
+      if (by) {
+        setSettings({ ...sent, splitLong: r.settings.splitLong }); setLooked(by.spots); setSizeBy('size'); setSizeNote('')
+        setHistory({ undo: true, redo: false }); setMode('triangles')
+        lookSides.current.set(id!, { before: { result, settings }, after: { result: made, settings: { ...sent, splitLong: r.settings.splitLong } } })
+        const from = r.settings.graded!.minSize, flagged = r.check.flagged
+        setStatus(`Remeshed by looking: ${fmt(r.measure.triangles)} triangles, from ${mm(from)} where you looked longest to ${mm(r.settings.size)} where you didn’t.${flagged ? ` ${fmt(flagged)} flagged: see Quality.` : ''} A scaffold’s cells follow them. Undo takes it back.`)
+        return
+      }
       if (tab === 'edit') { setTab('remesh'); setTool('orbit') }
       setStatus(remeshLine(r))
     } catch (e) {
@@ -322,11 +342,29 @@ export default function App() {
   const onRemeshed = (r: Remeshed) => {
     // A runaway retried with long triangles split: the switch shows that it is now on.
     if (r.retried) setSettings(s => ({ ...s, splitLong: true }))
-    setResult({ measure: r.measure, view: r.view, result: r.result, ms: r.ms, check: r.check, size: r.size, shape: shapeOf(r.settings), settings: r.settings })
+    const made: Result = { measure: r.measure, view: r.view, result: r.result, ms: r.ms, check: r.check, size: r.size, shape: shapeOf(r.settings), settings: r.settings }
+    setResult(made)
     setSteps(r.steps)
     setUnsaved(true)
     setShowOriginal(false)
     if (section.on) void refreshSection(section.at)
+    return made
+  }
+
+  const openLook = async () => {
+    if (!model || busy) return
+    try { const m = await import('./look/LookView'); setExportMenu(false); setTool('orbit'); setLook({ screen: m.default }) }
+    catch { setStatus('Couldn’t load this part of the app. Check the connection, then try again.') }
+  }
+  const cancelLook = () => { setLook(null); requestAnimationFrame(() => lookButton.current?.focus()) }
+  // As many triangles as an even remesh at the size set, moved to where the look stayed.
+  const doneLooking = (spots: Spot[]) => {
+    setLook(null)
+    if (!model) return
+    // After an earlier look the size shown is its largest: the even size it came from is worked back.
+    const was = settings.graded?.looked, even = was?.length ? settings.size / sameBudget(model.original, was, 1) : settings.size
+    const size = Math.min(sizeMax, Math.max(sizeMin, roundSize(sameBudget(model.original, spots, even))))
+    void runRemesh({ spots, settings: { ...settings, stretch: null, aligned: false, spiral: 0, size, graded: { ...gradedDraft, minSize: Math.min(size, Math.max(sizeMin, roundSize(size / LOOK_RANGE))), curves: false, rims: null, looked: spots } } })
   }
 
   // Stop ends only the engine's worker: the model, its edits and its undo history stay. If the mesh worker itself
@@ -366,7 +404,7 @@ export default function App() {
       // The controls show the settings of the recipe's last remesh, so the next Remesh repeats it.
       const last = [...r.edited.steps].reverse().find(x => x.type === 'remesh')
       // A recipe without Graded or Stretched (1.0, 1.1) remeshes evenly.
-      if (last?.type === 'remesh') { setSettings(s => ({ ...s, graded: null, stretch: null, aligned: false, spiral: 0, ...last.settings })); if (last.settings.stretch && !last.settings.graded) setAlignedDraft(!!last.settings.aligned) }
+      if (last?.type === 'remesh') { setSettings(s => ({ ...s, graded: null, stretch: null, aligned: false, spiral: 0, ...last.settings })); if (last.settings.stretch && !last.settings.graded) setAlignedDraft(!!last.settings.aligned); setLooked(last.settings.graded?.looked ?? null) }
       // The Scaffold tab takes the recipe's settings (1.7), so Build scaffold makes the same scaffold.
       const sc = recipe.scaffold
       if (sc) { setScaffold(s => ({ ...sc, sizes: sc.sizes ?? s.sizes })); setSizesOwn(!!sc.sizes) }
@@ -401,15 +439,19 @@ export default function App() {
     const [lo, hi] = sizeRange(r.measure)
     setSettings(s => (s.size < lo - 1e-9 || s.size > hi + 1e-9 ? { ...s, size: startSize(r.measure.radius) } : s))
     setSizeNote('')
+    // Places looked at are in mm, so another unit leaves them behind.
+    if (model && r.unit !== model.unit) { setLooked(null); setSettings(s => (s.graded?.looked ? { ...s, graded: { ...s.graded, looked: null } } : s)) }
     setSteps(r.steps)
     setKeep(r.keep)
     setSizes(r.sizes)
     setSolid(r.solid)
     setSelection({ faces: r.selection, count: r.selection.reduce((a, b) => a + b, 0), area: 0 })
     setHistory({ undo: r.canUndo, redo: r.canRedo })
-    if (!keepResult) { setResult(null); setCompare(false) }
+    const side = r.look && lookSides.current.get(r.look.id)?.[r.look.side]
+    if (side) { setResult(r.resultKept ? side.result : null); setSettings(side.settings); if (!side.result) setCompare(false) }
+    else if (!keepResult) { setResult(null); setCompare(false) }
     setUnsaved(true)
-    setStatus(r.message)
+    setStatus(side ? (r.look!.side === 'before' ? 'Undone: the remesh and its settings are as they were before you looked.' : 'Redone: the remesh by looking is back.') : r.message)
     if (section.on) void refreshSection(section.at)
   }
 
@@ -498,7 +540,7 @@ export default function App() {
   const toSlider = (x: number) => Math.round(SLIDER_STEPS * Math.log(Math.max(sizeMin, Math.min(sizeMax, x)) / sizeMin) / Math.log(sizeMax / sizeMin || 2))
   const fromSlider = (t: number) => Math.min(sizeMax, Math.max(sizeMin, roundSize(sizeMin * (sizeMax / sizeMin) ** (t / SLIDER_STEPS))))
   const showingModel = editing || showOriginal || !result
-  const shown = showingModel ? model?.view ?? null : result!.view
+  const shown = showingModel || Look ? model?.view ?? null : result!.view
   // The remesh is stretched (Stretched, or Graded with Stretched too), so Growth Studio splits its long edges at once.
   const sentStretched = result?.shape === 'stretched' || !!stretchOf(result?.settings)
   // The Cells view's walls, asked for when the view is on and the mesh shown changes.
@@ -513,7 +555,9 @@ export default function App() {
     if (!model) return 1
     if (kind === 'inside') { const [x, y, z] = model.measure.size; return Math.cbrt((0.5 * x * y * z) / Math.max(1, cells)) }
     if (scaffold.cellsFrom === 'own') return scaffold.own.size
-    return result ? result.size : model.measure.radius / 10
+    // Cells from looking run from a quarter of the size to all of it: pipes for the middle, so the small ones stay open.
+    const g = result?.settings.graded
+    return result ? (g?.looked?.length ? Math.sqrt(g.minSize * result.size) : result.size) : model.measure.radius / 10
   }
   const scaffoldScale = cellSize(scaffold.kind)
   // The solid faces, as a key: painting them changes the scaffold to build.
@@ -592,7 +636,7 @@ export default function App() {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement
       // Space builds from a slider too (it does nothing there), not from a switch or a text field.
-      if ((t.closest('input, select, textarea') && !(e.key === ' ' && (t as HTMLInputElement).type === 'range')) || help || confirm) return
+      if ((t.closest('input, select, textarea') && !(e.key === ' ' && (t as HTMLInputElement).type === 'range')) || help || confirm || Look) return
       const k = e.key.toLowerCase()
       if (e.key === ' ' && exportMenu) { e.preventDefault(); setExportMenu(false); return }
       if (e.key === ' ' && !t.closest('button')) { e.preventDefault(); if (busy?.kind === 'remesh' || busy?.kind === 'run' || (busy?.kind === 'scaffold' && busy.passes)) void stop(); else if (tab === 'scaffold') void buildScaffold(); else void runRemesh() }
@@ -775,18 +819,18 @@ export default function App() {
     if ((e.target as HTMLElement).closest('button[aria-disabled="true"]')) { e.preventDefault(); e.stopPropagation() }
   }
   const busyName = busy ? { open: 'file opens', remesh: 'remesh', export: 'export', edit: 'edit', run: 'recipe run', scaffold: 'scaffold build' }[busy.kind] : undefined
-  return <main className="studio" data-busy={busyName} onClickCapture={blockUnavailable} onDragOver={e => e.preventDefault()} onDrop={e => {
+  return <main className="studio" data-busy={busyName} data-looking={Look ? true : undefined} onClickCapture={blockUnavailable} onDragOver={e => e.preventDefault()} onDrop={e => {
     e.preventDefault()
     const file = e.dataTransfer.files[0]
     // Not while a remesh, a build or a run is on its way: its answer would land on the new model, under the new name.
     if (file && busy) setTurnedAway(file.name)
-    else if (file) guard(() => void openFile(file))
+    else if (file && !Look) guard(() => void openFile(file))
   }}>
     <TooltipLayer />
     <div className="stage" ref={stage}>
-      <Viewport view={shown} frame={frame} mode={editing && mode === 'quality' ? 'triangles' : mode} frameKey={frameKey} orbit={!editing || tool === 'orbit'} marks={marks} clipX={clipX} cells={cellsShown} picked={pickedLines} hovered={hoverLines} flagged={pipesShown && !scaffoldStale ? flagged : null} onPick={onPick} onHover={mode === 'gap' || mode === 'climb' ? setHoverFace : undefined} climb={climbView} pipes={pipesShown ? scaffoldBuilt!.parts : null} pipesStale={scaffoldStale}
-        arrow={tab === 'remesh' && settings.stretch ? stretchDirection(settings.stretch) : tab === 'scaffold' && ownCells && scaffold.own.stretch ? stretchDirection(scaffold.own.stretch) : null} />
-      {compare && result && !showingModel && model && frame && <>
+      <Viewport view={shown} frame={frame} mode={Look ? 'shaded' : editing && mode === 'quality' ? 'triangles' : mode} eye={eye} frameKey={frameKey} orbit={!editing || tool === 'orbit'} marks={Look ? null : marks} clipX={Look ? null : clipX} cells={cellsShown} picked={Look ? null : pickedLines} hovered={hoverLines} flagged={pipesShown && !scaffoldStale ? flagged : null} onPick={onPick} onHover={mode === 'gap' || mode === 'climb' ? setHoverFace : undefined} climb={climbView} pipes={pipesShown && !Look ? scaffoldBuilt!.parts : null} pipesStale={scaffoldStale}
+        arrow={Look ? null : tab === 'remesh' && settings.stretch ? stretchDirection(settings.stretch) : tab === 'scaffold' && ownCells && scaffold.own.stretch ? stretchDirection(scaffold.own.stretch) : null} />
+      {compare && result && !showingModel && !Look && model && frame && <>
         <CompareLayer view={model.view} frame={frame} mode={mode} split={split} clipX={clipX} />
         <div className="compare-divider" data-section={section.on || undefined} style={{ left: `${split}%` }} role="slider" aria-label="Compare split" aria-valuemin={SPLIT_MIN} aria-valuemax={SPLIT_MAX} aria-valuenow={Math.round(split)} aria-valuetext={`${Math.round(split)} % as opened, the rest remeshed`}
           tabIndex={0} data-tip="Drag to move the split: as opened on the left, remeshed on the right."
@@ -801,12 +845,12 @@ export default function App() {
       </>}
     </div>
 
-    <header className="brand glass">
+    <header className="brand glass" inert={!!Look}>
       <div><p className="app-kicker">Prepare meshes</p><h1>Remesh Studio</h1></div>
       <button type="button" className="icon-button" aria-label="Shortcuts and help" data-tip="Shortcuts, the quick start, and credits." data-key="?" onClick={() => setHelp(true)}>?</button>
     </header>
 
-    <aside className="sidebar side-panel glass" aria-label="Model and steps">
+    <aside className="sidebar side-panel glass" aria-label="Model and steps" inert={!!Look}>
       <div className="model-card">
         <p className="eyebrow">Model{unsaved && <span className="unsaved-dot" role="img" aria-label="changes not exported yet" />}</p>
         <h2 title={model?.name}>{model?.name ?? 'No model'}</h2>
@@ -967,6 +1011,10 @@ export default function App() {
               </label>
               {settings.graded.curves !== false && <p className="hint">Follow curves is on too, so where the surface bends the triangles stay small past the Reach. Turn it off to grade from the rims alone.</p>}
             </>}
+            {looked && <label className="switch-row" data-tip="The Smallest size where you looked longest, growing to the Largest where you didn’t look. From Look it over, at the bottom of this tab.">
+              <span>Smaller where you looked</span>
+              <input type="checkbox" checked={!!settings.graded.looked} disabled={!model || !!busy} onChange={e => setSettings(s => (s.graded ? { ...s, graded: { ...s.graded, looked: e.target.checked ? looked : null } } : s))} />
+            </label>}
             <label className="switch-row" data-tip="Longer triangles along one direction as well, as Stretched makes them: graded on the model squeezed along it, then stretched back. Sizes are then across the direction.">
               <span>Stretched too</span>
               <input type="checkbox" checked={!!settings.stretch} disabled={!model || !!busy} onChange={e => setSettings(s => ({ ...s, stretch: e.target.checked ? stretchDraft : null }))} />
@@ -1052,6 +1100,11 @@ export default function App() {
             : 'After each remesh, triangles that reach across a thin wall or miss a fine detail are flagged.'}</p>
           {flaggedCount > 0 && <button type="button" className="wide" aria-disabled={!!busy} data-tip="Select the model’s faces under and around the flagged triangles, to keep them as they are." onClick={() => void select('flagged')}>Select flagged</button>}
         </section>
+        <section>
+          <h2>Experiment</h2>
+          <p className="hint">Look the model over, and the triangles gather where you looked longest: about as many as an even remesh at this size makes.</p>
+          <button type="button" className="wide" ref={lookButton} aria-disabled={!model || !!busy} data-tip={model ? 'You turn the model and look; a ring stands for your eyes, and no camera is used. Then it remeshes, Graded. Undo takes it back.' : 'Open a model first.'} onClick={() => void openLook()}>Look it over</button>
+        </section>
       </TabPanel>
       <TabPanel idBase="steps" id="scaffold" value={tab}>
         <ScaffoldPanel s={fitted} set={setScaffoldPatch} scale={scaffoldScale} sizeRange={[sizeMin, sizeMax]} remeshSize={result?.size ?? null} closed={!!model?.measure.closed} rims={!!model?.measure.rims} fits={scaffoldFits} remeshed={!!result} busy={!!busy || !model}
@@ -1088,6 +1141,7 @@ export default function App() {
     </aside>
 
     <section className="center" aria-label="3D view">
+      {Look && model && frame ? <Look.screen eye={eye} mesh={model.original} frame={frame} onDone={doneLooking} onCancel={cancelLook} /> : <>
       <div className="viewport-bars"><div className="viewport-bar-row">
         <div className="floating-bar glass" role="group" aria-label="View">
           {(['shaded', 'triangles', 'quality', 'cells', 'gap', 'climb'] as ViewMode[]).map(m => <button key={m} type="button" aria-pressed={mode === m && !pipesShown} aria-disabled={pipesShown} data-key="V"
@@ -1144,6 +1198,7 @@ export default function App() {
               </span>
             </div>}
             {result && !busy && tab !== 'scaffold' && <div className="next-step" role="group" aria-label="Next step">
+              {result.settings.graded?.looked && history.undo && <button type="button" data-key="⌘Z" data-tip="Take the last change back." onClick={() => void edit('undo')}>Undo</button>}
               {flaggedCount > 0 && <button type="button" data-tip="Select the model’s faces under and around the flagged triangles, to keep them as they are." onClick={() => void select('flagged')}>Select {fmt(flaggedCount)} flagged</button>}
               <span className="menu-anchor" ref={menuRef} onBlur={e => { if (!menuRef.current?.contains(e.relatedTarget as Node)) setExportMenu(false) }}>
                 <button type="button" ref={exportButton} aria-haspopup="menu" aria-expanded={exportMenu} data-tip={showingModel ? 'Save the remesh as STL or OBJ, or, while Original is on, the cells of the model as OBJ.' : 'Save the remesh as STL or OBJ, or its cells as OBJ.'} onClick={() => setExportMenu(o => !o)}>Export ▾</button>
@@ -1159,9 +1214,10 @@ export default function App() {
           {busy?.kind === 'scaffold' && (busy.passes ? <progress className="remesh-progress" max={busy.passes} value={busy.pass ?? 0} aria-label="The cells’ own remesh" /> : <progress className="remesh-progress" aria-label={busy.fusing ? 'Joining the pipes and the plate' : 'Building the pipes'} />)}
         </section>
       </div>
+      </>}
     </section>
 
-    <aside className="inspector side-panel glass" aria-label="Numbers">
+    <aside className="inspector side-panel glass" aria-label="Numbers" inert={!!Look}>
       <Tabs<Side> label="Numbers" idBase="side" value={side} onChange={setSide} tabs={[{ id: 'mesh', label: 'Mesh', title: 'The numbers before and after, and a chart of triangle shapes.' }, { id: 'growth', label: 'Growth Studio', title: 'How the mesh suits Growth Studio: its split length and size.' }]} />
       <TabPanel idBase="side" id="mesh" value={side}>
         <section>

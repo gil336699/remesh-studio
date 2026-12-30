@@ -1,7 +1,7 @@
 import { Line, OrbitControls } from '@react-three/drei'
 import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber'
 import { type ComponentRef, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { BufferAttribute, BufferGeometry, Color, type DirectionalLight, NeutralToneMapping, Plane, Quaternion, Vector3 } from 'three'
+import { BufferAttribute, BufferGeometry, type Camera, Color, type DirectionalLight, NeutralToneMapping, Plane, Quaternion, Vector3 } from 'three'
 import type { ScaffoldPart, ViewMesh } from '../worker/messages'
 import type { Frame } from './frame'
 import { GAP_STOPS } from './gap'
@@ -201,6 +201,14 @@ function Framer({ frameKey }: { frameKey: number }) {
   return null
 }
 
+// Hands the camera, its controls and the canvas to what needs them (looking, 1.15), while it is open.
+export type EyeRef = { current: { camera: Camera; controls: ComponentRef<typeof OrbitControls> | null; canvas: HTMLCanvasElement } | null }
+function EyeProbe({ eye }: { eye: EyeRef }) {
+  const camera = useThree(s => s.camera), controls = useThree(s => s.controls) as ComponentRef<typeof OrbitControls> | null, canvas = useThree(s => s.gl.domElement)
+  useLayoutEffect(() => { Object.assign(eye, { current: { camera, controls, canvas } }); return () => { Object.assign(eye, { current: null }) } }, [eye, camera, controls, canvas])
+  return null
+}
+
 function Follower() {
   useFrame(({ camera }) => { camera.position.copy(shared.position); camera.quaternion.copy(shared.quaternion) })
   return null
@@ -210,7 +218,7 @@ export function Viewport(props: {
   view: ViewMesh | null; frame: Frame | null; mode: ViewMode; frameKey: number; orbit: boolean
   marks?: Uint8Array | null; clipX?: number | null; cells?: Float32Array | null; onPick?: (p: Pick) => void
   climb?: ClimbFaces | null; picked?: Float32Array | null; hovered?: Float32Array | null; flagged?: Float32Array | null
-  onHover?: (face: number | null) => void; arrow?: [number, number, number] | null; pipes?: ScaffoldPart[] | null; pipesStale?: boolean
+  onHover?: (face: number | null) => void; arrow?: [number, number, number] | null; pipes?: ScaffoldPart[] | null; pipesStale?: boolean; eye?: EyeRef
 }) {
   return <Canvas className="stage-canvas" camera={{ position: [1.55, 1.15, 2.3], fov: 40 }} gl={RENDERER} dpr={[1, 2]} onCreated={allowClipping}
     role="img" aria-label="3D view of the model. Drag to orbit, scroll to zoom.">
@@ -219,6 +227,7 @@ export function Viewport(props: {
     {props.view && props.frame && <Model view={props.view} frame={props.frame} mode={props.mode} climb={props.climb} picked={props.picked} hovered={props.hovered} flagged={props.flagged} marks={props.marks} clipX={props.clipX} cells={props.cells} onPick={props.onPick} onHover={props.onHover} arrow={props.arrow} pipes={props.pipes} pipesStale={props.pipesStale} />}
     <OrbitControls makeDefault enableDamping={false} enabled={props.orbit} />
     <Framer frameKey={props.frameKey} />
+    {props.eye && <EyeProbe eye={props.eye} />}
   </Canvas>
 }
 

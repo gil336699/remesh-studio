@@ -31,7 +31,7 @@ export type Request =
   | { id: number; type: 'stop' }
   | { id: number; type: 'units'; unit: Unit }
   | { id: number; type: 'section'; offset: number }
-  | { id: number; type: 'remesh'; settings: RemeshSettings }
+  | { id: number; type: 'remesh'; settings: RemeshSettings; look?: number }
   | { id: number; type: 'run'; recipe: Recipe; from: number }
   // cellRemesh: the remesh the cells are made from, for Cells and Woven's own cells (the result stays as it is).
   | { id: number; type: 'scaffold'; settings: ScaffoldSettings; of: 'model' | 'result'; sharpAngle: number | null; cellRemesh?: RemeshSettings | null }
@@ -60,6 +60,8 @@ export type Edited = {
   message: string; canUndo: boolean; canRedo: boolean; wall: Wall; steps: Step[]; unit: Unit
   // Clean's report and the model as opened, which a change of units makes anew.
   report?: CleanReport; opened: Mesh
+  // Undo or redo crossed a remesh made by looking (1.15): its number, and which side of it this is.
+  look?: { id: number; side: 'before' | 'after' }
 }
 export type Section = { type: 'section'; id: number; original: Float32Array; result: Float32Array | null }
 export type Remeshed = {

@@ -605,3 +605,20 @@ label.switch-row > span { display: block; }
 @media (max-width: 600px) { .climb-key { flex-basis: 100%; } }
 /* Phones: the six views fit across without scrolling (Overhang made six in 1.8). */
 @media (max-width: 420px) { .floating-bar[aria-label='View'] button { padding: 0 5px; font-size: 12px; } }
+
+/* Looking (1.15, an experiment): the panels step back while the model is looked over, and a ring stands for the look. */
+.brand, .sidebar, .inspector { transition: opacity .25s; }
+[data-looking] :is(.brand, .sidebar, .inspector) { opacity: .28; }
+.look-gap { flex: 1; }
+.look-dock { display: grid; gap: 10px; }
+.look-dock p { margin: 0; padding: 0 4px; color: var(--label-2); font-size: 12.5px; line-height: 1.4; }
+.look-dock b { color: var(--label); }
+.look-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.look-count { margin-left: auto; padding: 0 6px; color: var(--label-2); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.look-ring { position: fixed; top: 0; left: 0; z-index: 5; width: 92px; height: 92px; pointer-events: none; opacity: .45; transition: opacity .2s; }
+.look-ring[data-on='true'] { opacity: 1; }
+.look-ring circle { fill: none; }
+.look-edge { stroke: #fff; stroke-width: 2; filter: drop-shadow(0 0 1.5px rgb(0 0 0 / .7)); }
+.look-arc { stroke: var(--tint); stroke-width: 4; stroke-dasharray: 1; stroke-dashoffset: 1; stroke-linecap: round; transform: rotate(-90deg); transform-origin: center; transition: stroke-dashoffset .15s linear; }
+/* A phone held sideways: the view is as tall as the screen, so the ring and the buttons are both on it. */
+@media (max-width: 899px) and (max-height: 500px) { [data-looking] :is(.center, .stage) { min-height: 0; height: calc(100dvh - 24px); } }

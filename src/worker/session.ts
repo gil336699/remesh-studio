@@ -16,9 +16,14 @@ import { edgeLines, findPick, rimFactors, spanOf, surfaceDistance } from '../mes
 import { scaleAlong, stretchDirection } from '../mesh/stretch'
 import { extendFactors, pointFactors } from '../mesh/sizes'
 import type { Mesh } from '../mesh/types'
+import { lookDistance, lookFactors } from '../look/field'
 
 type V3 = [number, number, number]
-type State = { model: Mesh; keep: Uint8Array; sizes: Int8Array; solid: Uint8Array; steps: Step[]; unit: Unit; opened: Mesh; report: CleanReport | null }
+type State = { model: Mesh; keep: Uint8Array; sizes: Int8Array; solid: Uint8Array; steps: Step[]; unit: Unit; opened: Mesh; report: CleanReport | null
+  // Before (or, to redo, after) a remesh by looking (1.15), the one remesh Undo takes back: its number, and the remesh there was.
+  look?: { id: number; last: LastRemesh | null }
+}
+type LastRemesh = { result: Mesh; flagged: Set<number>; size: number; settings: RemeshSettings | null }
 export type SelectArgs = { point?: V3; radius?: number; add?: boolean; face?: number }
 export type SelectOp = 'brush' | 'flat' | 'cad' | 'grow' | 'shrink' | 'invert' | 'clear' | 'flagged'
 export type EditOp = 'delete' | 'keep' | 'unkeep' | 'openTop' | 'finer' | 'coarser' | 'resetSize' | 'solid' | 'unsolid'
@@ -94,9 +99,11 @@ export class Session {
     this.history = []; this.future = []
   }
 
-  private remember() {
+  private last(): LastRemesh | null { return this.result ? { result: this.result, flagged: this.resultFlagged, size: this.resultSize, settings: this.resultSettings } : null }
+
+  private remember(look?: number) {
     if (this.running) return
-    this.history.push({ model: this.model!, keep: this.keep, sizes: this.sizes, solid: this.solid, steps: this.steps, unit: this.unit, opened: this.opened!, report: this.report })
+    this.history.push({ ...(look === undefined ? {} : { look: { id: look, last: this.last() } }), model: this.model!, keep: this.keep, sizes: this.sizes, solid: this.solid, steps: this.steps, unit: this.unit, opened: this.opened!, report: this.report })
     if (this.history.length > 50) this.history.shift()
     this.future = []
   }
@@ -231,11 +238,14 @@ export class Session {
     return `Read in ${unit}${k !== 1 ? `: every number times ${+k.toFixed(4)}` : ''}, and cleaned again.${edits ? ` ${edits} ${edits === 1 ? 'edit' : 'edits'} since opening started again; Undo brings ${edits === 1 ? 'it' : 'them'} back.` : ''} Remesh at a size for this scale.`
   }
 
+  // The remesh by looking that the latest undo or redo crossed, so the page brings its own copy back; null for others.
+  lookBack: number | null = null
+
   undo(redo = false): string {
     const from = redo ? this.future : this.history, to = redo ? this.history : this.future
     const state = from.pop()
     if (!state) throw new Error(redo ? 'Nothing to redo.' : 'Nothing to undo.')
-    to.push({ model: this.model!, keep: this.keep, sizes: this.sizes, solid: this.solid, steps: this.steps, unit: this.unit, opened: this.opened!, report: this.report })
+    to.push({ ...(state.look ? { look: { id: state.look.id, last: this.last() } } : {}), model: this.model!, keep: this.keep, sizes: this.sizes, solid: this.solid, steps: this.steps, unit: this.unit, opened: this.opened!, report: this.report })
     // Solid faces change only the scaffold (1.12): across an undo or redo of nothing else, the remesh stands, and so does
     // its step in the recipe. Undoing a Make solid dropped it, and the scaffold was then built from the model as opened.
     const same = state.model === this.model && state.keep === this.keep && state.sizes === this.sizes && state.unit === this.unit && state.opened === this.opened
@@ -243,11 +253,19 @@ export class Session {
     this.setModel(state.model, state.keep, state.sizes, state.solid)
     this.steps = kept?.remesh && !state.steps.includes(kept.remesh) ? [...state.steps.filter(s => s.type !== 'remesh'), kept.remesh] : state.steps
     if (kept) { this.result = kept.result; this.resultFlagged = kept.flagged; this.resultSettings = kept.settings }
+    this.lookBack = state.look?.id ?? null
+    if (state.look) {
+      const l = state.look.last
+      this.result = l?.result ?? null; this.resultFlagged = l?.flagged ?? new Set(); this.resultSettings = l?.settings ?? null
+      if (l) this.resultSize = l.size
+      this.steps = state.steps
+    }
     this.unit = state.unit; this.opened = state.opened; this.report = state.report
     return redo ? 'Redone.' : 'Undone.'
   }
 
-  async remesh(asked: RemeshSettings, onProgress?: (pass: number, passes: number, retrying?: boolean) => void): Promise<RemeshOutcome> {
+  /** look: this remesh came from looking (1.15), and Undo takes it back; the page's number for it. */
+  async remesh(asked: RemeshSettings, onProgress?: (pass: number, passes: number, retrying?: boolean) => void, look?: number): Promise<RemeshOutcome> {
     const m = this.need()
     const { out, locked, settings, retried } = await this.remeshRun(asked, onProgress)
     // A triangle whose three corners are all kept points is the original surface, not something the remesh made, so
@@ -261,6 +279,7 @@ export class Session {
     const crossing = selfCrossings(out.mesh, made)
     const flagged = [...new Set([...check.flagged, ...crossing])].sort((a, b) => a - b)
     check.flagged = flagged
+    if (look !== undefined) this.remember(look)
     this.result = out.mesh
     this.resultFlagged = new Set(flagged)
     this.resultSize = settings.size
@@ -312,6 +331,12 @@ export class Session {
         const dist = Array.from(surfaceDistance(kept.mesh, before.flatMap(l => l.points)))
         prep = splitLongEdges(kept.mesh, kept.keep, Math.max(rims.reach / 3, smallestSize(settings)), 1, undefined, { dist, within: 1.1 * rims.reach })
       }
+      // Where a person looked (1.15): the same splits, none longer than half the narrowest look.
+      const looked = settings.graded?.looked?.length ? settings.graded.looked : null
+      if (looked) {
+        const narrow = looked.reduce((r, p) => Math.min(r, p.r), Infinity)
+        prep = splitLongEdges(prep.mesh, prep.keep, Math.max(narrow / 2, smallestSize(settings)), 1, undefined, { dist: lookDistance(prep.mesh, looked), within: 0 })
+      }
       const locked = keptPoints(prep.mesh, prep.keep)
       // Painted sizes count only in a Graded remesh; the splits above add points, which take their neighbours' factor.
       const painted = settings.graded ? pointFactors(m, this.sizes) : null
@@ -319,6 +344,11 @@ export class Session {
       if (rims && settings.graded) {
         const found = findAll(prep.mesh)
         const f = rimFactors(prep.mesh, found, rims.reach, smallestSize(settings), settings.size)
+        if (factor) for (let i = 0; i < f.length; i++) f[i] *= factor[i]
+        factor = f
+      }
+      if (looked) {
+        const f = lookFactors(prep.mesh, looked, smallestSize(settings), settings.size)
         if (factor) for (let i = 0; i < f.length; i++) f[i] *= factor[i]
         factor = f
       }

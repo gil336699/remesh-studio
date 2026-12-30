@@ -11,6 +11,7 @@ import { smallestAngles } from './quality'
 import { backOnModel, ontoLines, ontoModel, TWIST_PRE, twistBack, twistForward, twistMap, type TwistMap, twistRadii, twistStats } from './twist'
 import { splitLongEdges } from './edit'
 import type { RimGrading } from './rimfield'
+import type { Spot } from '../look/field'
 import type { Mesh } from './types'
 
 export const AIM_SHARE = 0.75
@@ -22,8 +23,9 @@ export const ITERATIONS = 10
 // the curve, between minSize and maxSize (size is then maxSize). factor: a size factor per point (1 for none), from
 // painted sizes and Finer at rims, worked out by the session. curves: false sizes them from the factor alone (1.8).
 // rims: Finer at rims (1.8), the Smallest size along the picked rims and sharp edges, growing to the largest over the
-// reach. A Graded remesh may be stretched too (1.8): it is graded on the model squeezed along the direction.
-export type Graded = { minSize: number; error: number; factor?: Float64Array | null; curves?: boolean; rims?: RimGrading | null }
+// reach. looked (1.15): where a person looked (look/field.ts), the Smallest size where they looked longest, the largest
+// where they didn't. A Graded remesh may be stretched too (1.8): it is graded on the model squeezed along the direction.
+export type Graded = { minSize: number; error: number; factor?: Float64Array | null; curves?: boolean; rims?: RimGrading | null; looked?: Spot[] | null }
 // Stretched: triangles stretch times longer along one direction; size is then the size across it.
 // slideRims: false keeps rim points where they are, as before 1.7, for comparisons; otherwise they slide along the rim.
 // aligned: Aligned rows (1.9), triangles in level rows round Z, staggered, so the cells are pointy-top hexagons lined up
@@ -109,7 +111,7 @@ export function shapeNote(s: RemeshSettings | null): string | null {
   const stretched = st ? `stretched ${st.ratio} times along ${st.axis.toUpperCase()}${st.angle ? ` turned ${st.angle}°` : ''}${tw ? `, twisted so cells lean ${Math.abs(tw)} degrees ${tw > 0 ? 'right' : 'left'} round Z on the widest wall (look only)` : ''}` : ''
   if (s?.graded) {
     const g = s.graded, rims = g.rims?.picks.length ? `finer at ${g.rims.picks.length} ${g.rims.picks.length === 1 ? 'edge' : 'edges'} over ${mm(g.rims.reach)}` : ''
-    return [`graded from ${mm(g.minSize)} to ${mm(s.size)}${st ? ' across' : ''}`, g.curves === false ? '' : `following curves within ${mm(g.error)}`, rims, stretched].filter(Boolean).join(', ')
+    return [`graded from ${mm(g.minSize)} to ${mm(s.size)}${st ? ' across' : ''}`, g.curves === false ? '' : `following curves within ${mm(g.error)}`, rims, g.looked?.length ? 'smallest where it was looked at longest' : '', stretched].filter(Boolean).join(', ')
   }
   const rows = s?.aligned ? ` in level rows round Z${s.spiral ? `, cells leaning ${Math.abs(s.spiral)} degrees ${s.spiral > 0 ? 'right' : 'left'}` : ''}` : ''
   if (s && st) return `${stretched}, ${mm(s.size)} across${rows}`

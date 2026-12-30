@@ -10,6 +10,7 @@ import { STRETCH_RANGE, type Stretch } from './stretch'
 import { TWIST_RANGE } from './twist'
 import { BRIDGE_RISE_RANGE, BRIDGE_SPAN_RANGE, LEAST_ANGLE_RANGE, SCAFFOLD_DEFAULTS, type ScaffoldKind, type ScaffoldSettings } from '../scaffold/build'
 import type { PipeSizes } from '../scaffold/tubes'
+import { MOST_SPOTS } from '../look/field'
 import { SOLID_THICKNESS_RANGE } from '../scaffold/solid'
 
 export const RECIPE_SCHEMA = 'remesh-studio.recipe'
@@ -131,6 +132,12 @@ function readStep(x: unknown, n: number): Step {
         })
         settings.graded.rims = { picks, reach: r.reach }
       }
+      // Where a person looked (1.15); only when there is any, so older recipes read as they did.
+      if (g.looked !== undefined && g.looked !== null) {
+        const ok = (q: unknown) => { const p = q as Record<string, unknown> | null; return !!p && isNum(p.x) && isNum(p.y) && isNum(p.z) && isNum(p.r) && p.r > 0 && isNum(p.s) && p.s > 0 }
+        if (!Array.isArray(g.looked) || g.looked.length > MOST_SPOTS || !g.looked.every(ok)) throw bad(`has places looked at without their point, width and time, or more than ${MOST_SPOTS}`)
+        if (g.looked.length) settings.graded.looked = g.looked.map(({ x, y, z, r, s }) => ({ x, y, z, r, s }))
+      }
     }
     const st = t.stretch as Record<string, unknown> | null | undefined
     if (st && typeof st === 'object') {
@@ -199,7 +206,7 @@ export function stepName(s: Step): string {
   if (s.type === 'remesh') {
     const mm = (x: number) => `${x.toLocaleString('en-US', { maximumSignificantDigits: 3 })} mm`
     const g = s.settings.graded, st = s.settings.stretch
-    if (g) return `Remesh graded, ${mm(g.minSize)} to ${mm(s.settings.size)}${g.rims?.picks.length ? ', finer at rims' : ''}${st && st.ratio > 1 ? `, stretched ${st.ratio}× along ${st.axis.toUpperCase()}` : ''}`
+    if (g) return `Remesh graded, ${mm(g.minSize)} to ${mm(s.settings.size)}${g.rims?.picks.length ? ', finer at rims' : ''}${g.looked?.length ? ', by looking' : ''}${st && st.ratio > 1 ? `, stretched ${st.ratio}× along ${st.axis.toUpperCase()}` : ''}`
     const sp = s.settings.spiral, rows = s.settings.aligned ? (sp ? `, spiral rows ${Math.abs(sp)}° ${sp > 0 ? 'right' : 'left'}` : ', aligned rows') : ''
     const tw = st?.twist && !s.settings.aligned ? `, twisted ${Math.abs(st.twist)}° ${st.twist > 0 ? 'right' : 'left'} (look only)` : ''
     if (st) return `Remesh stretched ${st.ratio}× along ${st.axis.toUpperCase()}${st.angle ? ` turned ${st.angle}°` : ''}, ${mm(s.settings.size)} across${rows}${tw}`

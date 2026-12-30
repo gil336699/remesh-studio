@@ -168,7 +168,9 @@ self.onmessage = async (event: MessageEvent<Request>) => {
       post({ type: 'selection', id: req.id, selection: s.selection.slice(), count: s.count, area: s.area })
     } else if (req.type === 'edit' || req.type === 'undo' || req.type === 'redo' || req.type === 'units') {
       const message = req.type === 'edit' ? session.edit(req.op) : req.type === 'units' ? session.setUnits(req.unit) : session.undo(req.type === 'redo')
-      post(...editedReply(req.id, message))
+      const [edited, transfer] = editedReply(req.id, message), back = req.type === 'undo' || req.type === 'redo' ? session.lookBack : null
+      if (back !== null) edited.look = { id: back, side: req.type === 'redo' ? 'after' : 'before' }
+      post(edited, transfer)
     } else if (req.type === 'section') {
       if (!session.model) throw new Error('Open a model first.')
       const original = sectionX(session.model, req.offset)
@@ -176,7 +178,7 @@ self.onmessage = async (event: MessageEvent<Request>) => {
       post({ type: 'section', id: req.id, original, result: cut }, cut ? [original.buffer, cut.buffer] : [original.buffer])
     } else if (req.type === 'remesh') {
       sharpAngle = req.settings.sharpAngle
-      const r = await session.remesh(req.settings, (pass, passes, retrying) => post({ type: 'progress', id: req.id, pass, passes, retrying }))
+      const r = await session.remesh(req.settings, (pass, passes, retrying) => post({ type: 'progress', id: req.id, pass, passes, retrying }), req.look)
       post(...remeshedReply(req.id, r, req.settings.size))
     } else if (req.type === 'run') {
       const report = await session.run(req.recipe, req.from, (step, steps, pass, passes) => post({ type: 'progress', id: req.id, pass, passes, step, steps }))

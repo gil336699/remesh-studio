@@ -10,6 +10,7 @@ import { edgeUse } from './meshCheck'
 import { smallestAngles } from './quality'
 import { backOnModel, ontoLines, ontoModel, TWIST_PRE, twistBack, twistForward, twistMap, type TwistMap, twistRadii, twistStats } from './twist'
 import { splitLongEdges } from './edit'
+import { NOT_LOADED } from '../lib/load'
 import type { RimGrading } from './rimfield'
 import type { Spot } from '../look/field'
 import type { Mesh } from './types'
@@ -75,7 +76,8 @@ export function checkSize(mesh: Mesh, size: number) {
 }
 
 let engine: Promise<RemeshModule> | null = null
-export const loadEngine = () => (engine ??= createRemeshEngine())
+// One that couldn't load is asked for again at the next remesh.
+export const loadEngine = () => (engine ??= createRemeshEngine().catch(() => { engine = null; throw new Error(NOT_LOADED) }))
 
 // Rim points where the rim turns more than the angle: corners, locked so the remesh can't cut them off.
 export function rimCorners(mesh: Mesh, angleDeg: number): number[] {

@@ -55,6 +55,40 @@ describe('recipes', () => {
     expect(b.result).not.toBeNull()
   })
 
+  it('a run that ends with Make solid still gives its remesh to the page (fails if an edit always drops it)', async () => {
+    const s = await session('prism-a')
+    await s.remesh(SETTINGS)
+    s.select('cad', { face: topFace(s.model!) }); s.edit('solid')
+    const again = await session('prism-a')
+    const report = await again.run(parseRecipe(JSON.stringify(makeRecipe('test', s.source, s.gap, s.steps))))
+    expect(again.result).not.toBeNull()
+    expect(report.remeshed!.out.mesh).toBe(again.result)
+    // An edit that changes the model still drops it.
+    s.select('cad', { face: frontFace(s.model!) }); s.edit('keep')
+    const third = await session('prism-a')
+    expect((await third.run(makeRecipe('test', s.source, s.gap, s.steps))).remeshed).toBeNull()
+    expect(third.result).toBeNull()
+  })
+
+  it('Undo after Run the rest takes its remesh back (fails if the run’s remesh counts as there before)', async () => {
+    const { recipe } = await record()
+    const s = await session('prism-a')
+    s.select('cad', { face: topFace(s.model!) }); s.edit('delete')
+    const model = s.model
+    await s.run(recipe, 2)
+    expect(s.result).not.toBeNull()
+    s.undo()
+    expect(s.result).toBeNull()
+    expect(s.model).toBe(model)
+    // A remesh made by hand after the run stands across its undo, and so does one that a run of only Make solid found.
+    await s.run(recipe, 2); await s.remesh({ ...SETTINGS, size: 5 }); s.undo()
+    expect(s.result).not.toBeNull()
+    // A remesh made before, and not by a run, stands across the undo of Make solid, as before.
+    await s.remesh(SETTINGS)
+    s.select('cad', { face: frontFace(s.model!) }); s.edit('solid'); s.undo()
+    expect(s.result).not.toBeNull()
+  })
+
   it('stops at a brush pick on a changed file, says to pick again, and carries on after', async () => {
     const a = await session('prism-a')
     a.select('brush', { point: [0, 0, 0], radius: 3 }); a.edit('keep')
@@ -274,7 +308,7 @@ describe('units before Clean', () => {
 describe('1.2: painted sizes, Graded and Stretched in recipes', () => {
   it('paints a CAD face finer, records it, and a saved recipe runs to the same mesh (fails if sizes are ignored)', async () => {
     const s = await session('prism-a')
-    s.select('cad', { face: topFace(s.model!) }); expect(s.edit('finer')).toMatch(/finer: 2 times smaller/)
+    s.select('cad', { face: topFace(s.model!) }); expect(s.edit('finer')).toMatch(/: triangles 2 times smaller/)
     const graded = { ...SETTINGS, size: 3, graded: { minSize: 0.5, error: 0.05 } }
     const painted = await s.remesh(graded)
     const recipe = parseRecipe(JSON.stringify(makeRecipe('test', s.source, s.gap, s.steps)))

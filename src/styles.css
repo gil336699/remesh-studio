@@ -461,7 +461,7 @@ kbd { display: inline-block; padding: 1px 7px; border-radius: 6px; background: v
 @media (pointer: coarse) {
   button, .transport button, .phases-toggle, .timeline-controls button { min-height: 44px; }
   .icon-button, .transport button:has(.compact-label) { width: 44px; min-width: 44px; }
-  .floating-bar button, .tab-list [role='tab'], .button-row[role='group'] button { min-height: 40px; }
+  .floating-bar button, .tab-list [role='tab'], .button-row[role='group'] button { min-height: 44px; }
   select, .number-input { min-height: 40px; }
   /* A switch row is tapped anywhere along it, so the row is the target. */
   label > span:has(> input[type='checkbox']), label.switch-row { min-height: 44px; }
@@ -528,7 +528,7 @@ label.switch-row > span { display: block; }
 .timeline-status[data-open] { display: block; -webkit-line-clamp: none; line-clamp: none; }
 .status-more { margin: 2px 4px 0; font-size: 12px; }
 .status-more:hover { background: none; }
-@media (pointer: coarse) { .status-more { min-height: 44px; padding: 0 8px; margin: 0; } }
+@media (pointer: coarse) { .link-button.status-more { min-height: 44px; padding: 0 8px; margin: 0; } }
 /* The histogram's legend swatches keep their colours in forced-colours mode, so the key still reads. */
 @media (forced-colors: active) { .histogram .swatch { forced-color-adjust: none; } }
 /* The busy progress bar keeps its place, so the dock doesn't jump when a remesh starts. */

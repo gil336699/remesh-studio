@@ -3,6 +3,7 @@
 // keeps copies of what it needs, so when it stops a remesh by ending this worker, a new one is given them back.
 import { remeshAngles, shapeNote, stretchOf } from '../mesh/remesh'
 import { engineMessage } from './engineMessage'
+import { NOT_LOADED } from '../lib/load'
 import { cellWalls, exportCellsObj, makeCells, type Cells } from '../mesh/cells'
 import { exportObj, exportStl } from '../mesh/export'
 import { fnv, meshHash } from '../mesh/hash'
@@ -32,7 +33,7 @@ const engineRemesh: Remesher = (mesh, settings, keep, onProgress) => new Promise
     if (m.type === 'progress') onProgress?.(m.pass, m.passes, m.points)
     else { failPending = null; if (m.type === 'done') resolve(m.result); else reject(new Error(m.message)) }
   }
-  engine.onerror = ev => { failPending = null; engine?.terminate(); engine = null; reject(new Error(`The remesh engine stopped: ${ev.message || 'it could not start'}.`)) }
+  engine.onerror = ev => { failPending = null; engine?.terminate(); engine = null; reject(new Error(ev.message ? `The remesh engine stopped: ${ev.message}.` : NOT_LOADED)) }
   engine.postMessage(engineMessage(mesh, settings, keep ?? null))
 })
 const session = new Session(engineRemesh)

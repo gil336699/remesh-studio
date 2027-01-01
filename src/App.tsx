@@ -37,6 +37,7 @@ import { version } from '../package.json'
 import { deleteRecord, putRecord } from './lib/handoff'
 import { GROWTH_URL, makeRecord, watchGrowth } from './lib/send'
 import { storage } from './lib/storage'
+import { NOT_LOADED } from './lib/load'
 import { BackSteps } from './lib/back'
 import type LookScreen from './look/LookView'
 import { evenSizeOf, LOOK_RANGE, sameBudget, type Spot } from './look/field'
@@ -82,7 +83,7 @@ function readStepFile(name: string, buffer: ArrayBuffer): Promise<StepRead> {
       w.terminate()
       if (e.data.ok) resolve(e.data.read); else reject(new Error(e.data.message))
     }
-    w.onerror = e => { w.terminate(); reject(new Error(`The STEP reader couldn’t start${e.message ? `: ${e.message}` : ''}.`)) }
+    w.onerror = e => { w.terminate(); reject(new Error(e.message ? `The STEP reader couldn’t start: ${e.message}.` : NOT_LOADED)) }
     w.postMessage({ name, buffer, vendor: STEP_VENDOR() }, [buffer])
   })
 }
@@ -99,26 +100,39 @@ function useMeshWorker() {
   const pending = useRef(new Map<number, (r: Reply) => void>())
   const progress = useRef<((r: Reply) => void) | null>(null)
   const next = useRef(1)
+  // A worker that couldn't load is started again at the next request, and first given back what the last restart gave it.
+  const broken = useRef(false), first = useRef<RequestBody | null>(null)
   const start = useCallback(() => {
+    broken.current = false
     const w = new Worker(new URL('./worker/mesh.worker.ts', import.meta.url), { type: 'module' })
     w.onmessage = (e: MessageEvent<Reply>) => {
+      first.current = null
       if (e.data.type === 'progress') { progress.current?.(e.data); return }
       const done = pending.current.get(e.data.id)
       pending.current.delete(e.data.id)
       done?.(e.data)
+    }
+    // A worker that can't load never answers: what waits on it is told so, instead of waiting for ever.
+    w.onerror = e => {
+      if (!e.message) broken.current = true
+      const waiting = [...pending.current.entries()]
+      pending.current.clear()
+      for (const [id, done] of waiting) done({ type: 'error', id, message: e.message || NOT_LOADED })
     }
     worker.current = w
   }, [])
   useEffect(() => { start(); return () => worker.current?.terminate() }, [start])
   const ask = useCallback(<T extends Reply>(req: RequestBody, transfer: Transferable[] = [], onProgress?: (r: Reply) => void) =>
     new Promise<T>((resolve, reject) => {
+      if (broken.current) { start(); if (first.current) worker.current!.postMessage({ ...first.current, id: next.current++ } as Request) }
       const id = next.current++
       progress.current = onProgress ?? null
       pending.current.set(id, r => (r.type === 'error' ? reject(new Error(r.message)) : resolve(r as T)))
       worker.current!.postMessage({ ...req, id } as Request, transfer)
-    }), [])
+    }), [start])
   // Stop: end the worker mid-remesh and start a fresh one. Pending requests are dropped.
-  const restart = useCallback(() => {
+  const restart = useCallback((restore: RequestBody | null) => {
+    first.current = restore
     worker.current?.terminate()
     pending.current.clear()
     progress.current = null
@@ -374,7 +388,7 @@ export default function App() {
       for (let i = 0; i < 100 && !eye.current; i++) await new Promise(r => setTimeout(r, 50))
       if (!eye.current || working.current) { setStatus('The view is busy. Try again in a moment.'); return }
       setExportMenu(false); setTool('orbit'); lookByKeys.current = byKeys; setLook({ screen: m.default, keys: byKeys }) }
-    catch { setStatus('Couldn’t load this part of the app. Check the connection, then try again.') }
+    catch { setStatus(`Couldn’t open it. ${NOT_LOADED}`) }
   }
   // The sizes of a remesh by looking that makes as many triangles as an even one.
   const lookSizes = (m: Mesh, spots: Spot[], even: number) => {
@@ -405,14 +419,18 @@ export default function App() {
   const stop = async () => {
     const answered = await Promise.race([ask({ type: 'stop' }).then(() => true), new Promise<boolean>(r => setTimeout(() => r(false), 1000))])
     if (answered) return
-    restart()
     setBusy(null)
     const flagged: number[] = []
     result?.view.flags.forEach((f, i) => { if (f === 2) flagged.push(i) })
-    if (model) await ask({ type: 'restore', unit: model.unit, opened: model.opened, original: model.original, result: result?.result ?? null, flagged, keep, sizes, solid, resultSettings: result?.settings ?? null, steps, source: model.source, gap: GAP_DEFAULT, sharpAngle: settings.sharpAngle, size: result?.size ?? 0 })
+    const restore: RequestBody | null = model && { type: 'restore', unit: model.unit, opened: model.opened, original: model.original, result: result?.result ?? null, flagged, keep, sizes, solid, resultSettings: result?.settings ?? null, steps, source: model.source, gap: GAP_DEFAULT, sharpAngle: settings.sharpAngle, size: result?.size ?? 0 }
+    restart(restore)
+    let failed = ''
+    if (restore) try { await ask(restore) } catch (e) { failed = (e as Error).message }
     setHistory({ undo: false, redo: false })
     setSelection(s => ({ faces: new Uint8Array(s.faces.length), count: 0, area: 0 }))
-    setStatus('Stopped. The mesh is as it was; undo starts again from here.')
+    // The pipes went with the old worker, so they can't be exported any more.
+    setScaffoldBuilt(null); setBuiltFor(null)
+    setStatus(failed ? `Stopped. ${failed}` : `Stopped. The mesh is as it was; undo starts again from here.${scaffoldBuilt ? ' Build the scaffold again to export it.' : ''}`)
   }
 
   // Recipes: save the steps recorded so far; run a saved one on the open model; after a stop, run the rest.
@@ -432,7 +450,8 @@ export default function App() {
     const same = recipe.source && recipe.source.hash === model.source.hash
     try {
       const r = await ask<Ran>({ type: 'run', recipe, from }, [], p => p.type === 'progress' && setBusy({ kind: 'run', pass: p.pass, passes: p.passes, step: p.step, steps: p.steps }))
-      onEdited(r.edited, false)
+      // Faces made solid by the rest of a recipe leave the remesh there was (Session.run).
+      onEdited(r.edited, r.edited.resultKept && !r.remeshed)
       if (r.remeshed) onRemeshed(r.remeshed)
       // The controls show the settings of the recipe's last remesh, so the next Remesh repeats it.
       const last = [...r.edited.steps].reverse().find(x => x.type === 'remesh')
@@ -995,7 +1014,7 @@ export default function App() {
             <button type="button" aria-pressed={sizeBy === 'size'} data-tip="Set the Triangle size in mm, with the slider or by typing it." onClick={() => { setSizeBy('size'); setSizeNote('') }}>Size</button>
             <button type="button" aria-pressed={sizeBy === 'count'} aria-disabled={shape === 'graded'} data-tip={shape === 'graded' ? 'A Graded remesh’s count depends on how the surface bends, so set its sizes instead.' : 'Type how many triangles you want; the Triangle size is worked out from the estimate.'} onClick={() => { setSizeBy('count'); setSizeNote('') }}>Count</button>
           </div>
-          <div className="size-row" data-tip={sizeBy === 'size' ? (shape === 'graded' ? 'The largest triangles, where the surface is flat or bends gently. Drag, or type a size and press Enter.' : shape === 'stretched' ? 'The triangles’ size across the direction; along it they are Stretch times longer. Drag, or type a size and press Enter.' : 'The longest edge you want; most edges come out about a quarter shorter. Drag, or type a size and press Enter.') : 'Type a number of triangles and press Enter: the Triangle size is set to make about that many.'}>
+          <div className="size-row" data-tip={sizeBy === 'size' ? (shape === 'graded' ? `${settings.graded?.looked ? 'The largest triangles, where you didn’t look.' : 'The largest triangles, where the surface is flat or bends gently.'} Drag, or type a size and press Enter.` : shape === 'stretched' ? 'The triangles’ size across the direction; along it they are Stretch times longer. Drag, or type a size and press Enter.' : 'The longest edge you want; most edges come out about a quarter shorter. Drag, or type a size and press Enter.') : 'Type a number of triangles and press Enter: the Triangle size is set to make about that many.'}>
             <label htmlFor="size-range">{shape === 'graded' ? (settings.stretch ? 'Largest size across' : 'Largest size') : shape === 'stretched' ? 'Size across' : 'Triangle size'}</label>
             <span className="unit-field">
               <input type="text" inputMode="decimal" aria-label={sizeBy === 'count' ? 'Number of triangles' : shape === 'graded' ? 'Largest size in mm' : shape === 'stretched' ? 'Size across in mm' : 'Triangle size in mm'} aria-disabled={!model || !!busy}
@@ -1092,7 +1111,7 @@ export default function App() {
             {twistShown && model && (!radii || settings.stretch.twist) ? <p className="hint">{twistNote(settings.stretch.ratio, settings.stretch.twist ?? 0, radii)}</p> : null}
           </>}
           {estimate > 0 && <p className="hint">{sizeNote || (settings.graded
-            ? `Between about ${fmt(roundTo3(estimate))} triangles (all at ${mm(settings.size)}) and ${fmt(roundTo3(gradedMost))} (all at ${mm(settings.graded.minSize)}, ${megabytes(stlBytes(gradedMost))} as STL); more where the surface bends${painted.finer ? ' or is painted finer' : ''}.${gradedMost > MOST_TRIANGLES_OFFERED ? ' If much of it bends, that is a very large mesh, and can take a minute or stop with a message; a larger Smallest size is safer.' : ''}`
+            ? `Between about ${fmt(roundTo3(estimate))} triangles (all at ${mm(settings.size)}) and ${fmt(roundTo3(gradedMost))} (all at ${mm(settings.graded.minSize)}, ${megabytes(stlBytes(gradedMost))} as STL); more ${settings.graded.looked ? 'where you looked' : 'where the surface bends'}${painted.finer ? ' or is painted finer' : ''}.${gradedMost > MOST_TRIANGLES_OFFERED ? ' If much of it bends, that is a very large mesh, and can take a minute or stop with a message; a larger Smallest size is safer.' : ''}`
             : `About ${fmt(roundTo3(estimate))} triangles at ${mm(settings.size)}${settings.stretch ? ` across, ${mm(settings.size * settings.stretch.ratio)} along ${settings.stretch.axis.toUpperCase()}${settings.stretch.angle ? ` turned ${settings.stretch.angle}°` : ''}` : ''}${settings.keepSharp ? '' : ' (rougher with Sharp edges off)'}, about ${megabytes(stlBytes(estimate))} as STL.`)}</p>}
           {stretchWallNote && <p className="hint">{stretchWallNote}</p>}
           {range && !model?.measure.closed && !inRange && <p className="hint">{`Outside the ${fmt(range.min, 1)}–${mm(range.max)} Growth Studio splits at on this model; sent there, it uses the nearest. Other uses aren’t limited.`}</p>}
@@ -1201,8 +1220,8 @@ export default function App() {
             <b>{fmt(section.at - cx, 1)} mm</b>
           </label>
         </div></div>}
-        {mode === 'climb' && <div className="viewport-bar-row"><ClimbLegend view={shown} climb={climb} faces={climbView} alignedWhyNot={alignedWhyNot} /></div>}
-        {mode === 'gap' && <div className="viewport-bar-row"><GapLegend gaps={showingModel ? null : result?.view.gaps ?? null} why={!result ? 'none' : editing ? 'editing' : showingModel ? 'original' : null} /></div>}
+        {mode === 'climb' && !pipesShown && <div className="viewport-bar-row"><ClimbLegend view={shown} climb={climb} faces={climbView} alignedWhyNot={alignedWhyNot} /></div>}
+        {mode === 'gap' && !pipesShown && <div className="viewport-bar-row"><GapLegend gaps={showingModel ? null : result?.view.gaps ?? null} why={!result ? 'none' : editing ? 'editing' : showingModel ? 'original' : null} /></div>}
       </div>
       {quickStart && <section className="quick-start glass" aria-labelledby="quick-start-title">
         <h2 id="quick-start-title">Quick start</h2>
@@ -1221,7 +1240,7 @@ export default function App() {
                   data-tip={!model ? 'Open a model first.' : scaffold.kind === 'inside' && !model.measure.closed ? 'Inside fills a closed model; this one is open.' : allSolid ? ALL_SOLID : busy?.kind === 'scaffold' ? 'Building the pipes: this step can’t be stopped.' : 'Build the curves and the pipes round them, and show them.'}
                   onClick={() => void buildScaffold()}>{scaffoldBuilt && !scaffoldStale ? 'Build again' : 'Build scaffold'}</button>
                 : <button type="button" className="primary" data-key="Space" aria-disabled={!model || !!busy || rimsGone}
-                  data-tip={model ? rimsGone ? RIMS_GONE : (shape === 'graded' ? 'Rebuild the triangles, smaller where the surface bends.' : shape === 'stretched' ? 'Rebuild the triangles, stretched along the direction.' : 'Rebuild the triangles evenly at the Triangle size.') : 'Open a model first.'} onClick={() => void runRemesh()}>Remesh</button>}
+                  data-tip={model ? rimsGone ? RIMS_GONE : (shape === 'graded' ? settings.graded?.looked ? 'Rebuild the triangles, smaller where you looked.' : 'Rebuild the triangles, smaller where the surface bends.' : shape === 'stretched' ? 'Rebuild the triangles, stretched along the direction.' : 'Rebuild the triangles evenly at the Triangle size.') : 'Open a model first.'} onClick={() => void runRemesh()}>Remesh</button>}
             </div>
             <StatusLine error={!busy && isError(status)} text={(busy?.kind === 'scaffold' ? (busy.passes && (busy.pass ?? 0) < busy.passes ? `Making the cells’ own remesh: pass ${busy.pass ?? 0} of ${busy.passes}…` : busy.fusing ? 'Joining the pipes and the plate into one shell…' : 'Building the pipes…') : tab === 'scaffold' && scaffoldBuilt && scaffoldStale && !busy && !isError(status) ? 'Settings changed: the faded pipes are the last build. Build again to update them.' : busy?.kind === 'remesh' && busy.passes ? (busy.retrying ? `It ran away on long CAD triangles; splitting them and running again${busy.pass ? `: pass ${busy.pass} of ${busy.passes}` : ''}…` : busy.pass ? `Remeshing: pass ${busy.pass} of ${busy.passes}…` : kept ? 'Preparing: splitting the long edges of kept faces, then the first pass…' : 'Remeshing: first pass…') : busy?.kind === 'run' ? `Running the recipe: step ${busy.step} of ${busy.steps}${busy.passes ? `, remesh pass ${busy.pass} of ${busy.passes}` : ''}…` : status)
               + (busy && turnedAway ? ` ${turnedAway} wasn’t opened: ${busy.kind === 'remesh' || busy.kind === 'run' ? 'stop first, or ' : ''}drop it again when this is done.` : '')} />

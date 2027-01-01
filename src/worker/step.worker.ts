@@ -2,6 +2,7 @@
 // memory goes with it. It loads occt-import-js (LGPL-2.1) unmodified from the site's vendor folder at run time.
 import { fnv } from '../mesh/hash'
 import { STEP_PARAMS, stepToMesh, type OcctResult } from '../mesh/step'
+import { NOT_LOADED } from '../lib/load'
 import type { StepRead } from './messages'
 
 type Occt = { ReadStepFile(bytes: Uint8Array, params: typeof STEP_PARAMS): OcctResult }
@@ -11,9 +12,12 @@ type Out = { ok: true; read: StepRead } | { ok: false; message: string }
 let occt: Promise<Occt> | null = null
 async function load(vendor: string): Promise<Occt> {
   // occt-import-js is a classic script that defines occtimportjs; it is run here as written and its factory taken.
-  const code = await (await fetch(vendor + 'occt-import-js.js')).text()
-  const factory = new Function(`${code}\nreturn occtimportjs;`)() as (o: object) => Promise<Occt>
-  return factory({ locateFile: (path: string) => vendor + path })
+  try {
+    const answer = await fetch(vendor + 'occt-import-js.js')
+    if (!answer.ok) throw new Error(NOT_LOADED)
+    const factory = new Function(`${await answer.text()}\nreturn occtimportjs;`)() as (o: object) => Promise<Occt>
+    return await factory({ locateFile: (path: string) => vendor + path })
+  } catch { throw new Error(NOT_LOADED) }
 }
 
 self.onmessage = async (event: MessageEvent<In>) => {

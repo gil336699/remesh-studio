@@ -1,6 +1,7 @@
 // Solid faces' plate and the pipes fused into one closed shell (1.12), by Manifold (Apache-2.0,
 // github.com/elalish/manifold), loaded only in the worker that builds the scaffold. See scaffold/solid.
 import Module, { type Manifold, type ManifoldToplevel } from 'manifold-3d'
+import { NOT_LOADED } from '../lib/load'
 import type { Piece } from './solid'
 import type { TubePart } from './tubes'
 
@@ -25,7 +26,7 @@ function piecesOf(p: { positions: Float32Array; indices: Uint32Array }): { posit
     return { positions: Float32Array.from(P), indices: Uint32Array.from(T) }
   })
 }
-const load = () => (wasm ??= Module().then(m => { m.setup(); return m }))
+const load = () => (wasm ??= Module().then(m => { m.setup(); return m }, () => { wasm = null; throw new Error(NOT_LOADED) }))
 
 /** The pipes and the plate as one closed shell: Manifold's union, cut flat at the bed (when the plate lies on it), and
  * without crumbs smaller than `crumb` mm³. MultiPipe's surface crosses itself a little at some joints (where a cup's

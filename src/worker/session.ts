@@ -22,6 +22,8 @@ type V3 = [number, number, number]
 type State = { model: Mesh; keep: Uint8Array; sizes: Int8Array; solid: Uint8Array; steps: Step[]; unit: Unit; opened: Mesh; report: CleanReport | null
   // Before (or, to redo, after) a remesh by looking (1.15), the one remesh Undo takes back: its number, and the remesh there was.
   look?: { id: number; last: LastRemesh | null }
+  // Before a recipe's run: the remesh the run made, if any, which Undo takes back with it.
+  made?: Mesh
 }
 type LastRemesh = { result: Mesh; flagged: Set<number>; size: number; settings: RemeshSettings | null }
 export type SelectArgs = { point?: V3; radius?: number; add?: boolean; face?: number }
@@ -198,7 +200,7 @@ export class Session {
       this.steps = [...this.steps, step]
       if (op === 'resetSize') return `${faces(n)} back to the size from the curvature.`
       const level = Math.round(sel.reduce((a, s, f) => a + (s ? sizes[f] : 0), 0) / n)
-      return `${faces(n)} ${op === 'finer' ? 'finer' : 'coarser'}: ${level === 0 ? 'as the curvature sets them' : level < 0 ? `${2 ** -level} times smaller` : `${2 ** level} times larger`} in a Graded remesh, within its smallest and largest size.`
+      return level === 0 ? `${faces(n)} back to the size from the curvature.` : `${faces(n)}: triangles ${level < 0 ? `${2 ** -level} times smaller` : `${2 ** level} times larger`} in a Graded remesh, within its smallest and largest size.`
     }
     if (op === 'solid' || op === 'unsolid') {
       const solid = this.solid.slice()
@@ -249,6 +251,8 @@ export class Session {
     // Solid faces change only the scaffold (1.12): across an undo or redo of nothing else, the remesh stands, and so does
     // its step in the recipe. Undoing a Make solid dropped it, and the scaffold was then built from the model as opened.
     const same = state.model === this.model && state.keep === this.keep && state.sizes === this.sizes && state.unit === this.unit && state.opened === this.opened
+      // A run's own remesh goes back with the run (Undo after Run the rest said Undone and left it).
+      && (!state.made || state.made !== this.result)
     const kept = same && this.result ? { result: this.result, flagged: this.resultFlagged, settings: this.resultSettings, remesh: [...this.steps].reverse().find(s => s.type === 'remesh') } : null
     this.setModel(state.model, state.keep, state.sizes, state.solid)
     this.steps = kept?.remesh && !state.steps.includes(kept.remesh) ? [...state.steps.filter(s => s.type !== 'remesh'), kept.remesh] : state.steps
@@ -418,6 +422,7 @@ export class Session {
     this.need()
     const total = recipe.steps.length
     this.remember()
+    const before = this.history[this.history.length - 1]
     if (from === 0) {
       // From the file as opened, in mm; a units step in the recipe reads it again.
       if (this.unit !== 'mm' && this.raw) { const c = cleanWithCad(this.raw, this.gap); this.opened = c.mesh; this.report = c.report }
@@ -451,13 +456,14 @@ export class Session {
             this.selection = sel
             this.picks = structuredClone(step.picks)
             this.edit(step.type)
-            // An edit replaces the model, so an earlier remesh in the run no longer matches it.
-            remeshed = null
+            // An edit replaces the model, so an earlier remesh in the run no longer matches it; not Make solid or Stop
+            // solid, which keep it (1.16: the page dropped it, and then showed one mesh and exported the other).
+            if (!this.result) remeshed = null
           }
         } catch (e) { return stop(i, e instanceof Error ? e.message : String(e)) }
         ran++
       }
-    } finally { this.running = false }
+    } finally { this.running = false; if (remeshed && this.result) before.made = this.result }
     const gapNote = Math.abs(recipe.clean.gap - this.gap) > 1e-12 ? ` The recipe closed gaps up to ${recipe.clean.gap} mm; this file was opened with ${this.gap} mm.` : ''
     const steps = `${ran === 1 ? 'step' : 'steps'}`
     return { ran, total, stoppedAt: null, reason: null, remeshed, message: `${from ? `The other ${ran} ${steps} ran.` : ran === 1 ? 'The 1 step ran.' : `All ${ran} steps ran.`}${gapNote}` }

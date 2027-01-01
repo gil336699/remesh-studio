@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.16.0 2027-01-01
+
+An experiment to try:
+
+- **Tap a rhythm** (Remesh tab, at the bottom, under Experiments; round models such as cups and vases). Tap with Space, a finger or the mouse: a longer wait between two taps makes a taller band of triangles, and of cells in a scaffold, up to twice the shortest, repeating up the wall. The bands show on the model as you tap and are played back to you. Done remeshes, in Aligned rows; one Undo takes it back. Recipes keep the rhythm, and no microphone is used. Without it, every remesh is the same as before.
+
+Fixed:
+
+- A recipe that used Make solid after its remesh showed the model without the remesh, while Export saved the remesh. Now what is shown is what is saved, also after Run the rest.
+- Undo after Run the rest said "Undone" but left the remesh that run had made. It takes it back now.
+- When a part of the app can't load, because the connection is down or a newer version went live while the page was open, the app says so, and what to do. Before, a remesh failed with a line of code, and other requests could wait for ever. It tries again at the next click.
+- After Stop in a remesh's last moments, the scaffold's export buttons stayed on, but failed. The app says to build the scaffold again.
+- The Gap and Overhang keys no longer show while the view shows the scaffold's pipes, which have no such colours.
+- By touch, the tabs, tools and view buttons are 44 points high; they were 40. So is More under a long status; it was 18.
+- Words: painting Coarser on faces painted Finer said "coarser: 2 times smaller"; after looking, two hints said the triangles are smaller where the surface bends.
+
 ## 1.15.0 2026-12-29
 
 An experiment to try:

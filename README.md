@@ -55,11 +55,11 @@ On tablets the 3D view sits on top with the panels below; on phones everything i
 
 Sending needs both apps at the same address, the same origin (https://gil336699.github.io): the mesh waits in the browser's storage (IndexedDB) until Growth Studio reads it and deletes it, and records older than a day are removed. If the browser blocks the new tab, the status says so; export OBJ instead.
 
-The app asks before opening another model, reloading or closing the page would discard a remesh you haven't exported. A file dropped while a remesh runs isn't opened; the status says so. The browser's Back button closes what is open (Help, a menu, a question, Finer where you look) before it leaves.
+The app asks before opening another model, reloading or closing the page would discard a remesh you haven't exported. A file dropped while a remesh runs isn't opened; the status says so. The browser's Back button closes what is open (Help, a menu, a question, an experiment) before it leaves.
 
 ## Finer where you look (an experiment, 1.15)
 
-At the bottom of the Remesh tab, under **Experiment**, **Finer where you look** sizes the triangles by where you look. The panels step back and the model stands alone. Turn it, zoom, stay on the parts that matter; **Done looking** (after at least 3 seconds) remeshes it Graded, with the smallest triangles where you looked longest. **Cancel**, Esc or Back leaves everything as it was, and one Undo takes the remesh back, settings included.
+At the bottom of the Remesh tab, under **Experiments**, **Finer where you look** sizes the triangles by where you look. The panels step back and the model stands alone. Turn it, zoom, stay on the parts that matter; **Done looking** (after at least 3 seconds) remeshes it Graded, with the smallest triangles where you looked longest. **Cancel**, Esc or Back leaves everything as it was, and one Undo takes the remesh back, settings included.
 
 - **The app can't see your eyes, and uses no camera.** A ring stands for them: at the mouse, or in the middle of the view for touch and keys. What it rests on counts as looked at, from your first move on the model, so reading the panel doesn't. Tap a place to bring it to the middle; with keys, the arrows turn, Shift and the arrows move, and + and − zoom. After 5 seconds without any movement the count waits.
 - **How it sizes.** Eight times a second (less often on a big model) a ray from the ring finds the point of the model under it, and the ring's width there, so coming closer marks a smaller place. Each place fades out with distance and rises quickly with time. Sizes run from the largest, where you never looked, to a third of it, where you looked longest.
@@ -68,6 +68,17 @@ At the bottom of the Remesh tab, under **Experiment**, **Finer where you look** 
 - **Limits.** The ring is a stand-in for your eyes. Both sides of a thin wall get the same sizes. The cells still need Self-supporting's check before printing.
 
 Who did something close: [Luebke and others](https://www.researchgate.net/publication/2814424_Perceptually_Driven_Simplification_Using_Gaze-Directed_Rendering) (2000) simplified meshes as they were drawn by where the viewer looked, and took the middle of the screen for the eyes, as they had no eye tracker; [Cheney and others](https://arxiv.org/abs/1304.4889) (2013) evolved printable shapes by how long people looked at them.
+
+## Tap a rhythm (an experiment, 1.16)
+
+At the bottom of the Remesh tab, under **Experiments**, **Tap a rhythm** lays the rows of a round model to a rhythm you tap, with Space, a finger or the mouse. A longer wait between two taps makes a taller band; the rhythm repeats up each wall. The bands show on the model as you tap, and when you stop they are played back once, from the bottom to the top, a click for each. **Done** or Enter remeshes, **Play** plays them again, and **Cancel**, Esc or Back leaves everything as it was. One Undo takes the remesh back. It takes taps; it doesn't use the microphone.
+
+- **What it makes.** [Aligned rows](#remesh-settings), in bands of two rows. Waits within about a fifth of each other count as the same, since hands waver, and a long wait counts as twice the shortest at most. With Self-supporting on, the shortest row is no lower than its rule asks, and the others are taller. What is left at the top makes the bands a little taller, or is a last, lower band.
+- **Why two rows.** A scaffold's cell reaches into the rows above and below it, so with one row a wait every cell would mix two waits, and long-short-short come out nearly even. With two, the middle of each band has a row of cells of that height alone; the cells between two bands are in between.
+- **Where it works.** Round models standing upright, without holes in their walls, such as cups, vases and penholders, on walls at least four rows high and steeper than 45°; floors, rounded rims and feet keep even rows. On a curved wall the differences are made smaller, so that tall rows don't cut across it, and the app says so. Where a wall curves too much it says to choose a smaller Triangle size. On very uneven walls a few of the rings can end up elsewhere than they were drawn: in a test on made-up, jagged shapes, 26 of 324 remeshes had some. The status then says so.
+- **After it**, Stretched shows a **Rows in your rhythm** switch under Aligned rows. The recipe keeps the rhythm. Tall rows are long triangles, so the count of thin ones goes up (from 0 to as much as 37 % on the sample vase): fine for a scaffold or a pattern, less so for simulation or growing. Check the Scaffold tab's line on what prints, as for any scaffold: the sample vase at 4 mm came out with every segment at 45° or more, or a short bridge.
+
+Who did something close: [Acoustic Barcodes](https://www.chrisharrison.net/index.php/Research/AcousticBarcodes) (Harrison, Xiao and Hudson, 2012) stored a number in the spacing of notches, read by the sound of a fingernail across them, and people print [güiros](https://www.instructables.com/3D-Printed-Guiro/), instruments scraped over ridges. Here the spacing comes from a person's own rhythm.
 
 ## Scaffold
 

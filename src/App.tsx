@@ -27,7 +27,8 @@ import { type Axis, squeezedArea, STRETCH_RANGE, type Stretch, stretchDirection,
 import { type Graded, type RemeshSettings as Settings, shapeOf, stretchOf, twistOf } from './mesh/remesh'
 import { TWIST_RANGE, TWIST_STEADY, twistLeanAt, twistRadii, type TwistRadii } from './mesh/twist'
 import { edgeLines, type EdgeLine, findPick, pickOf, REACH_RANGE, type RimGrading, spanOf } from './mesh/rimfield'
-import { KEEP_REFUSAL, roundProfile } from './mesh/aligned'
+import { bandsLaid, beatRows, KEEP_REFUSAL, type Profile, roundProfile } from './mesh/aligned'
+import { beatIn } from './mesh/beat'
 import type { Measure } from './mesh/quality'
 import { SHARP_DEFAULT, SHARP_RANGE, type RemeshSettings } from './mesh/remesh'
 import { MOST_RULE, rowRuleOf, rowTaller, ruleAim, ruleNeed, ruleReachFrom, SPIRAL_RANGE, spiralClimb, spiralReachFrom } from './mesh/aligned'
@@ -40,6 +41,8 @@ import { storage } from './lib/storage'
 import { NOT_LOADED } from './lib/load'
 import { BackSteps } from './lib/back'
 import type LookScreen from './look/LookView'
+import type BeatScreen from './look/BeatView'
+import type { Ring } from './look/BeatView'
 import { evenSizeOf, LOOK_RANGE, sameBudget, type Spot } from './look/field'
 import { crossLook, type Sides, withoutLook } from './look/sides'
 
@@ -214,10 +217,15 @@ export default function App() {
   const [unsaved, setUnsaved] = useState(false)
   // Looking (1.15, an experiment): its screen, loaded when it is first opened; the places last looked at, so its switch
   // can go off and on; and, for Undo, the remesh and settings on each side of every remesh made by looking.
-  const [Look, setLook] = useState<{ screen: typeof LookScreen; keys: boolean } | null>(null)
+  const [Look, setLook] = useState<{ kind: 'look'; screen: typeof LookScreen; keys: boolean } | { kind: 'beat'; screen: typeof BeatScreen; keys: boolean; prof: Profile; settings: Settings } | null>(null)
   const [looked, setLooked] = useState<Spot[] | null>(null)
+  // Tapping a rhythm (1.16, an experiment) shares looking's screen, Undo and Back: the rhythm last tapped, for its switch, and the rows drawn meanwhile.
+  const [tapped, setTapped] = useState<number[] | null>(null)
+  const [rings, setRings] = useState<{ all: Ring[]; now: Ring | null }>({ all: [], now: null })
+  const onRings = useCallback((all: Ring[], now: Ring | null) => setRings({ all, now }), [])
   const eye = useRef<EyeRef['current']>(null)
-  const lookButton = useRef<HTMLButtonElement>(null)
+  // The button looking or tapping was opened from.
+  const lookButton = useRef<HTMLButtonElement | null>(null)
   const lookByKeys = useRef(false)
   const working = useRef(false)
   useEffect(() => { working.current = !!busy }, [busy])
@@ -287,7 +295,7 @@ export default function App() {
     setSizes(new Int8Array(r.measure.triangles))
     setSolid(new Uint8Array(r.measure.triangles))
     // Finer at rims' picks belong to the model they were picked on.
-    setGradedDraft(g => ({ ...withoutLook(g), minSize: 0, rims: null })); setRimDraft(null); setLooked(null); lookSides.current.clear(); setHoverLine(null); setAllLines(false)
+    setGradedDraft(g => ({ ...withoutLook(g), minSize: 0, rims: null })); setRimDraft(null); setLooked(null); setTapped(null); lookSides.current.clear(); setHoverLine(null); setAllLines(false)
     setSelection({ faces: new Uint8Array(r.measure.triangles), count: 0, area: 0 })
     setHistory({ undo: false, redo: false })
     setUnsaved(false)
@@ -296,7 +304,8 @@ export default function App() {
     // The cut starts through the middle of the new model.
     setSection({ on: false, at: frameOf(r.view).center[0], cut: null })
     // A new model starts at its own size, with long-triangle splitting off again (it is per model) and no old note.
-    setSettings(s => ({ ...s, size: startSize(r.measure.radius), splitLong: false, graded: s.graded ? { ...withoutLook(s.graded), minSize: Math.round(startSize(r.measure.radius) / 3 * 10) / 10, rims: null } : s.graded }))
+    // A rhythm was for the model it was tapped on, and so were its rows.
+    setSettings(s => ({ ...s, ...(s.beat ? { beat: null, aligned: false, stretch: null } : {}), size: startSize(r.measure.radius), splitLong: false, graded: s.graded ? { ...withoutLook(s.graded), minSize: Math.round(startSize(r.measure.radius) / 3 * 10) / 10, rims: null } : s.graded }))
     setSizeNote('')
     setFrameKey(k => k + 1)
     setProblem(r.report.problem ?? null)
@@ -341,8 +350,8 @@ export default function App() {
     try { const cut = await ask<Section>({ type: 'section', offset: at }); if (n === sectionAsk.current) setSection(s => ({ ...s, cut })) } catch { /* no model yet */ }
   }, [ask])
 
-  // by: a remesh made by looking, with its own settings, which the controls take once it is done.
-  const runRemesh = async (by?: { settings: Settings; spots: Spot[] }) => {
+  // by: a remesh made by looking or to a rhythm, with its own settings, which the controls take once it is done.
+  const runRemesh = async (by?: { settings: Settings; spots?: Spot[] }) => {
     if (!model || busy) return
     const id = by ? lookSides.current.size + 1 : undefined, sent = by?.settings ?? settings
     setBusy({ kind: 'remesh', pass: 0, passes: 10 })
@@ -351,11 +360,12 @@ export default function App() {
       const r = await ask<Remeshed>({ type: 'remesh', settings: withRule(sent, scaffold), look: id }, [], p => p.type === 'progress' && setBusy({ kind: 'remesh', pass: p.pass, passes: p.passes, retrying: p.retrying }))
       const made = onRemeshed(r)
       if (by) {
-        setSettings({ ...sent, splitLong: r.settings.splitLong }); setLooked(by.spots); setSizeBy('size'); setSizeNote('')
+        setSettings({ ...sent, splitLong: r.settings.splitLong }); if (by.spots) setLooked(by.spots); setTapped(sent.beat ?? null); setSizeBy('size'); setSizeNote('')
         setHistory({ undo: true, redo: false }); setMode('triangles')
         lookSides.current.set(id!, { before: { result, settings }, after: { result: made, settings: { ...sent, splitLong: r.settings.splitLong } } })
-        const from = r.settings.graded!.minSize, flagged = r.check.flagged
-        setStatus(`Remeshed by looking: ${fmt(r.measure.triangles)} triangles, aiming at ${mm(from)} where you looked longest and ${mm(r.settings.size)} where you didn’t look.${flagged ? ` ${fmt(flagged)} flagged: see Quality.` : ''} Undo takes it back.`)
+        const round = r.settings.beat ? roundOf(model.original) : null, planned = round && typeof round !== 'string' ? beatRows(round, r.settings, !!model.cadFaces) : null
+        const from = r.settings.graded?.minSize ?? 0, flagged = r.check.flagged
+        setStatus(r.settings.beat ? `Remeshed to your rhythm: ${fmt(r.measure.triangles)} triangles, in bands that follow it.${planned && planned.share < 1 ? ' The walls curve, so its differences are made smaller.' : ''}${planned && !bandsLaid(r.result, round as Profile, planned.rows) ? ' On these curved walls some bands sit elsewhere than they were drawn.' : ''}${flagged ? ` ${fmt(flagged)} flagged: see Quality.` : ''} Undo takes it back.` : `Remeshed by looking: ${fmt(r.measure.triangles)} triangles, aiming at ${mm(from)} where you looked longest and ${mm(r.settings.size)} where you didn’t look.${flagged ? ` ${fmt(flagged)} flagged: see Quality.` : ''} Undo takes it back.`)
         // A phone held sideways can't show all of the view: show the end with the message and Undo.
         if (window.matchMedia('(max-width: 899px)').matches) stage.current?.scrollIntoView({ block: window.innerHeight < 500 ? 'end' : 'center', behavior: 'instant' })
         return
@@ -380,14 +390,33 @@ export default function App() {
     return made
   }
 
-  const openLook = async () => {
+  // Tapping a rhythm: rows as Aligned rows lays them, at the stretch set there or else a small one. Its settings replace
+  // the ones set only once Done is pressed.
+  const openBeat = async (from: HTMLButtonElement) => {
     if (!model || busy) return
-    const byKeys = !!lookButton.current?.matches(':focus-visible')
+    const byKeys = from.matches(':focus-visible'), why = (s: string) => setStatus(`Tap a rhythm needs ${s}`)
+    if (keep.some(x => x)) { why('every face free to change: choose Stop keeping on the kept faces in the Edit tab first.'); return }
+    const prof = roundOf(model.original)
+    if (typeof prof === 'string') { why('a round model standing upright, without holes in its walls, such as a cup or vase.'); return }
+    const was = settings.graded?.looked, size = was?.length ? Math.min(sizeMax, Math.max(sizeMin, roundSize(evenBefore(model.original, was, settings.size)))) : settings.size
+    const s: Settings = { ...settings, size, graded: null, aligned: true, spiral: 0, beat: null, stretch: settings.aligned && settings.stretch ? settings.stretch : { axis: 'z', angle: 0, ratio: 1.5 } }
+    if (beatRows(prof, { ...withRule(s, scaffold), beat: [1, 1] }, !!model.cadFaces).rows.length < 3) { why('an upright wall between two edges or rims, at least four rows high. This model has none at this Triangle size.'); return }
+    try {
+      const m = await import('./look/BeatView')
+      if (working.current) { setStatus('The view is busy. Try again in a moment.'); return }
+      setExportMenu(false); setTool('orbit'); lookButton.current = from; lookByKeys.current = byKeys; setRings({ all: [], now: null })
+      setLook({ kind: 'beat', screen: m.default, keys: byKeys, prof, settings: withRule(s, scaffold) })
+    } catch { setStatus(`Couldn’t open it. ${NOT_LOADED}`) }
+  }
+  const openLook = async (from: HTMLButtonElement) => {
+    if (!model || busy) return
+    lookButton.current = from
+    const byKeys = from.matches(':focus-visible')
     try { const m = await import('./look/LookView')
       // The 3D view may still be starting.
       for (let i = 0; i < 100 && !eye.current; i++) await new Promise(r => setTimeout(r, 50))
       if (!eye.current || working.current) { setStatus('The view is busy. Try again in a moment.'); return }
-      setExportMenu(false); setTool('orbit'); lookByKeys.current = byKeys; setLook({ screen: m.default, keys: byKeys }) }
+      setExportMenu(false); setTool('orbit'); lookByKeys.current = byKeys; setLook({ kind: 'look', screen: m.default, keys: byKeys }) }
     catch { setStatus(`Couldn’t open it. ${NOT_LOADED}`) }
   }
   // The sizes of a remesh by looking that makes as many triangles as an even one.
@@ -411,7 +440,7 @@ export default function App() {
     // After an earlier look the size shown is its largest: the even size it came from is worked back.
     const was = settings.graded?.looked, even = was?.length ? evenBefore(model.original, was, settings.size) : settings.size
     const { size, minSize } = lookSizes(model.original, spots, even)
-    void runRemesh({ spots, settings: { ...settings, stretch: null, aligned: false, spiral: 0, size, graded: { ...gradedDraft, minSize, curves: false, rims: null, looked: spots } } })
+    void runRemesh({ spots, settings: { ...settings, stretch: null, aligned: false, spiral: 0, beat: null, size, graded: { ...gradedDraft, minSize, curves: false, rims: null, looked: spots } } })
   }
 
   // Stop ends only the engine's worker: the model, its edits and its undo history stay. If the mesh worker itself
@@ -456,7 +485,7 @@ export default function App() {
       // The controls show the settings of the recipe's last remesh, so the next Remesh repeats it.
       const last = [...r.edited.steps].reverse().find(x => x.type === 'remesh')
       // A recipe without Graded or Stretched (1.0, 1.1) remeshes evenly.
-      if (last?.type === 'remesh') { setSettings(s => ({ ...s, graded: null, stretch: null, aligned: false, spiral: 0, ...last.settings })); if (last.settings.stretch && !last.settings.graded) setAlignedDraft(!!last.settings.aligned); setLooked(last.settings.graded?.looked ?? null) }
+      if (last?.type === 'remesh') { setSettings(s => ({ ...s, graded: null, stretch: null, aligned: false, spiral: 0, beat: null, ...last.settings })); setTapped(last.settings.beat ?? null); if (last.settings.stretch && !last.settings.graded) setAlignedDraft(!!last.settings.aligned); setLooked(last.settings.graded?.looked ?? null) }
       // The Scaffold tab takes the recipe's settings (1.7), so Build scaffold makes the same scaffold.
       const sc = recipe.scaffold
       if (sc) { setScaffold(s => ({ ...sc, sizes: sc.sizes ?? s.sizes })); setSizesOwn(!!sc.sizes) }
@@ -500,10 +529,10 @@ export default function App() {
     setSelection({ faces: r.selection, count: r.selection.reduce((a, b) => a + b, 0), area: 0 })
     setHistory({ undo: r.canUndo, redo: r.canRedo })
     const side = r.look && crossLook(lookSides.current, r.look.id, r.look.side, { result, settings })
-    if (side) { setResult(r.resultKept ? side.result : null); setSettings(side.settings); if (!side.result) setCompare(false) }
+    if (side) { setResult(r.resultKept ? side.result : null); setSettings(side.settings); setTapped(side.settings.beat ?? null); if (!side.result) setCompare(false) }
     else if (!keepResult) { setResult(null); setCompare(false) }
     setUnsaved(true)
-    setStatus(side ? (r.look!.side === 'before' ? 'Undone: the remesh and its settings are as they were before you looked.' : side.result?.settings.graded?.looked && r.resultKept ? 'Redone: the remesh by looking is back.' : 'Redone.') : r.message)
+    setStatus(side ? (r.look!.side === 'before' ? 'Undone: the remesh and its settings are as they were before.' : beatIn(side.result?.settings) && r.resultKept ? 'Redone: the remesh to your rhythm is back.' : side.result?.settings.graded?.looked && r.resultKept ? 'Redone: the remesh by looking is back.' : 'Redone.') : r.message)
     if (section.on) void refreshSection(section.at)
   }
 
@@ -755,7 +784,9 @@ export default function App() {
   // Stretched: even on the model squeezed along the direction, so the estimate uses the squeezed area.
   const stretchArea = useMemo(() => (model && settings.stretch ? squeezedArea(model.original, settings.stretch) : 0), [model, settings.stretch])
   const areaFor = stretchOf(settings) && model && model.measure.area > 0 ? freeArea * stretchArea / model.measure.area : freeArea
-  const estimate = model ? estimateTriangles(areaFor, lineLength, settings.size, settings.keepSharp) + keptTriangles : 0
+  // Rows in a rhythm are taller than even by its mean, so there are fewer.
+  const rhythm = beatIn(settings), taller = rhythm ? rhythm.reduce((a, b) => a + b, 0) / rhythm.length : 1
+  const estimate = model ? estimateTriangles(areaFor / taller, lineLength, settings.size, settings.keepSharp) + keptTriangles : 0
   // Graded: between all at the largest size and all at the smallest; where it lands depends on how the surface bends.
   const gradedMost = model && settings.graded ? estimateTriangles(areaFor, lineLength, settings.graded.minSize, settings.keepSharp) + keptTriangles : 0
   // Finer at rims (1.8): the model's rims and lines of sharp edges, the ones picked (null where a pick's line is gone)
@@ -788,6 +819,14 @@ export default function App() {
     for (const l of ls) if (l) for (const v of l.segments) out.push(P[3 * v], P[3 * v + 1], P[3 * v + 2])
     return Float32Array.from(out)
   }, [model])
+  // The rows drawn while a rhythm is tapped, and the one playing, as circles.
+  const circles = useCallback((list: Ring[]) => {
+    if (Look?.kind !== 'beat' || !list.length) return null
+    const { cx, cy } = Look.prof, n = 96, out: number[] = []
+    for (const { r, z } of list) for (let i = 0; i < n; i++) for (const t of [i, i + 1]) out.push(cx + r * Math.cos((2 * Math.PI * t) / n), cy + r * Math.sin((2 * Math.PI * t) / n), z)
+    return Float32Array.from(out)
+  }, [Look])
+  const ringLines = useMemo(() => circles(rings.all), [circles, rings.all]), ringNow = useMemo(() => (rings.now ? circles([rings.now]) : null), [circles, rings.now])
   const pickedOn = picked.filter(Boolean).length, pickedGone = picked.length - pickedOn
   const rimsGone = !!rimGrading && rimGrading.picks.length > 0 && pickedOn === 0
   const pickedLines = useMemo(() => (tab === 'remesh' && rimGrading ? segmentsOf(picked) : null), [tab, rimGrading, picked, segmentsOf])
@@ -833,7 +872,9 @@ export default function App() {
   const setStretch = (t: Partial<Stretch>) => {
     if (!settings.stretch) return
     const next = { ...settings.stretch, ...t }
-    setStretchDraft(next); setSettings(s => ({ ...s, stretch: next, aligned: !s.graded && alignedDraft && alongZ(next) }))
+    // Rows from a rhythm are on without the switch having been used.
+    const rows = alignedDraft || !!settings.aligned
+    setAlignedDraft(rows); setStretchDraft(next); setSettings(s => ({ ...s, stretch: next, aligned: !s.graded && rows && alongZ(next) }))
   }
   const setAligned = (on: boolean) => { setAlignedDraft(on); setSettings(s => ({ ...s, aligned: on && !s.graded && !!s.stretch && alongZ(s.stretch) })) }
   const stretchWallNote = model?.wall && settings.stretch && model.wall.thickness / settings.stretch.ratio < settings.size
@@ -847,15 +888,15 @@ export default function App() {
     // A size takes a decimal comma (4,5 mm); a count takes commas between thousands (30,000).
     const value = Number(sizeBy === 'size' ? fieldText.trim().replace(',', '.') : fieldText.replace(/[,\s]/g, ''))
     if (!model || busy || !(value > 0) || !Number.isFinite(value)) { setFieldText(fieldShown); return }
-    const wanted = sizeBy === 'size' ? value : sizeForTriangles(areaFor, lineLength, Math.max(1, value - keptTriangles), settings.keepSharp)
+    const wanted = sizeBy === 'size' ? value : sizeForTriangles(areaFor / taller, lineLength, Math.max(1, value - keptTriangles), settings.keepSharp)
     if (!Number.isFinite(wanted)) { setFieldText(fieldShown); return }
     const size = Math.min(sizeMax, Math.max(sizeMin, roundSize(wanted)))
     setSettings(s => ({ ...s, size }))
     const clipped = Math.abs(size - wanted) > 0.05
     setSizeNote(!clipped ? '' : sizeBy === 'size'
       ? `${fmt(value, value < 1 ? 2 : 1)} mm is outside this model’s range, so it is ${mm(size)}.`
-      : `${fmt(value)} triangles needs about ${mm(wanted)}; the ${wanted < size ? 'smallest' : 'largest'} size here is ${mm(size)}, about ${fmt(roundTo3(estimateTriangles(areaFor, lineLength, size, settings.keepSharp) + keptTriangles))} triangles.`)
-    setFieldText(sizeBy === 'size' ? size.toFixed(size < 1 ? 2 : 1) : fmt(roundTo3(estimateTriangles(areaFor, lineLength, size, settings.keepSharp) + keptTriangles)))
+      : `${fmt(value)} triangles needs about ${mm(wanted)}; the ${wanted < size ? 'smallest' : 'largest'} size here is ${mm(size)}, about ${fmt(roundTo3(estimateTriangles(areaFor / taller, lineLength, size, settings.keepSharp) + keptTriangles))} triangles.`)
+    setFieldText(sizeBy === 'size' ? size.toFixed(size < 1 ? 2 : 1) : fmt(roundTo3(estimateTriangles(areaFor / taller, lineLength, size, settings.keepSharp) + keptTriangles)))
     // A Graded remesh's smallest size stays under its largest.
     if (settings.graded && settings.graded.minSize > size) setGraded({ minSize: size })
   }
@@ -883,7 +924,7 @@ export default function App() {
   }}>
     <TooltipLayer />
     <div className="stage" ref={stage}>
-      <Viewport view={shown} frame={frame} mode={Look ? 'shaded' : editing && mode === 'quality' ? 'triangles' : mode} eye={eye} frameKey={frameKey} orbit={!editing || tool === 'orbit'} marks={Look ? null : marks} clipX={Look ? null : clipX} cells={cellsShown} picked={Look ? null : pickedLines} hovered={hoverLines} flagged={pipesShown && !scaffoldStale ? flagged : null} onPick={onPick} onHover={mode === 'gap' || mode === 'climb' ? setHoverFace : undefined} climb={climbView} pipes={pipesShown && !Look ? scaffoldBuilt!.parts : null} pipesStale={scaffoldStale}
+      <Viewport view={shown} frame={frame} mode={Look ? 'shaded' : editing && mode === 'quality' ? 'triangles' : mode} eye={eye} frameKey={frameKey} orbit={!editing || tool === 'orbit'} marks={Look ? null : marks} clipX={Look ? null : clipX} cells={cellsShown} picked={Look ? ringLines : pickedLines} thinPicked={!!Look} hovered={Look ? ringNow : hoverLines} flagged={pipesShown && !scaffoldStale ? flagged : null} onPick={onPick} onHover={mode === 'gap' || mode === 'climb' ? setHoverFace : undefined} climb={climbView} pipes={pipesShown && !Look ? scaffoldBuilt!.parts : null} pipesStale={scaffoldStale}
         arrow={Look ? null : tab === 'remesh' && settings.stretch ? stretchDirection(settings.stretch) : tab === 'scaffold' && ownCells && scaffold.own.stretch ? stretchDirection(scaffold.own.stretch) : null} />
       {compare && result && !showingModel && !Look && model && frame && <>
         <CompareLayer view={model.view} frame={frame} mode={mode} split={split} clipX={clipX} />
@@ -1097,7 +1138,11 @@ export default function App() {
               <input type="checkbox" checked={!!settings.aligned} aria-disabled={!alongZ(settings.stretch)} disabled={!!busy}
                 onChange={e => { if (alongZ(settings.stretch!)) setAligned(e.target.checked) }} />
             </label>}
-            {settings.aligned && !settings.graded && <label data-tip={`Leans the cells this far from upright, the same everywhere, so they stack in lines that wind round the model like a thread: rising to the right on the side facing you (counterclockwise seen from above), or, below 0, to the left. The rows stay level, and where the model narrows the lines wind faster. A leaning cell’s upper walls are one steeper, one flatter, so it needs more stretch to climb at the Least angle: at ${scaffold.leastAngle}° on an upright wall, ${fmt(spiralStretchShown(scaffold.leastAngle, 0), 2)}× upright, ${fmt(spiralStretchShown(scaffold.leastAngle, 15), 2)}× at 15°, ${fmt(spiralStretchShown(scaffold.leastAngle, 25), 2)}× at 25°.${rowRuleOf(scaffold) ? ' Self-supporting’s rule makes the rows that much taller.' : ''} 0 lays level rows, as before.`}>
+            {settings.aligned && !settings.graded && tapped && <label className="switch-row" data-tip="Bands of two rows, taller for the longer waits you tapped, up to twice the shortest, repeating up each wall; the shortest rows are about as tall as without it. From Tap a rhythm, at the bottom of this tab. Spiral is off with it.">
+              <span>Rows in your rhythm</span>
+              <input type="checkbox" checked={!!settings.beat} disabled={!model || !!busy} onChange={e => { const on = e.target.checked; setSettings(s => ({ ...s, beat: on ? tapped : null, spiral: on ? 0 : s.spiral })) }} />
+            </label>}
+            {settings.aligned && !settings.graded && !settings.beat && <label data-tip={`Leans the cells this far from upright, the same everywhere, so they stack in lines that wind round the model like a thread: rising to the right on the side facing you (counterclockwise seen from above), or, below 0, to the left. The rows stay level, and where the model narrows the lines wind faster. A leaning cell’s upper walls are one steeper, one flatter, so it needs more stretch to climb at the Least angle: at ${scaffold.leastAngle}° on an upright wall, ${fmt(spiralStretchShown(scaffold.leastAngle, 0), 2)}× upright, ${fmt(spiralStretchShown(scaffold.leastAngle, 15), 2)}× at 15°, ${fmt(spiralStretchShown(scaffold.leastAngle, 25), 2)}× at 25°.${rowRuleOf(scaffold) ? ' Self-supporting’s rule makes the rows that much taller.' : ''} 0 lays level rows, as before.`}>
               <span>Spiral<b>{spiralText(settings.spiral ?? 0)}</b></span>
               <input type="range" min={SPIRAL_RANGE[0]} max={SPIRAL_RANGE[1]} step={1} value={settings.spiral ?? 0} disabled={!model || !!busy} aria-valuetext={spiralText(settings.spiral ?? 0)}
                 style={{ ['--fill' as string]: `${(((settings.spiral ?? 0) - SPIRAL_RANGE[0]) / (SPIRAL_RANGE[1] - SPIRAL_RANGE[0])) * 100}%` }} onChange={e => setSettings(s => ({ ...s, spiral: +e.target.value }))} />
@@ -1156,9 +1201,11 @@ export default function App() {
           {flaggedCount > 0 && <button type="button" className="wide" aria-disabled={!!busy} data-tip="Select the model’s faces under and around the flagged triangles, to keep them as they are." onClick={() => void select('flagged')}>Select flagged</button>}
         </section>
         <section>
-          <h2>Experiment</h2>
+          <h2>Experiments</h2>
           <p className="hint">Look at the model for a while. The remesh then puts its smallest triangles where you looked longest, and makes about as many as an even remesh at this size.</p>
-          <button type="button" className="wide" ref={lookButton} aria-disabled={!model || !!busy} data-tip={model ? 'A ring marks where the app takes you to be looking. When you are done it remeshes, Graded. Undo takes it back.' : 'Open a model first.'} onClick={() => void openLook()}>Finer where you look</button>
+          <button type="button" className="wide" aria-disabled={!model || !!busy} data-tip={model ? 'A ring marks where the app takes you to be looking. When you are done it remeshes, Graded. Undo takes it back.' : 'Open a model first.'} onClick={e => void openLook(e.currentTarget)}>Finer where you look</button>
+          <p className="hint">On a round model, tap a rhythm. Long waits make tall bands of triangles and of a scaffold’s cells, short waits short ones.</p>
+          <button type="button" className="wide" aria-disabled={!model || !!busy} data-tip={model ? 'Tap with Space or your finger. The bands show on the model and are played back to you. Done remeshes, in Aligned rows; Undo takes it back.' : 'Open a model first.'} onClick={e => void openBeat(e.currentTarget)}>Tap a rhythm</button>
         </section>
       </TabPanel>
       <TabPanel idBase="steps" id="scaffold" value={tab}>
@@ -1196,7 +1243,8 @@ export default function App() {
     </aside>
 
     <section className="center" aria-label="3D view">
-      {Look && model && frame ? <Look.screen eye={eye} mesh={model.original} frame={frame} keys={Look.keys} onDone={doneLooking} onCancel={() => setLook(null)} /> : <>
+      {Look?.kind === 'beat' && model ? <Look.screen eye={eye} prof={Look.prof} settings={Look.settings} cad={!!model.cadFaces} onRings={onRings} onDone={beat => { const s = Look.settings; setLook(null); void runRemesh({ settings: { ...s, beat } }) }} onCancel={() => setLook(null)} />
+      : Look?.kind === 'look' && model && frame ? <Look.screen eye={eye} mesh={model.original} frame={frame} keys={Look.keys} onDone={doneLooking} onCancel={() => setLook(null)} /> : <>
       <div className="viewport-bars"><div className="viewport-bar-row">
         <div className="floating-bar glass" role="group" aria-label="View">
           {(['shaded', 'triangles', 'quality', 'cells', 'gap', 'climb'] as ViewMode[]).map(m => <button key={m} type="button" aria-pressed={mode === m && !pipesShown} aria-disabled={pipesShown} data-key="V"
@@ -1253,7 +1301,7 @@ export default function App() {
               </span>
             </div>}
             {result && !busy && tab !== 'scaffold' && <div className="next-step" role="group" aria-label="Next step">
-              {result.settings.graded?.looked && history.undo && <button type="button" data-key="⌘Z" data-tip="Take the last change back." onClick={() => void edit('undo')}>Undo</button>}
+              {(result.settings.graded?.looked || beatIn(result.settings)) && history.undo && <button type="button" data-key="⌘Z" data-tip="Take the last change back." onClick={() => void edit('undo')}>Undo</button>}
               {flaggedCount > 0 && <button type="button" data-tip="Select the model’s faces under and around the flagged triangles, to keep them as they are." onClick={() => void select('flagged')}>Select {fmt(flaggedCount)} flagged</button>}
               <span className="menu-anchor" ref={menuRef} onBlur={e => { if (!menuRef.current?.contains(e.relatedTarget as Node)) setExportMenu(false) }}>
                 <button type="button" ref={exportButton} aria-haspopup="menu" aria-expanded={exportMenu} data-tip={showingModel ? 'Save the remesh as STL or OBJ, or, while Original is on, the cells of the model as OBJ.' : 'Save the remesh as STL or OBJ, or its cells as OBJ.'} onClick={() => setExportMenu(o => !o)}>Export ▾</button>
@@ -1405,6 +1453,8 @@ function withRule(s: RemeshSettings, sc: Parameters<typeof rowRuleOf>[0]): Remes
   if (rule) out.rule = rule
   // A spiral only lays Aligned rows; with none, or 0, the remesh and its recipe are as 1.10 made them.
   if (!s.aligned || !s.spiral) delete out.spiral
+  // So for a rhythm (1.16).
+  if (!beatIn(s)) delete out.beat
   // Twist only where it applies (1.14); otherwise the remesh and its recipe are as 1.13 made them.
   if (out.stretch && 'twist' in out.stretch && !twistOf(s)) { const st = { ...out.stretch }; delete st.twist; out.stretch = st }
   return out
@@ -1433,12 +1483,12 @@ const alongZ = (st: Stretch) => st.axis === 'z' && ((st.angle % 180) + 180) % 18
 
 function remeshLine(r: Remeshed) {
   const flagged = r.check.flagged
-  return `${r.retried ? 'It ran away on long CAD triangles, so they were split first and it ran again; Split long triangles first is now on for this model. ' : ''}Remeshed in ${fmt(r.ms / 1000, 1)} s: ${fmt(r.measure.triangles)} triangles${r.settings.aligned ? ` in level rows round Z${r.settings.spiral ? `, cells leaning ${spiralText(r.settings.spiral)}` : ''}` : ''}${twistOf(r.settings) ? `, twisted so cells lean ${spiralText(twistOf(r.settings))} on the widest wall (a look)` : ''}, edges ${fmt(r.measure.edgeMin, 1)}–${mm(r.measure.edgeMax)}, ${pct(r.measure.thinShare)} thin${shapeOf(r.settings) === 'stretched' ? `, judged before ${twistOf(r.settings) ? 'twisting and ' : ''}stretching (stretched triangles are long by design)` : ''}.${gradedNote(r)}`
+  return `${r.retried ? 'It ran away on long CAD triangles, so they were split first and it ran again; Split long triangles first is now on for this model. ' : ''}Remeshed in ${fmt(r.ms / 1000, 1)} s: ${fmt(r.measure.triangles)} triangles${r.settings.aligned ? ` in level rows round Z${beatIn(r.settings) ? ' to your rhythm' : ''}${r.settings.spiral ? `, cells leaning ${spiralText(r.settings.spiral)}` : ''}` : ''}${twistOf(r.settings) ? `, twisted so cells lean ${spiralText(twistOf(r.settings))} on the widest wall (a look)` : ''}, edges ${fmt(r.measure.edgeMin, 1)}–${mm(r.measure.edgeMax)}, ${pct(r.measure.thinShare)} thin${shapeOf(r.settings) === 'stretched' ? `, judged before ${twistOf(r.settings) ? 'twisting and ' : ''}stretching (stretched triangles are long by design)` : ''}.${gradedNote(r)}`
     + (flagged ? ` ${fmt(flagged)} flagged${r.check.crossings ? `, ${fmt(r.check.crossings)} of them crossing each other` : ''}: see Quality.` : ` ${keptLine(r.measure, r.settings.keepSharp)}`)
 }
 
 // Messages that say something failed, shown as errors in the status line.
-const isError = (s: string) => /^(Couldn’t|The remesh didn’t|The recipe didn’t|The browser blocked|The Growth Studio tab didn’t)|^\d+ of \d+ steps? ran\. Step \d+/.test(s)
+const isError = (s: string) => /^(Couldn’t|The remesh didn’t|The recipe didn’t|The browser blocked|Tap a rhythm needs|The Growth Studio tab didn’t)|^\d+ of \d+ steps? ran\. Step \d+/.test(s)
 
 // Sharp loops are named only when they were kept: with Sharp edges off, the ones counted are the remesh's own bends.
 function keptLine(m: Measure, sharp: boolean) {

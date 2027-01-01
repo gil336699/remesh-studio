@@ -4,6 +4,7 @@
 // those only a little, where points meet fixed lines.
 import createRemeshEngine, { type RemeshModule } from '../engine/remesh.mjs'
 import { alignedRemesh, type RowRule } from './aligned'
+import { beatIn } from './beat'
 import { rimLoops } from './clean'
 import { kinkPoints, scaleAlong, sharpEdgePairs, type Stretch, stretchDirection } from './stretch'
 import { edgeUse } from './meshCheck'
@@ -34,7 +35,9 @@ export type Graded = { minSize: number; error: number; factor?: Float64Array | n
 // printable rule the rows follow (the Scaffold tab's Least angle and Longest bridge); absent, rows as 1.9 laid them.
 // spiral (1.11): with Aligned rows, the cells' lean from upright, degrees, so they stack in lines winding round the
 // wall (positive rising counterclockwise seen from above); absent or 0, rows as 1.10 laid them.
-export type RemeshSettings = { graded?: Graded | null; stretch?: Stretch | null; size: number; sharpAngle: number; keepSharp: boolean; keepRims: boolean; cadBorders?: boolean; splitLong?: boolean; guard?: boolean; maxPoints?: number; slideRims?: boolean; aligned?: boolean; rule?: RowRule | null; spiral?: number }
+// beat (1.16): with Aligned rows and no spiral, a tapped rhythm: how tall the bands of a wall are, in turn, in units
+// of the shortest (mesh/beat.ts); absent, rows as 1.15 laid them.
+export type RemeshSettings = { graded?: Graded | null; stretch?: Stretch | null; size: number; sharpAngle: number; keepSharp: boolean; keepRims: boolean; cadBorders?: boolean; splitLong?: boolean; guard?: boolean; maxPoints?: number; slideRims?: boolean; aligned?: boolean; rule?: RowRule | null; spiral?: number; beat?: number[] | null }
 // features: the result's sharp edges as the engine kept them, pairs of points. twist: Twist's map (1.14), if twisted.
 export type RemeshResult = { mesh: Mesh; sources: Int32Array; sharpEdges: number; borderEdges: number; ms: number; features: Uint32Array; twist?: TwistMap }
 
@@ -115,7 +118,7 @@ export function shapeNote(s: RemeshSettings | null): string | null {
     const g = s.graded, rims = g.rims?.picks.length ? `finer at ${g.rims.picks.length} ${g.rims.picks.length === 1 ? 'edge' : 'edges'} over ${mm(g.rims.reach)}` : ''
     return [`graded from ${mm(g.minSize)} to ${mm(s.size)}${st ? ' across' : ''}`, g.curves === false ? '' : `following curves within ${mm(g.error)}`, rims, g.looked?.length ? 'smallest where it was looked at longest' : '', stretched].filter(Boolean).join(', ')
   }
-  const rows = s?.aligned ? ` in level rows round Z${s.spiral ? `, cells leaning ${Math.abs(s.spiral)} degrees ${s.spiral > 0 ? 'right' : 'left'}` : ''}` : ''
+  const rows = s?.aligned ? ` in level rows round Z${s.spiral ? `, cells leaning ${Math.abs(s.spiral)} degrees ${s.spiral > 0 ? 'right' : 'left'}` : ''}${beatIn(s) ? ', in bands as tall as a tapped rhythm’s waits' : ''}` : ''
   if (s && st) return `${stretched}, ${mm(s.size)} across${rows}`
   return rows ? `even${rows}` : null
 }

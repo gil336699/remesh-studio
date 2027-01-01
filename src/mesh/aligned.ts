@@ -28,6 +28,7 @@ import { rimLoops } from './clean'
 import { closestOnTriangle, FaceGrid, faceNormal, farLimit } from './quality'
 import { sharpEdgePairs } from './stretch'
 import type { RemeshResult, RemeshSettings } from './remesh'
+import { beatHeights, softer } from './beat'
 import type { Mesh } from './types'
 
 type V3 = [number, number, number]
@@ -179,8 +180,9 @@ export const roundTolerance = (radius: number) => Math.max(0.3, 0.006 * radius)
 // to a pole, how many rows from it. aim (1.10, the printable rule): the share of the aim its points are spaced at, where
 // taller rows alone fall short.
 // match (1.10): the corner row whose count this row takes, so the two stagger by exactly half a spacing (rowsOf).
+// beat (1.16): which wall laid to a rhythm this row is on, from 1; band: it is where a band of two begins or ends.
 // lat (1.11, spiral rows): the lattice of the rows from this one to the next, its spacing and shift (spiralLattice).
-type Row = { r: number; z: number; u: number; kind: 'pole' | 'rim' | 'edge' | 'bend' | 'plain'; fromPole?: number; aim?: number; match?: Row; lat?: SpiralLattice }
+type Row = { r: number; z: number; u: number; kind: 'pole' | 'rim' | 'edge' | 'bend' | 'plain'; fromPole?: number; aim?: number; match?: Row; lat?: SpiralLattice; beat?: number; band?: boolean }
 type Break = 'edge' | 'bend' | null
 
 // A corner of the profile turning more than this, degrees, gets a ring of its own, as a sharp edge does but not kept
@@ -389,7 +391,7 @@ const AIM_STEP = COUNT_RULE.low
 // measured along the profile squeezed by k. Each row's u: how many rows from the line's start; q: each segment's height
 // factor as used. lean (1.11): the spiral's lean, degrees; rows are then as tall as its lattice (spiralLattice) and
 // each row carries it. Exported for its tests.
-export function rowsOf(l: ProfileLine, k: number, h: number, cap: Float64Array, breakAt: (i: number) => Break, poleR: number, rule: RowRule | null, lean = 0) {
+export function rowsOf(l: ProfileLine, k: number, h: number, cap: Float64Array, breakAt: (i: number) => Break, poleR: number, rule: RowRule | null, lean = 0, beat: number[] | null = null) {
   const n = l.r.length, segs = l.closed ? n : n - 1
   // Arc length along the squeezed profile, at each point (and back to the start, for a loop), and U, the count of rows
   // that fit up to it.
@@ -440,19 +442,53 @@ export function rowsOf(l: ProfileLine, k: number, h: number, cap: Float64Array, 
   breaks.sort((x, y) => x - y)
   const kindAt = (i: number): Row['kind'] => !l.closed && (i === 0 || i === n - 1) ? (l.r[i] <= poleR ? 'pole' : 'rim') : kinds[i] ?? 'edge'
   const rows: Row[] = []
+  // A rhythm (1.16, beat.ts): each upright stretch of wall, up the outside or down the inside, has bands as tall as its
+  // waits, in turn, from its bottom; what is flatter between them (a floor, a rounded rim or foot) keeps even rows. The
+  // rows from u0 to u1, each as how far along it starts, and, on a wall, which wall and whether a band begins there.
+  let wallsLaid = 0
+  const beaten = (u0: number, u1: number): { u: number; beat?: number; band?: boolean }[] | null => {
+    if (!beat) return null
+    // Runs of segments going one way: 1 up, −1 down, 0 flatter than 45°.
+    const runs: { to: number; way: number }[] = [], cuts = [...U.slice(0, segs), ...(l.closed ? U.map(u => u + total) : [total])]
+    const join = () => { for (let i = 1; i < runs.length;) if (runs[i].way === runs[i - 1].way) { runs[i - 1].to = runs[i].to; runs.splice(i, 1) } else i++ }
+    for (let c = 0; c + 1 < cuts.length; c++) {
+      const from = Math.max(u0, cuts[c]), to = Math.min(u1, cuts[c + 1]), i = c % segs, dr = l.r[(i + 1) % n] - l.r[i], dz = l.z[(i + 1) % n] - l.z[i]
+      if (to - from > 1e-9) runs.push({ to, way: Math.abs(dz) > Math.abs(dr) ? Math.sign(dz) : 0 })
+    }
+    join()
+    // A wall needs room for two bands, and a flat between walls for a row; shorter ones go with what is beside them.
+    const long = (i: number) => runs[i].to - (i ? runs[i - 1].to : u0)
+    for (let i = 0; i < runs.length; i++) if (runs[i].way && long(i) < 4) runs[i].way = 0
+    join()
+    for (let i = 0; i < runs.length; i++) if (!runs[i].way && long(i) < 1.5 && runs.length > 1) runs[i].way = i ? runs[i - 1].way : runs[1].way
+    join()
+    if (!runs.some(r => r.way)) return null
+    const out: { u: number; beat?: number; band?: boolean }[] = []
+    let at = u0
+    for (const { to, way } of runs) {
+      const len = to - at, m = Math.max(1, rule ? Math.floor(len + 1e-9) : Math.round(len))
+      const heights = way ? beatHeights(beat, len, !!rule) : new Array<number>(m).fill(len / m), id = way ? ++wallsLaid : undefined
+      if (way < 0) heights.reverse()
+      let u = at
+      heights.forEach((h, i) => { out.push({ u, ...(id ? { beat: id, band: (way > 0 ? i : heights.length - i) % 2 === 0 } : {}) }); u += h })
+      at = to
+    }
+    return out
+  }
   // pole: the span starts (1) or ends (−1) at a pole, or both (2). least: the fewest rows it may have.
   const span = (u0: number, u1: number, first: Row['kind'] | null, pole = 0, least = 1) => {
     // Under the printable rule, never more rows than fit at full height: rounding up would make them shorter than the
     // rule asks (a short span next to a rim lost up to 15 %).
-    const m = Math.max(least, rule ? Math.floor(u1 - u0 + 1e-9) : Math.round(u1 - u0))
+    const even = Math.max(least, rule ? Math.floor(u1 - u0 + 1e-9) : Math.round(u1 - u0)), laid = beaten(u0, u1), tall = laid && laid.length >= least ? laid : null
+    const m = tall ? tall.length : even
     for (let j = 0; j < m; j++) {
-      const u = u0 + (j * (u1 - u0)) / m, [r, z, seg] = at(u)
+      const u = tall ? tall[j].u : u0 + (j * (u1 - u0)) / m, next = tall ? tall[j + 1]?.u ?? u1 : u + (u1 - u0) / m, [r, z, seg] = at(u), on = tall?.[j]
       const fromPole = pole === 2 ? Math.min(j, m - j) : pole > 0 ? j : m - j
       // The rows above and below this one are as far apart as it, so its points take the closer spacing of the two
       // segments it sits between (the next row's too, so a ring isn't left wide under a narrow one).
       const kind = j === 0 && first ? first : 'plain'
-      const aim = kind === 'pole' ? 1 : Math.min(aimAt(seg), aimAt(at(u + (u1 - u0) / m)[2]))
-      rows.push({ r, z, u, kind, ...(pole && j > 0 ? { fromPole } : {}), ...(aim < 1 ? { aim } : {}) })
+      const aim = kind === 'pole' ? 1 : Math.min(aimAt(seg), aimAt(at(next)[2]))
+      rows.push({ r, z, u, kind, ...(pole && j > 0 && !on?.beat ? { fromPole } : {}), ...(aim < 1 ? { aim } : {}), ...(on?.beat ? { beat: on.beat, band: on.band } : {}) })
     }
   }
   if (!l.closed) {
@@ -560,6 +596,96 @@ export function roundProfile(mesh: Mesh): Profile | string {
   return prof
 }
 
+// Where a profile line has a row of its own: an edge where it turns more than the sharp-edge angle (the turn is the angle
+// between the faces there), or, with CAD face borders on, where it passes from one CAD face to another; a bend where it
+// turns more than BEND.
+function breaksOf(line: ProfileLine, s: Pick<RemeshSettings, 'sharpAngle' | 'keepSharp'>, cadOn: boolean) {
+  const n = line.r.length, cosSharp = Math.cos((s.sharpAngle * Math.PI) / 180)
+  return (i: number): Break => {
+    if (!line.closed && (i === 0 || i === n - 1)) return null
+    const p = (i + n - 1) % n, q = (i + 1) % n
+    const u = [line.r[i] - line.r[p], line.z[i] - line.z[p]], w = [line.r[q] - line.r[i], line.z[q] - line.z[i]]
+    const lu = Math.hypot(u[0], u[1]), lw = Math.hypot(w[0], w[1])
+    const turn = lu > 0 && lw > 0 ? (u[0] * w[0] + u[1] * w[1]) / (lu * lw) : 1
+    if (s.keepSharp && turn < cosSharp) return 'edge'
+    const before = line.cad[(i + line.cad.length - 1) % line.cad.length], after = line.cad[i % line.cad.length]
+    if (cadOn && before >= 0 && after >= 0 && before !== after) return 'edge'
+    return turn < COS_BEND ? 'bend' : null
+  }
+}
+
+// How much of a rhythm (1.16) the walls take: tall rows cut across a curved wall, so its differences are made smaller, for
+// every line alike, until no row's triangles sit farther off than taller rows may (TALL_FAR), or than even rows do.
+const SOFTER = [1, 0.85, 0.7, 0.55, 0.4, 0.25]
+type BeatPlan = { lines: { line: ProfileLine; cap: Float64Array; rows: Row[] }[]; beat: number[]; share: number }
+// A rhythm's rows on every line of the profile, from the profile alone, so that the page can draw and play them before
+// the remesh: the remesh starts from these caps and this share, and keeps them unless its triangles still sit too far off.
+function planBeat(prof: Profile, s: RemeshSettings, cadOn: boolean): BeatPlan {
+  const k = s.stretch && s.stretch.ratio > 1 ? s.stretch.ratio : 1, a = s.size * ALIGNED_SHARE, rule = s.rule ?? null, far = TALL_FAR * farLimit(s.size), poleR = poleOf(prof)
+  const even = softer(s.beat!, 0)
+  const all = prof.lines.map(whole => {
+    const line = finer(whole, a), n = line.r.length, segs = line.closed ? n : n - 1, breakAt = breaksOf(line, s, cadOn)
+    const lay = (cap: Float64Array, beat: number[]) => rowsOf(line, k, (a * Math.sqrt(3)) / 2, cap, breakAt, poleR, rule, 0, beat)
+    // Each row's farthest: what it cuts off the profile between its two rings, and what its points cut off the ring.
+    const off = (rows: Row[]) => rows.map((p, j) => {
+      const q = rows[j + 1]
+      if (!p.beat || !q) return 0
+      let most = 0
+      for (const t of [1 / 3, 2 / 3]) {
+        const r = p.r + t * (q.r - p.r), z = p.z + t * (q.z - p.z)
+        let best = Infinity
+        for (let i = 0; i < segs; i++) best = Math.min(best, segDist(r, z, line.r[i], line.z[i], line.r[(i + 1) % n], line.z[(i + 1) % n]))
+        most = Math.max(most, best + (a * a) / (12 * Math.max(a, r)))
+      }
+      return most
+    })
+    // Where even rows already cut too much off a curve, rows are made less tall there first, as the remesh does.
+    const cap = new Float64Array(segs).fill(rule ? MOST_RULE : MOST_TALLER)
+    let least = 0
+    for (let pass = 0; pass < 12; pass++) {
+      const laid = lay(cap, even), gaps = off(laid.rows)
+      least = Math.max(0, ...gaps)
+      let lowered = false
+      for (let i = 0; i < segs; i++) if (laid.q[i] > 1 && gaps.some((g, j) => g > far && laid.rows[j].u < laid.U[i + 1] && laid.rows[j + 1].u > laid.U[i])) { cap[i] = Math.max(1, 0.85 * laid.q[i]); lowered = true }
+      if (!lowered) break
+    }
+    return { line, cap, lay, worst: (beat: number[]) => Math.max(0, ...off(lay(cap, beat).rows)), most: Math.max(far, least) }
+  })
+  const share = SOFTER.find(x => { const b = softer(s.beat!, x); return all.every(l => l.worst(b) <= l.most + 1e-9) }) ?? 0, beat = softer(s.beat!, share)
+  return { lines: all.map(({ line, cap, lay }) => ({ line, cap, rows: lay(cap, beat).rows })), beat, share }
+}
+
+// Where a wall's band begins or ends: mm, how far along, in even rows, and which wall (a cup has two, inside and outside).
+export type BeatRow = { r: number; z: number; u: number; wall: number }
+/** Where the bands of a remesh to a rhythm begin and end, wall by wall, each from its bottom up: what its screen draws
+ * and plays while the rhythm is tapped; and the share of the rhythm's differences a curved wall lets it keep. */
+export function beatRows(prof: Profile, s: RemeshSettings, cad: boolean): { rows: BeatRow[]; share: number } {
+  if (!s.beat?.length) return { rows: [], share: 1 }
+  const plan = planBeat(prof, s, cad && s.cadBorders === true), walls: BeatRow[][] = []
+  for (const { rows } of plan.lines) {
+    let wall: BeatRow[] | null = null, id = 0
+    const add = (row: Row) => wall!.push({ r: row.r, z: row.z, u: row.u, wall: walls.length })
+    rows.forEach((row, j) => {
+      if (!row.beat) return
+      if (row.beat !== id) { wall = []; id = row.beat }
+      if (row.band) add(row)
+      // The row a wall ends at: an edge, a rim, or where it turns flat.
+      const next = rows[j + 1]
+      if (next?.beat === id) return
+      if (next) add(next)
+      if (wall!.length > 1) walls.push(wall![0].z <= wall![wall!.length - 1].z ? wall! : wall!.reverse())
+    })
+  }
+  return { rows: walls.flat(), share: plan.share }
+}
+
+/** Whether a remesh to a rhythm has a ring at every band drawn: on some curved walls its rows had to be laid otherwise. */
+export function bandsLaid(m: Mesh, prof: Profile, rows: BeatRow[]): boolean {
+  const P = m.positions, left = new Map(rows.map(q => [q, 0]))
+  for (let i = 0; i < P.length; i += 3) for (const q of rows) if (Math.abs(P[i + 2] - q.z) < 0.25 && Math.abs(Math.hypot(P[i] - prof.cx, P[i + 1] - prof.cy) - q.r) < 0.6) left.set(q, left.get(q)! + 1)
+  return [...left.values()].every(n => n >= 5)
+}
+
 /** The remesh in level rows. Even, or stretched along Z only; nothing kept as it is. */
 export function alignedRemesh(mesh: Mesh, s: RemeshSettings, keep: Uint8Array | null = null): RemeshResult {
   const t0 = performance.now()
@@ -572,7 +698,9 @@ export function alignedRemesh(mesh: Mesh, s: RemeshSettings, keep: Uint8Array | 
   const tol = roundTolerance(prof.radius), k = st?.ratio ?? 1, a = s.size * ALIGNED_SHARE, h = (a * Math.sqrt(3)) / 2, rule = s.rule ?? null
   // Spiral rows (1.11): the lean, degrees, within SPIRAL_RANGE; none is 1.10's rows.
   const lean = Math.max(SPIRAL_RANGE[0], Math.min(SPIRAL_RANGE[1], s.spiral ?? 0))
-  const cosSharp = Math.cos((s.sharpAngle * Math.PI) / 180), cadOn = !!mesh.cad && s.cadBorders === true
+  // A rhythm (1.16) is for rows with no lean.
+  const plan = !lean && s.beat?.length ? planBeat(prof, s, !!mesh.cad && s.cadBorders === true) : null, beat = plan?.beat ?? null
+  const cadOn = !!mesh.cad && s.cadBorders === true
   const poleR = poleOf(prof), flagAt = farLimit(s.size), far = TALL_FAR * flagAt
   let lowest = Infinity
   for (const l of prof.lines) for (const z of l.z) lowest = Math.min(lowest, z)
@@ -686,26 +814,14 @@ export function alignedRemesh(mesh: Mesh, s: RemeshSettings, keep: Uint8Array | 
     // rows. Where nothing is made less tall, the rows are the same.
     const line = finer(whole, a)
     const n = line.r.length, segs = line.closed ? n : n - 1
-    // An edge where the profile turns more than the sharp-edge angle (the turn is the angle between the faces there),
-    // or, with CAD face borders on, where it passes from one CAD face to another; a bend where it turns more than BEND.
-    const breakAt = (i: number): Break => {
-      if (!line.closed && (i === 0 || i === n - 1)) return null
-      const p = (i + n - 1) % n, q = (i + 1) % n
-      const u = [line.r[i] - line.r[p], line.z[i] - line.z[p]], w = [line.r[q] - line.r[i], line.z[q] - line.z[i]]
-      const lu = Math.hypot(u[0], u[1]), lw = Math.hypot(w[0], w[1])
-      const turn = lu > 0 && lw > 0 ? (u[0] * w[0] + u[1] * w[1]) / (lu * lw) : 1
-      if (s.keepSharp && turn < cosSharp) return 'edge'
-      const before = line.cad[(i + line.cad.length - 1) % line.cad.length], after = line.cad[i % line.cad.length]
-      if (cadOn && before >= 0 && after >= 0 && before !== after) return 'edge'
-      return turn < COS_BEND ? 'bend' : null
-    }
+    const breakAt = breaksOf(line, s, cadOn)
     // Taller rows cut more off a curved profile. Built, then measured: where a strip's triangles sit farther than far
     // from the model, its rows are made less tall (never less than even) and the line is built again.
-    const lay = (rule: RowRule | null) => {
-      const cap = new Float64Array(segs).fill(rule ? MOST_RULE : MOST_TALLER)
+    const lay = (rule: RowRule | null, beat: number[] | null) => {
+      const cap = beat && plan && rule === (s.rule ?? null) ? plan.lines[prof.lines.indexOf(whole)].cap.slice() : new Float64Array(segs).fill(rule ? MOST_RULE : MOST_TALLER)
       let out: ReturnType<typeof build> | null = null, best: ReturnType<typeof build> | null = null, bestScore = Infinity, flagged = 0
       for (let pass = 0; pass < 12; pass++) {
-        const laid = rowsOf(line, k, h, cap, breakAt, poleR, rule, lean)
+        const laid = rowsOf(line, k, h, cap, breakAt, poleR, rule, lean, beat)
         out = build(laid.rows, laid.closed, positions.length / 3, rule)
         // Under the rule, the pass with the fewest triangles the check would flag as far from the model is kept, then
         // the fewest past far (a lower cap narrows the cells, which can make it worse); 1.9's rows keep the last, as
@@ -731,8 +847,15 @@ export function alignedRemesh(mesh: Mesh, s: RemeshSettings, keep: Uint8Array | 
     // Under the rule, never farther from the model than 1.9's rows: where its rows can't be laid without cutting across
     // the model (a profile that turns softly but far, as where a flared wall meets its floor under the sharp-edge angle,
     // or a tube's round section), the line keeps 1.9's rows, and the scaffold's check shows what stays too flat.
-    let laidOut = lay(rule)
-    if (rule && laidOut.flagged > 0) { const plain = lay(null); if (plain.flagged < laidOut.flagged) laidOut = plain }
+    const best = (beat: number[] | null) => {
+      const laidOut = lay(rule, beat)
+      if (!rule || !(laidOut.flagged > 0)) return laidOut
+      const plain = lay(null, beat)
+      return plain.flagged < laidOut.flagged ? plain : laidOut
+    }
+    const laidOut = best(beat)
+    // A rhythm never costs triangles off the model that even rows wouldn't have.
+    if (beat && laidOut.flagged > 0 && best(null).flagged < laidOut.flagged) throw new Error('These walls curve too much for a rhythm at this Triangle size. Choose a smaller one, or turn Rows in your rhythm off.')
     const out = laidOut.out
     append(positions, out.positions); append(indices, out.indices); append(features, out.features)
     borderEdges += out.border; rimRows += out.rimRows

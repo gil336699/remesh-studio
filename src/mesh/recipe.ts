@@ -3,6 +3,7 @@
 // a flat area by a point on it and its normal; a CAD face by its shape; Open the top by the rule itself. A brush
 // pick is stored as triangle numbers with a fingerprint of the model it was made on, and works only on that model.
 import { SPIRAL_RANGE } from './aligned'
+import { beatIn, BEATS, MOST_BEAT } from './beat'
 import type { CadShape } from './cad'
 import type { RemeshSettings } from './remesh'
 import { REACH_RANGE, type RimPick } from './rimfield'
@@ -161,6 +162,11 @@ function readStep(x: unknown, n: number): Step {
         if (!isNum(t.spiral) || !(t.spiral >= SPIRAL_RANGE[0] && t.spiral <= SPIRAL_RANGE[1])) throw bad(`has Aligned rows with a spiral lean outside ${SPIRAL_RANGE[0]}–${SPIRAL_RANGE[1]}°`)
         settings.spiral = t.spiral
       }
+      // A tapped rhythm (1.16): only when there is one, so older recipes read as they did.
+      if (t.beat !== undefined && t.beat !== null && !settings.spiral) {
+        if (!Array.isArray(t.beat) || t.beat.length < BEATS[0] || t.beat.length > BEATS[1] || !t.beat.every(x => isNum(x) && x >= 1 && x <= MOST_BEAT)) throw bad(`has a rhythm that isn’t ${BEATS[0]} to ${BEATS[1]} waits from 1 to ${MOST_BEAT}`)
+        settings.beat = [...t.beat]
+      }
     }
     // Twist (1.14, look only): only when set, so older recipes read as they did.
     const tw = st && typeof st === 'object' ? st.twist : undefined
@@ -207,7 +213,7 @@ export function stepName(s: Step): string {
     const mm = (x: number) => `${x.toLocaleString('en-US', { maximumSignificantDigits: 3 })} mm`
     const g = s.settings.graded, st = s.settings.stretch
     if (g) return `Remesh graded, ${mm(g.minSize)} to ${mm(s.settings.size)}${g.rims?.picks.length ? ', finer at rims' : ''}${g.looked?.length ? ', by looking' : ''}${st && st.ratio > 1 ? `, stretched ${st.ratio}× along ${st.axis.toUpperCase()}` : ''}`
-    const sp = s.settings.spiral, rows = s.settings.aligned ? (sp ? `, spiral rows ${Math.abs(sp)}° ${sp > 0 ? 'right' : 'left'}` : ', aligned rows') : ''
+    const sp = s.settings.spiral, rows = s.settings.aligned ? (sp ? `, spiral rows ${Math.abs(sp)}° ${sp > 0 ? 'right' : 'left'}` : beatIn(s.settings) ? ', rows in a rhythm' : ', aligned rows') : ''
     const tw = st?.twist && !s.settings.aligned ? `, twisted ${Math.abs(st.twist)}° ${st.twist > 0 ? 'right' : 'left'} (look only)` : ''
     if (st) return `Remesh stretched ${st.ratio}× along ${st.axis.toUpperCase()}${st.angle ? ` turned ${st.angle}°` : ''}, ${mm(s.settings.size)} across${rows}${tw}`
     return `Remesh at ${mm(s.settings.size)}${rows}`

@@ -41,10 +41,10 @@ const allowClipping = ({ gl }: { gl: { localClippingEnabled: boolean } }) => { g
 const shared = { position: new Vector3(1.55, 1.15, 2.3), quaternion: new Quaternion() }
 
 // marks: bit 1 selected, 2 kept, 4 painted finer, 8 painted coarser. arrow: a stretch direction to draw through the model.
-type ModelProps = { view: ViewMesh; frame: Frame; mode: ViewMode; climb?: ClimbFaces | null; picked?: Float32Array | null; hovered?: Float32Array | null; flagged?: Float32Array | null; marks?: Uint8Array | null; clipX?: number | null; cells?: Float32Array | null; onPick?: (p: Pick) => void; onHover?: (face: number | null) => void; arrow?: [number, number, number] | null; pipes?: ScaffoldPart[] | null; pipesStale?: boolean }
+type ModelProps = { view: ViewMesh; frame: Frame; mode: ViewMode; climb?: ClimbFaces | null; picked?: Float32Array | null; thinPicked?: boolean; hovered?: Float32Array | null; flagged?: Float32Array | null; marks?: Uint8Array | null; clipX?: number | null; cells?: Float32Array | null; onPick?: (p: Pick) => void; onHover?: (face: number | null) => void; arrow?: [number, number, number] | null; pipes?: ScaffoldPart[] | null; pipesStale?: boolean }
 
 // The model drawn at unit size about its centre, Z up turned to the view's Y up, as Growth Studio does.
-function Model({ view, frame, mode, climb, picked, hovered, flagged, marks, clipX, cells, onPick, onHover, arrow, pipes, pipesStale }: ModelProps) {
+function Model({ view, frame, mode, climb, picked, thinPicked, hovered, flagged, marks, clipX, cells, onPick, onHover, arrow, pipes, pipesStale }: ModelProps) {
   const { center, scale } = frame
   // Each triangle gets its own corners, so it can be shaded flat and coloured on its own.
   const geometry = useMemo(() => {
@@ -121,7 +121,7 @@ function Model({ view, frame, mode, climb, picked, hovered, flagged, marks, clip
       </mesh>}
       {sharp.length > 0 && clipX == null && !pipes && <Line points={sharp} segments color={SHARP} lineWidth={1.6} raycast={() => null} />}
       {rims.length > 0 && clipX == null && !pipes && <Line points={rims} segments color={RIM} lineWidth={3.6} raycast={() => null} />}
-      {pickedPts.length > 0 && clipX == null && !pipes && <Line points={pickedPts} segments color={PICKED} lineWidth={6} raycast={() => null} />}
+      {pickedPts.length > 0 && clipX == null && !pipes && <Line points={pickedPts} segments color={PICKED} lineWidth={thinPicked ? 2.4 : 6} raycast={() => null} />}
       {hoveredPts.length > 0 && clipX == null && !pipes && <Line points={hoveredPts} segments color={ARROW} lineWidth={6} raycast={() => null} />}
       {arrow && <StretchArrow d={arrow} center={center} radius={0.62 / scale} scale={scale} positions={view.positions} />}
     </group>
@@ -217,14 +217,14 @@ function Follower() {
 export function Viewport(props: {
   view: ViewMesh | null; frame: Frame | null; mode: ViewMode; frameKey: number; orbit: boolean
   marks?: Uint8Array | null; clipX?: number | null; cells?: Float32Array | null; onPick?: (p: Pick) => void
-  climb?: ClimbFaces | null; picked?: Float32Array | null; hovered?: Float32Array | null; flagged?: Float32Array | null
+  climb?: ClimbFaces | null; picked?: Float32Array | null; thinPicked?: boolean; hovered?: Float32Array | null; flagged?: Float32Array | null
   onHover?: (face: number | null) => void; arrow?: [number, number, number] | null; pipes?: ScaffoldPart[] | null; pipesStale?: boolean; eye?: EyeRef
 }) {
   return <Canvas className="stage-canvas" camera={{ position: [1.55, 1.15, 2.3], fov: 40 }} gl={RENDERER} dpr={[1, 2]} onCreated={allowClipping}
     role="img" aria-label="3D view of the model. Drag to orbit, scroll to zoom.">
     <hemisphereLight args={['#ffffff', '#8b95a3', 1.25]} />
     <Lamp />
-    {props.view && props.frame && <Model view={props.view} frame={props.frame} mode={props.mode} climb={props.climb} picked={props.picked} hovered={props.hovered} flagged={props.flagged} marks={props.marks} clipX={props.clipX} cells={props.cells} onPick={props.onPick} onHover={props.onHover} arrow={props.arrow} pipes={props.pipes} pipesStale={props.pipesStale} />}
+    {props.view && props.frame && <Model view={props.view} frame={props.frame} mode={props.mode} climb={props.climb} picked={props.picked} thinPicked={props.thinPicked} hovered={props.hovered} flagged={props.flagged} marks={props.marks} clipX={props.clipX} cells={props.cells} onPick={props.onPick} onHover={props.onHover} arrow={props.arrow} pipes={props.pipes} pipesStale={props.pipesStale} />}
     <OrbitControls makeDefault enableDamping={false} enabled={props.orbit} />
     <Framer frameKey={props.frameKey} />
     {props.eye && <EyeProbe eye={props.eye} />}
